@@ -6,21 +6,22 @@ kiki should make important state visible without turning every event into an int
 
 - command output, for explicit inspection. Every read command can print JSON for a script, and `kk events` prints changes as they happen (see [Observing a headless host](#observing-a-headless-host));
 - durable lifecycle, cascade, and audit state, for diagnosis;
-- notifications for [acceptance-slice](appendix-a-glossary.md#acceptance-slice) events that need attention: OS-native, Herdr [toasts](appendix-a-glossary.md#toast), or a program you configure;
-- the Herdr sidebar, where each thread's [terminal group](appendix-a-glossary.md#terminal-group) appears under the label kiki publishes.
+- notifications for [acceptance-slice](appendix-a-glossary.md#acceptance-slice) events that need attention: OS-native, a [toast](appendix-a-glossary.md#toast) in each attached [kiki client](appendix-a-glossary.md#kiki-client), or a program you configure;
+- the kiki client's [thread sidebar](appendix-a-glossary.md#thread-sidebar), which lists the threads of every registered repo.
 
 Some terms used here:
 
 - A [thread](appendix-a-glossary.md#thread) is one line of work with its own agent, files, and terminals.
 - A terminal group is the set of terminals that belongs to one thread.
-- [Herdr](appendix-a-glossary.md#herdr) is the [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) that hosts those terminals.
+- [Rex](appendix-a-glossary.md#rex) is the [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) that hosts those terminals.
+- The kiki client is the full-screen terminal screen that `kk attach` opens. It shows a thread's terminals and the thread sidebar.
 - A toast is a small message that pops up briefly and then goes away.
 - A [cascade](appendix-a-glossary.md#cascade-reconciliation) is kiki updating a thread after the work it builds on has changed.
 - "Durable" state is state kiki has saved to its database, so it survives a restart.
 
-The Herdr sidebar, the deferred [overlay](appendix-a-glossary.md#overlay-tui), and the optional [`ui` pane](appendix-a-glossary.md#ui-role-pane) all project the same durable state. They never become new authorities, meaning new sources of truth.
+The thread sidebar, the deferred [overlay](appendix-a-glossary.md#overlay-tui), and the optional [`ui` pane](appendix-a-glossary.md#ui-role-pane) all project the same durable state. They never become new authorities, meaning new sources of truth.
 
-None of those three views is required. kiki runs [headless](appendix-a-glossary.md#headless): with no Herdr client attached, no overlay, and no desktop session. Anything a view shows is also available from a command. [Observing a headless host](#observing-a-headless-host) says how.
+None of those three views is required. kiki runs [headless](appendix-a-glossary.md#headless): with no kiki client attached, no Rex app, no overlay, and no desktop session. Anything a view shows is also available from a command. [Observing a headless host](#observing-a-headless-host) says how.
 
 Audit logs are separate. They answer what happened and who invoked it. Notifications answer what needs the human right now.
 
@@ -41,7 +42,7 @@ The default notification vocabulary is:
 | Projection issue opened                          | acceptance slice | `loud`        | Notification; the thread shows `ProjectionDiverged` with the reason, and points to `kk repair`                |
 | Delivery attempts exhausted                      | acceptance slice | `loud`        | Notification; the agent stays hard-paused until `retry-delivery` or `discard-delivery`                        |
 | Follows parent abandoned                         | acceptance slice | `loud`        | Notification and warning; the child shows topology divergence, and an explicit lifecycle decision is required |
-| Agent reports goal complete                      | acceptance slice | `soft`        | Status mark (`finished`), plus an overlay toast once the overlay ships                                        |
+| Agent reports goal complete                      | acceptance slice | `soft`        | Status mark (`finished`), plus a toast in each attached kiki client                                           |
 | Follows parent merged                            | v1.x             | `loud`        | Notification once remote merge observation ships; warning if reconciliation or detach fails                   |
 | PR check failed                                  | v1.x             | `loud`        | Notification and warning once GitHub polling ships                                                            |
 | External branch force-push detected              | v1.x             | `loud`        | Warning; explicit reconciliation required once remote observation ships                                       |
@@ -56,7 +57,7 @@ Some notes on the rows:
 - **Exhausted delivery.** See [exhausted intent](appendix-a-glossary.md#exhausted-intent).
 - **Follows parent abandoned.** The parent's live head or owned revisions were abandoned locally. Kiki sees this in jj's operation log, so the event needs no remote polling.
 - **Acceptance-slice list.** The acceptance-slice rows match the scope ledger in [Orientation](01-orientation.md): a blocked or crashed agent, a conflicted cascade, an exhausted delivery, a followed parent abandoned, a failed lifecycle operation, and a projection issue, plus goal complete at `soft`.
-- **Goal complete.** At `soft`, the event is a status mark plus an overlay toast. No OS notification is sent.
+- **Goal complete.** At `soft`, the event is a status mark plus a toast in each attached kiki client. No OS notification is sent.
 
 These defaults are configurable under `[notifications]`. [Configuration](11-configuration.md#notification-keys) owns the key for each event and the table of what `loud`, `soft`, and `silent` do on each surface.
 
@@ -84,14 +85,17 @@ A permission prompt is the harness's own question, such as "may I run this comma
 
 The transport is the channel kiki uses to put a notification in front of you.
 
-In the [acceptance slice](appendix-a-glossary.md#acceptance-slice), the attention channel is an OS-native notification or a Herdr toast. (Herdr is the terminal multiplexer that hosts kiki's terminal groups; see [Terminal runtime](13-architecture/terminal-runtime.md).) Stage 2 of the [build sequence](15-build-sequencing.md) adds a third channel for hosts with no desktop: a program that kiki runs for each event.
+Every attention event is written to `thread_events`, where [`kk events`](09-commands.md#kk-events) reads it. Beyond that record, kiki has two ways to get your attention:
 
-Once UI surfaces ship, kiki's own transient [toasts](appendix-a-glossary.md#toast) render in the overlay only (see [Interface](10-interface/spec.md)). The Herdr sidebar and the optional `ui` pane stay passive state renderers:
+- **A toast in each attached kiki client.** The client draws the toast itself. Rex has no toast API, and kiki sends nothing to Rex or to a [Rex app](appendix-a-glossary.md#rex-app) for this.
+- **The configured transport**, `[notifications] os_provider`: an OS-native notification, or a program that kiki runs for each event. Stage 2 of the [build sequence](15-build-sequencing.md) adds the program form, for hosts with no desktop.
+
+Once the overlay ships, it draws [toasts](appendix-a-glossary.md#toast) too (see [Interface](10-interface/spec.md#toasts)). The thread sidebar and the optional `ui` pane stay passive state renderers:
 
 - They reflect lifecycle and cascade changes.
 - They never host kiki toasts or toast actions.
 
-If no overlay is open, a `loud` [attention event](appendix-a-glossary.md#attention-event) still uses the configured transport. A `soft` event then shows only its status mark.
+If no kiki client is attached and no overlay is open, a `loud` [attention event](appendix-a-glossary.md#attention-event) still uses the configured transport. A `soft` event then shows only its status mark.
 
 ### Choosing a provider
 
@@ -99,55 +103,47 @@ The cross-platform default is the `notify-rust` crate, a [Rust](https://www.rust
 
 The transport is configurable under `[notifications]`:
 
-- `os_provider`: `auto | notify-rust | osascript | herdr | command | off` (default `auto`).
+- `os_provider`: `auto | notify-rust | osascript | command | off` (default `auto`).
 - `auto` depends on whether the host has a desktop session: a logged-in graphical session where the operating system can draw a notification.
   - With a desktop session, it resolves to `notify-rust` on Linux and to `osascript` on macOS.
   - With no desktop session, it resolves to `command` when `[notifications] command` is set, and to `off` otherwise.
-  - It never resolves to `herdr`.
-- `herdr` shows the notification as a toast in Herdr, through the [dedicated server](appendix-a-glossary.md#dedicated-herdr-server) (the one Herdr server kiki runs for itself).
-  - It is useful when the user's attention lives inside the kiki Herdr server.
-  - Herdr's toasts are off by default; kiki's generated Herdr configuration turns them on.
 - `command` runs a program you name in `[notifications] command`, once for each `loud` event.
   - `kkd` writes the event to the program's standard input as JSON.
   - `kkd` gives the program a short time to finish and never retries. A failed run loses that one notification and nothing else: the durable state and `kk events` still carry the event.
-  - It is the provider for a host with no desktop. The program can post to a chat channel, page someone, or write to a log collector.
+  - It is the provider for a host with no desktop and no attached client. The program can post to a chat channel, page someone, or write to a log collector.
   - Only the user config file can set the program, because the key makes `kkd` run it.
-  - A run of the program is not a record and not an action, in the same way a Herdr toast is not.
+  - A run of the program is not a record and not an action, in the same way a toast is not.
   - [Configuration](11-configuration.md#the-command-provider) owns the key and its exact rules.
-- `off` disables notifications through this transport entirely. A currently open overlay may still render its toast after that surface ships.
+- `off` disables notifications through this transport entirely. An attached kiki client still draws its toast.
 
-### Limits of the `herdr` provider
+### Limits of a toast
 
-The `herdr` provider has these semantics, and kiki does not present it as more:
+A toast in a kiki client has these semantics, and kiki does not present it as more:
 
-- **Global.** Herdr sends the toast to every client attached to the kiki server. (A client is one terminal window viewing the server.)
-  - It cannot target one client or one terminal group.
-  - Kiki-originated attention events are about a thread, not about a caller, so a global toast is acceptable.
+- **About a thread, not a caller.** Every attached client draws the toast, whichever thread it is showing.
+  - Kiki-originated attention events are about a thread, not about whoever ran a command, so this is acceptable.
   - The toast text names the thread.
 - **Best-effort.**
   - With no client attached, nothing is shown.
-  - Herdr accepts one API toast per second and drops the rest.
-  - Its reply is not a display receipt. Each attached client applies its own toast policy, so a reply that says the toast was sent does not say any client drew it.
-  - These behaviors are read from Herdr's source at the candidate revision and have not been run with attached clients. They are an integration gate, and kiki depends on none of them.
-  - Kiki does not queue, retry, or fall back to another provider for a toast that was not shown.
+  - Kiki does not queue a toast for a client that attaches later, does not retry it, and does not fall back to another provider for a toast that was not shown.
 - **Not a record.** A shown toast proves nothing about delivery to a human.
   - The thread's durable state, its blocked mark, cascade state, or [projection issue](appendix-a-glossary.md#projection-issue), is what persists.
-  - `kk status`, `kk ls`, and the sidebar projection show that state whether or not any toast appeared.
-- **Not an action.** A toast carries no approval and no authority. Acting on the event goes through the ordinary command and approval flow.
+  - `kk status`, `kk ls`, and `kk events` show that state whether or not any toast appeared.
+- **Not an action.** A toast in a kiki client carries no approval and no authority. Acting on the event goes through the ordinary command and approval flow.
 
 ### Per-event behavior
 
 Per-event behavior (`loud | soft | silent`) is independent of transport. It is configured per-event under `[notifications]`.
 
-- `loud` sends the event through the configured transport, shows an overlay toast, and sets the status mark.
-- `soft` shows an overlay toast and sets the status mark. It sends nothing through the transport.
+- `loud` sends the event through the configured transport, shows a toast, and sets the status mark.
+- `soft` shows a toast and sets the status mark. It sends nothing through the transport.
 - `silent` sets the status mark only.
 
 The status mark is durable state, so no level turns it off. See [Configuration](11-configuration.md#notification-keys) for the full table.
 
 ## Observing a headless host
 
-A headless host is a machine where kiki runs with no UI attached, and often with no person present. A build server and a cloud machine reached only over SSH are examples. There is no sidebar to glance at and no desktop to show a notification. Everything kiki knows is still reachable from the command line.
+A headless host is a machine where kiki runs with no UI attached, and often with no person present. A build server and a cloud machine reached only over SSH are examples. Often no kiki client is attached, so there is no sidebar to glance at, and there is no desktop to show a notification. Everything kiki knows is still reachable from the command line.
 
 [Commands](09-commands.md) owns each command named here. This section says what each one is for.
 
@@ -178,40 +174,41 @@ A headless host is a machine where kiki runs with no UI attached, and often with
 
 A typical script puts these together: `kk new` with a prompt, then `kk wait --for goal-complete`, then `kk status --json` to read the result, then `kk close`. The approvals in that script come from the activated policy; see [Configuration · Automation keys](11-configuration.md#automation-keys).
 
-## Herdr sidebar projection
+## Runtime label
 
-Herdr's native sidebar lists the [terminal groups](appendix-a-glossary.md#terminal-group) on the [dedicated server](appendix-a-glossary.md#dedicated-herdr-server). Kiki uses it as a display: it publishes a label for each thread there (see [Herdr sidebar projection](appendix-a-glossary.md#herdr-sidebar-projection)).
+The [runtime label](appendix-a-glossary.md#runtime-label) is the one thing kiki publishes to Rex for display. Rex lets a client set a label on a session and on a block. Kiki uses that so a person who looks at the [dedicated server](appendix-a-glossary.md#dedicated-rex-server) with a `rex` command or a [Rex app](appendix-a-glossary.md#rex-app) can tell which Rex session belongs to which thread.
 
-The sidebar is the ambient cross-repo view of threads and takes the place of a kiki-drawn status strip. The user can hide or collapse it, so no [attention event](appendix-a-glossary.md#attention-event) relies on it alone. Its default width is 26 columns, adjustable between 18 and 36. The generated configuration sizes its rows and width for kiki's label.
+The label is not kiki's thread list. That is the kiki client's [thread sidebar](#the-thread-sidebar-is-drawn-by-the-kiki-client), described below.
 
 ### What kiki publishes
 
-- **The label (acceptance slice).** [`kkd`](appendix-a-glossary.md#kkd), kiki's background [daemon](<https://en.wikipedia.org/wiki/Daemon_(computing)>), publishes one label per terminal group as its [Herdr workspace label](appendix-a-glossary.md#sidebar-label). The label holds the repo directory name, the thread's display name, and a short provisioning tag.
-  - The label is what the sidebar and Herdr's own navigation show.
-  - It is the only kiki presentation in the acceptance slice besides notifications.
-- **Tokens (v1.x).** In v1.x, `kkd` also publishes [metadata tokens](appendix-a-glossary.md#sidebar-token) that the generated Herdr configuration places in sidebar rows. The tokens are lifecycle state, cascade state, [agent display state](appendix-a-glossary.md#agent-display-states), and follows parent.
-  - An unacknowledged attention event shows through the agent display state `blocked`.
-  - The generated configuration declares those tokens only when this surface ships.
-  - A sidebar row layout may hold several rows of tokens.
-  - A token key is at most 32 characters of `[A-Za-z0-9_-]`, and a value is at most 80 characters.
-  - Kiki's values are short state words, never free text.
-  - Kiki publishes its tokens without a [time-to-live](https://en.wikipedia.org/wiki/Time_to_live), so they do not expire on their own.
+- **The session label (acceptance slice).** [`kkd`](appendix-a-glossary.md#kkd), kiki's background [daemon](<https://en.wikipedia.org/wiki/Daemon_(computing)>), publishes one label per [terminal group](appendix-a-glossary.md#terminal-group), on its Rex session. The label holds the repo directory name, the thread's display name, and a short [provisioning tag](appendix-a-glossary.md#provisioning-tag).
+- **The block labels (acceptance slice).** Each [role pane](appendix-a-glossary.md#role-pane)'s block is labelled with its role name: `agent`, `shell`, or `ui`.
+- **Nothing else.** Kiki publishes no state words, no status, and no notices to Rex. The earlier design published state tokens into the runtime's own sidebar; there are none now. Kiki also prints no status escape sequences in v1.
 
 ### Rules for publishing
 
-- **Only to bound groups.** Kiki publishes only to a terminal group with a current [binding](appendix-a-glossary.md#terminal-binding) (kiki's record tying the group to a thread). A [remnant container](appendix-a-glossary.md#remnant-container), a Herdr workspace restored without a binding, keeps whatever label Herdr restored and receives no kiki tokens.
-- **One-way.** Publishing is one-way. Kiki never reads a label or token back, and nothing a user or another process writes into them changes kiki's state.
-  - Any process on the server's socket can rename a Herdr workspace or overwrite a token.
-  - All tokens vanish when the server restarts.
-  - `kkd` republishes the label on every display-name change and after every resync. In v1.x it does the same for tokens. So a clobbered or lost value heals.
-- **Herdr's own indicator is only a hint.** Herdr computes its own agent indicator (`idle | working | blocked | done | unknown`) from the screen and the process.
-  - It may appear beside kiki's tokens as a hint.
-  - It is not kiki's agent display state, and the two can disagree.
-  - Kiki's commands and tokens are the ones backed by durable state.
-- **A row is not proof.** A row in the sidebar is not evidence that a thread is `Active`.
-  - After a [cold restore](appendix-a-glossary.md#cold-restore) (Herdr bringing back saved layouts after a restart), the sidebar shows remnant containers under their restored labels. Meanwhile the threads they once hosted are `ProjectionDiverged { reason: TerminalMissing }`.
-  - Kiki publishes nothing to those containers.
+- **Only to bound groups.** Kiki publishes only to a terminal group with a current [binding](appendix-a-glossary.md#terminal-binding) (kiki's record tying the group to a thread). An [unbound container](appendix-a-glossary.md#unbound-container) or a [remnant container](appendix-a-glossary.md#remnant-container) keeps whatever label it had and receives nothing from kiki.
+- **One-way.** Publishing is one-way. Kiki never reads a label back, and nothing a user or another process writes into one changes kiki's state.
+  - Any process on the server's socket can change a label.
+  - Two Rex sessions may carry the same label (measured). A label is a hint for people and never identifies a thread.
+  - `kkd` republishes the labels after each state change, on every display-name change, and after every resync. So a clobbered or lost value heals.
+- **Rex's own indicators are only hints.** Rex keeps a program status for each terminal, and any program in the terminal can set it (measured). A Rex app may show that status, or an agent state of its own.
+  - It is not kiki's [agent display state](appendix-a-glossary.md#agent-display-states), and the two can disagree.
+  - Kiki never reads it as its own state.
+  - Kiki's commands are the ones backed by durable state.
+- **A label is not proof.** A labelled Rex session is not evidence that a thread is `Active`.
+  - Rex keeps a session, with no windows, after its last program exits. Such a session can still carry kiki's label while its thread is `ProjectionDiverged { reason: TerminalMissing }`.
   - `kk ls` and the attention notification carry the state until a repair plan binds a terminal group again.
+
+### The thread sidebar is drawn by the kiki client
+
+The [thread sidebar](appendix-a-glossary.md#thread-sidebar) is the ambient cross-repo view of threads. It is a region of the kiki client, and the client draws it. It does not come from Rex.
+
+- The client reads its rows from `kkd`'s repo-summary data, the same data `kk ls` prints. So a thread has a row even when its terminal group is missing.
+- In the acceptance slice a row shows the thread's name. The state glyphs on a row are v1.x. An unacknowledged attention event then shows through the agent display state `blocked`.
+- The user can hide the sidebar, and it exists only while a client is attached. So no [attention event](appendix-a-glossary.md#attention-event) relies on it alone.
+- [Interface](10-interface/spec.md#thread-sidebar) owns its layout and keys. `[ui] sidebar` and `[ui] sidebar_width` configure it (see [Configuration](11-configuration.md#ui-keys)).
 
 The sidebar renders what `kkd` already made durable. An attention event that fails to appear there is a presentation fault, never a lost event.
 

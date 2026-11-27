@@ -62,28 +62,30 @@ A step that needs only some of these takes them in the same order and skips the 
 
 ## The terminal runtime is a projection, not an authority
 
-Kiki hosts each thread's terminals in a [terminal group](appendix-a-glossary.md#terminal-group) on a [dedicated Herdr server](appendix-a-glossary.md#dedicated-herdr-server) (see [Terminal runtime](13-architecture/terminal-runtime.md)). [Herdr](https://github.com/herdrdev/herdr) is a [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer): a program that runs and arranges many terminals. Herdr is the terminal's owner and never the thread's. Five consequences hold everywhere.
+Kiki hosts each thread's terminals in a [terminal group](appendix-a-glossary.md#terminal-group) on a [dedicated Rex server](appendix-a-glossary.md#dedicated-rex-server) (see [Terminal runtime](13-architecture/terminal-runtime.md)). [Rex](appendix-a-glossary.md#rex) is a [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer): a program that runs and arranges many terminals. A terminal group is one Rex session. Rex is the terminal's owner and never the thread's. Five consequences hold everywhere.
 
 **Identities stay separate.**
 
-- These are distinct recorded facts: `thread_id`, the [server instance](appendix-a-glossary.md#server-instance), the [terminal binding](appendix-a-glossary.md#terminal-binding), Herdr's workspace, tab, and pane ids, a pane's role, an OS [process identity](https://en.wikipedia.org/wiki/Process_identifier), and a harness [incarnation](appendix-a-glossary.md#runtime-agent-incarnation).
-- A Herdr id is a locator valid only within one server instance.
-- Restored or recurring ids, labels, working directories, [metadata tokens](appendix-a-glossary.md#sidebar-token), and pane placement never bind a thread. They never authorize a mutation. They never prove that files are safe to delete.
+- These are distinct recorded facts: `thread_id`, the [server instance](appendix-a-glossary.md#server-instance), the [terminal binding](appendix-a-glossary.md#terminal-binding), Rex's session, window, and block ids, a pane's role, an OS [process identity](https://en.wikipedia.org/wiki/Process_identifier), and a harness [incarnation](appendix-a-glossary.md#runtime-agent-incarnation).
+- A Rex id is a locator valid only within one server instance. An id alone proves nothing: a restarted server can bring the same ids back with different programs.
+- A window can be moved between Rex sessions. Kiki treats a [role pane](appendix-a-glossary.md#role-pane) found in a different Rex session than its binding names as drift ([`TerminalMoved`](appendix-a-glossary.md#terminalmoved)), never as the new truth.
+- Restored or recurring ids, labels, working directories, and pane placement never bind a thread. They never authorize a mutation. They never prove that files are safe to delete.
 
 **A runtime reply is not an outcome.**
 
-- A successful create, layout, input, focus, or close reply proves that Herdr accepted a request. It proves nothing more.
+- A successful create, input, focus, or close reply proves that Rex accepted a request. It proves nothing more.
 - Readiness is proved only by the [launch gate](appendix-a-glossary.md#launch-gate) and [ready handshake](appendix-a-glossary.md#ready-handshake).
 - Delivery is proved only by the cascade protocol.
 - Process exit is proved only by [`ProcessSupervisor`](appendix-a-glossary.md#processsupervisor) against OS process identities.
-- Screen idleness, Herdr's agent detection, `agent.wait`, queued terminal input, and asynchronous plugin hooks prove none of these.
+- Screen idleness, Rex's program status, anything a [Rex app](appendix-a-glossary.md#rex-app) shows, queued terminal input, and Rex's own agent hook prove none of these.
 
 **Restore is reconciliation.**
 
-- A restored layout is a set of empty containers. Kiki never adopts or reuses one. See [cold restore](appendix-a-glossary.md#cold-restore).
+- Restore is disabled on the dedicated server. After a restart, a server that `kkd` started is empty.
+- A restarted server is reconciled, never trusted. Anything a server restored is a set of empty containers, even when its ids match recorded ones. Kiki never adopts or reuses one. See [remnant container](appendix-a-glossary.md#remnant-container).
 - Kiki, not the runtime, issues each incarnation's credential, launch settings, gate, and handshake.
-- Automatic agent resume by the runtime is disabled.
-- Kiki distinguishes client reconnect, pane exit, cold restore, and live handoff. None of them can make a thread `Active`.
+- The runtime never relaunches an agent on the dedicated server.
+- Kiki distinguishes client reconnect, pane exit, server restart, and live handoff. None of them can make a thread `Active`.
 
 **Absence from the terminal is not absence from the machine.**
 
@@ -95,10 +97,11 @@ Kiki hosts each thread's terminals in a [terminal group](appendix-a-glossary.md#
 
 **Navigation is caller-local.**
 
-- `kk switch` moves the invoking viewer's terminal and no other. See [caller-local focus](appendix-a-glossary.md#caller-local-focus).
-- Kiki never substitutes a focus change that moves every attached client unless the user asked for exactly that by name.
+- `kk switch` moves the invoking [kiki client](appendix-a-glossary.md#kiki-client) and no other. See [caller-local focus](appendix-a-glossary.md#caller-local-focus).
+- Each kiki client's view is that client's own state. Kiki never changes Rex's shared focus, and it never moves a Rex app.
+- Kiki never substitutes a change that moves every attached client unless the user asked for exactly that by name.
 
-Herdr's events are bounded, and its metadata is mutable and short-lived. After any gap, kiki takes an authoritative snapshot, reconciles, and republishes. Kiki's journals and jj's [operation history](https://docs.jj-vcs.dev/latest/operation-log/) remain the durable record.
+Rex's events are lost across a reconnect, and any same-user connection can change its labels. After any gap, kiki takes an authoritative snapshot, reconciles, and republishes. Kiki's journals and jj's [operation history](https://docs.jj-vcs.dev/latest/operation-log/) remain the durable record.
 
 ## Workspaces are cooperative isolation
 
@@ -307,9 +310,9 @@ kiki is fully operable [headless](appendix-a-glossary.md#headless). That word co
 
 **No UI is required.** This is a v1 invariant.
 
-- No command, lifecycle step, or safety proof needs an attached Herdr client, the overlay, a popup, the UI pane, or a desktop session.
-- The dedicated Herdr server runs with zero attached clients. Threads are created, run, closed, and repaired the same way whether or not anyone is watching.
-- The `kk` CLI and the gRPC service are the complete surface. The overlay, the UI pane, and Herdr's sidebar are views. Anything they show is also available from a command with `--json`.
+- No command, lifecycle step, or safety proof needs an attached [kiki client](appendix-a-glossary.md#kiki-client), a [Rex app](appendix-a-glossary.md#rex-app), the overlay, the UI pane, or a desktop session.
+- The dedicated Rex server runs with zero clients. Threads are created, run, closed, and repaired the same way whether or not anyone is watching.
+- The `kk` CLI and the gRPC service are the complete surface. The kiki client, its overlay and thread sidebar, and the UI pane are views. Anything they show is also available from a command with `--json`.
 - Without a terminal, `kk` never prompts. Every question it can ask has a flag or argument that answers it. A command that is missing an answer fails and names the flag.
 
 **No human is required, when a policy says so.** An activated automation policy can stand in for the human's confirmation, as [Authority is explicit](#authority-is-explicit) states. Events that would call for a person's attention still surface as events and states that a script can read with [`kk events`](09-commands.md#kk-events) and `--json` output.

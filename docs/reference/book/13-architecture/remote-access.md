@@ -6,6 +6,14 @@ keeps the files and runs the agent. Your laptop needs permission to connect.
 It can open the terminal even if you have never installed the agent's
 harness, such as Claude Code or Codex, on the laptop.
 
+v1 itself stays local. In v1, a person on another machine uses Secure Shell
+(SSH) to reach the host and runs `kk attach` there. The
+[kiki client](../appendix-a-glossary.md#kiki-client) then runs on the host and
+draws in that SSH session's terminal. The host keeps
+[Rex](../appendix-a-glossary.md#rex), the hooks, and the jj workspace. Rex has
+its own remote transports, and kiki does not use them in v1. See
+[Terminal runtime](terminal-runtime.md#platform-scope).
+
 ## What belongs to whom
 
 You choose a name for each profile and the machines where you want to use
@@ -60,7 +68,7 @@ missed events, it reads the current state from the host. Attaching opens
 the terminal currently bound to the thread and moves only your view. If the
 host rebooted, show whether the thread needs repair. Losing a connection
 never transfers ownership. The host's daemon still checks OS processes and
-keeps Herdr, the hooks, and the jj workspace on that machine.
+keeps Rex, the hooks, and the jj workspace on that machine.
 
 ## Harness accounts and conversation history
 
@@ -131,7 +139,7 @@ the same.
 A grant to read summaries covers only the allowed repos and the
 [existing summary fields](../appendix-a-glossary.md#repo-summary-read-scope).
 Opening a terminal needs a separate grant. Someone with full terminal access
-may reach every pane on the dedicated Herdr server and every file its OS
+may reach every pane on the dedicated Rex server and every file its OS
 user can read. In the first release, grant attach access only to people you
 trust with that whole environment. Profiles organize work under one OS
 account. Use separate OS users or virtual machines if processes in one
@@ -200,5 +208,5 @@ with its connection open.
 | Sharing and removal    | Give a device summary access to one repo. Try direct requests for another profile, a transcript, and a terminal. All must fail. Grant attach access, connect, and revoke only that grant. Summary reads must still work. Let a live grant expire without reconnecting. Remove the device and try every saved route. Repeat after an offline host processes the removal. |
 
 Moving a running thread to another machine, letting an agent delegate work
-to another host, and running Herdr apart from its daemon each need their
+to another host, and running Rex apart from its daemon each need their
 own tests before they can ship. See the [roadmap](../16-roadmap.md).

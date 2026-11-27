@@ -34,7 +34,7 @@ Precedence is the order in which layers win. From lowest to highest:
 
 Some keys count only when they are in the user config file. There are two groups.
 
-- **Keys that are structural to the daemon:** every key in `[terminal]`, and `[paths] herdr_dir`. They shape the one terminal server that [`kkd`](appendix-a-glossary.md#kkd) runs for the user, and `kkd` does not run inside anyone's terminal.
+- **Keys that are structural to the daemon:** every key in `[terminal]`, and `[paths] rex_dir`. They shape the one terminal server that [`kkd`](appendix-a-glossary.md#kkd) runs for the user, and `kkd` does not run inside anyone's terminal.
 - **Keys that grant authority or run a program:** the whole `[automation]` section, and `[notifications] command`.
   - `[automation]` holds the rules that let kiki approve an operation with no human present. See [Automation keys](#automation-keys).
   - `[notifications] command` names a program that `kkd` runs. See [The `command` provider](#the-command-provider).
@@ -71,7 +71,7 @@ Unknown keys warn, not error.
 A changed setting does not always apply right away. This section says when each kind of key takes effect.
 
 - **Structural keys** require a daemon restart. Examples are the daemon socket and the state-database paths.
-- **Terminal-server keys** are structural too, but a daemon restart is not enough to apply them. They are `[terminal] session`, `[terminal] herdr_bin`, and `[paths] herdr_dir`. If one changes while a [server instance](appendix-a-glossary.md#server-instance) is open, `kkd` does not start a second server. It keeps the old one, reports that a change is pending, and requires the approved [`replace-terminal-server`](appendix-a-glossary.md#replace-terminal-server) plan (`kk repair --server`). See [Terminal keys](#terminal-keys).
+- **Terminal-server keys** are structural too, but a daemon restart is not enough to apply them. They are `[terminal] rex_bin` and `[paths] rex_dir`. If one changes while a [server instance](appendix-a-glossary.md#server-instance) is open, `kkd` does not start a second server. It keeps the old one, reports that a change is pending, and requires the approved [`replace-terminal-server`](appendix-a-glossary.md#replace-terminal-server) plan (`kk repair --server`). See [Terminal keys](#terminal-keys).
 - **The default harness** takes effect at the next `kk new`. It does not restart live threads.
 - **`workspaces_root`** applies to the next `kk new`. Existing workspaces stay where they are.
 - **`[timeouts]` keys and `[cascade] delivery_attempts`** reload live. A new value applies to the next wait that starts.
@@ -109,14 +109,14 @@ Acceptance-slice sections:
     ```
 
     This asks Codex to return a failure when a command needs extra permission. Set the list before creating the thread. The creation plan displays the effective settings and binds the ordered list to its digest. Kiki records those approved launch arguments with the thread and uses them on reopen and replacement. A repeated `--harness-arg` supplies a replacement list for that launch configuration. The adapter refuses settings that defeat its hook isolation or conflict with enforced host restrictions before releasing the launch gate.
-- `[notifications]`: per-event `loud | soft | silent` behavior for acceptance-slice [attention events](appendix-a-glossary.md#attention-event), plus `os_provider` (`auto | notify-rust | osascript | herdr | command | off`) and `command`.
+- `[notifications]`: per-event `loud | soft | silent` behavior for acceptance-slice [attention events](appendix-a-glossary.md#attention-event), plus `os_provider` (`auto | notify-rust | osascript | command | off`) and `command`.
   - Per-event keys hot-reload.
   - `os_provider` and `command` resolve at the next dispatch.
   - `command` is the program the `command` provider runs. Only the user config file can set it. The `command` provider ships in Stage 2 of the [build sequence](15-build-sequencing.md).
   - See [Notification keys](#notification-keys) and [Observability](12-observability.md).
 - `[automation]`: the rules of the [automation policy](appendix-a-glossary.md#automation-policy). An activated rule can approve an operation in place of a human. Only the user config file can set it, and it does nothing until it is activated. See [Automation keys](#automation-keys).
-- `[paths]`: overrides for state, socket, generated-Herdr-configuration, and workspace-root paths.
-- `[terminal]`: where the [Herdr](appendix-a-glossary.md#herdr) executable is and which named Herdr server kiki owns. Herdr is the [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) that hosts kiki's terminals. See [Terminal keys](#terminal-keys).
+- `[paths]`: overrides for state, socket, Rex-server-directory, and workspace-root paths.
+- `[terminal]`: where the [Rex](appendix-a-glossary.md#rex) executable is. Rex is the [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) that hosts kiki's terminals. See [Terminal keys](#terminal-keys).
 - `[timeouts]`: how long kiki waits at each step that has a time limit. See [Timeout keys](#timeout-keys).
 - `[cascade]`: `delivery_attempts`, the limit on delivery retries. See [Timeout keys](#timeout-keys).
 
@@ -124,7 +124,7 @@ Deferred v1.x sections:
 
 - `[github]`: backend selection (initially `gh`, the [GitHub CLI](https://cli.github.com/)) and, once polling ships, poll cadence.
 - `[autorename]`: [auto-describe](appendix-a-glossary.md#auto-describe) and [auto-rename](appendix-a-glossary.md#auto-rename) triggers and cadence. The metadata ledger and execution loop ship together with that feature; they are not acceptance foundations.
-- `[ui]`: personal-preference keys for the [overlay TUI](appendix-a-glossary.md#overlay-tui), the optional [`ui` role pane](appendix-a-glossary.md#ui-role-pane), and the `shell` [role pane](appendix-a-glossary.md#role-pane).
+- `[ui]`: personal-preference keys for the [kiki client](appendix-a-glossary.md#kiki-client), the [overlay TUI](appendix-a-glossary.md#overlay-tui), the optional [`ui` role pane](appendix-a-glossary.md#ui-role-pane), and the `shell` [role pane](appendix-a-glossary.md#role-pane). The few keys that the acceptance-slice kiki client reads ship with it; see [UI keys](#ui-keys).
 - `[reopen]`: `catchup_pairs` (default `10`) controls explicitly requested `kk reopen --catch-up` text.
 - `[ai]`: provider, model, and credential-source settings for provider-backed v1.x features.
 
@@ -154,19 +154,19 @@ Consent rules ship with the provider-backed features they gate, which are v1.x. 
 
 ### What each level does
 
-kiki has five places to show an event. A level decides which of them it uses.
+kiki has four places to show an event. A level decides which of them it uses.
 
-| Level    | OS notification                                           | Herdr toast                        | Notification command                 | Overlay toast (v1.x) | Status mark |
-| -------- | --------------------------------------------------------- | ---------------------------------- | ------------------------------------ | -------------------- | ----------- |
-| `loud`   | yes, unless `os_provider` is `herdr`, `command`, or `off` | only when `os_provider` is `herdr` | only when `os_provider` is `command` | yes                  | yes         |
-| `soft`   | no                                                        | no                                 | no                                   | yes                  | yes         |
-| `silent` | no                                                        | no                                 | no                                   | no                   | yes         |
+| Level    | OS notification                                 | Notification command                 | Toast | Status mark |
+| -------- | ----------------------------------------------- | ------------------------------------ | ----- | ----------- |
+| `loud`   | yes, unless `os_provider` is `command` or `off` | only when `os_provider` is `command` | yes   | yes         |
+| `soft`   | no                                              | no                                   | yes   | yes         |
+| `silent` | no                                              | no                                   | no    | yes         |
 
 In this table, "`os_provider` is" means the value after `auto` has been resolved. See [Transport keys](#transport-keys).
 
-- **OS notification, Herdr toast, and notification command** are the three forms of the configured transport, `os_provider`. Exactly one of them is used for a `loud` event: the OS notification on a desktop by default, the Herdr [toast](appendix-a-glossary.md#toast) when `os_provider = "herdr"`, or the notification command when `os_provider = "command"`. With `os_provider = "off"`, none is sent.
-- **Overlay toast** is kiki's own toast inside the [overlay](appendix-a-glossary.md#overlay-tui). It appears only while an overlay is open, and only after the overlay ships.
-- **Status mark** is the event's durable state, shown by `kk ls`, `kk status`, `kk events`, and the sidebar projection. No level turns it off. A level changes how hard kiki tries to get your attention; it never hides state.
+- **OS notification and notification command** are the two forms of the configured transport, `os_provider`. At most one of them is used for a `loud` event: the OS notification on a desktop by default, or the notification command when `os_provider = "command"`. With `os_provider = "off"`, neither is sent.
+- **Toast** is kiki's own [toast](appendix-a-glossary.md#toast). Every attached [kiki client](appendix-a-glossary.md#kiki-client) draws one, and so does an open [overlay](appendix-a-glossary.md#overlay-tui) once the overlay ships. A toast reaches nobody when no client is attached, and kiki does not keep it for a client that attaches later. kiki sends no toast to Rex, which has no toast API.
+- **Status mark** is the event's durable state, shown by `kk ls`, `kk status`, `kk events`, and the [thread sidebar](appendix-a-glossary.md#thread-sidebar). No level turns it off. A level changes how hard kiki tries to get your attention; it never hides state.
 
 ### Transport keys
 
@@ -175,7 +175,7 @@ In this table, "`os_provider` is" means the value after `auto` has been resolved
 | `os_provider` | string          | `auto`  | any layer                      |
 | `command`     | list of strings | empty   | the user config file, and only |
 
-`os_provider` takes `auto`, `notify-rust`, `osascript`, `herdr`, `command`, or `off`. [Observability](12-observability.md#choosing-a-provider) describes each provider.
+`os_provider` takes `auto`, `notify-rust`, `osascript`, `command`, or `off`. [Observability](12-observability.md#choosing-a-provider) describes each provider.
 
 `auto` picks a provider each time kiki sends a notification. The choice depends on whether the host has a desktop session. A desktop session is a logged-in graphical session where the operating system can draw a notification. A server reached only over SSH, a container, and a CI runner have none.
 
@@ -186,11 +186,9 @@ In this table, "`os_provider` is" means the value after `auto` has been resolved
 | no desktop session   | yes              | `command`          |
 | no desktop session   | no               | `off`              |
 
-`auto` never resolves to `herdr`.
-
 ### The `command` provider
 
-The `command` provider hands each `loud` event to a program you choose. It is how a headless host tells something outside kiki that a thread needs attention: a chat webhook, a pager, or a log collector. It ships in Stage 2 of the [build sequence](15-build-sequencing.md).
+The `command` provider hands each `loud` event to a program you choose. It is how a host with no desktop and no attached client tells something outside kiki that a thread needs attention: a chat webhook, a pager, or a log collector. It ships in Stage 2 of the [build sequence](15-build-sequencing.md).
 
 ```toml
 [notifications]
@@ -228,8 +226,8 @@ Notes:
 
 - `agent_blocked` depends on the harness adapter proving its permission-prompt signal. For a harness without that proof, permission-prompt detection is v1.x. A crashed agent still shows `blocked` through `agent_crashed`. See [Observability](12-observability.md#attention-events).
 - A closed thread's `CheckpointAbandoned` issue does not fire `projection_issue`. It is reported on `kk ls --all` and `kk repair` only.
-- `goal_complete` at `soft` is a status mark plus an overlay toast. Before the overlay ships, only the status mark shows.
-- The acceptance-slice events are the ones in the scope ledger in [Orientation](01-orientation.md): a blocked or crashed agent, a conflicted cascade, an exhausted delivery, a followed parent abandoned, a failed lifecycle operation, and a projection issue. `goal_complete` is also in the slice, as a `soft` status mark with an overlay toast.
+- `goal_complete` at `soft` is a status mark plus a toast in each attached kiki client. With no client attached, only the status mark shows.
+- The acceptance-slice events are the ones in the scope ledger in [Orientation](01-orientation.md): a blocked or crashed agent, a conflicted cascade, an exhausted delivery, a followed parent abandoned, a failed lifecycle operation, and a projection issue. `goal_complete` is also in the slice, as a `soft` status mark with a toast.
 - v1.x keys are ignored with a warning until their feature ships. The state behind a v1.x event still shows in `kk ls` and `kk status` where the slice already tracks it.
 - The silence threshold for `agent_silent` is a separate deferred key.
 
@@ -463,7 +461,7 @@ Rules for these keys:
 | `user_state_db`   | string | `<user_state_dir>/state.db`         | structural: daemon restart                              |
 | `kkd_socket`      | string | `<user_state_dir>/kkd.sock`         | structural: daemon restart                              |
 | `repo_state_dir`  | string | `<user_state_dir>/repos/<repo_id>/` | structural: daemon restart                              |
-| `herdr_dir`       | string | `<user_state_dir>/herdr/`           | structural: user config only; `replace-terminal-server` |
+| `rex_dir`         | string | `<user_state_dir>/rex/`             | structural: user config only; `replace-terminal-server` |
 | `workspaces_root` | string | `<parent-of-repo>/`                 | applies to the next `kk new`                            |
 
 ### The MCP socket and audit tables
@@ -497,48 +495,47 @@ Per-repo state lives under that directory:
 
 The source repo's own filesystem carries no kiki state. The one exception is the deferred optional `<repo>/.kiki.toml` committed config layer, which may live there when a team deliberately adds one.
 
-### `herdr_dir`
+### `rex_dir`
 
-`herdr_dir` holds exactly one thing: the Herdr configuration file kiki generates, `<herdr_dir>/config.toml`. `kkd` passes that file to the [dedicated server](appendix-a-glossary.md#dedicated-herdr-server) through `HERDR_CONFIG_PATH`. The dedicated server is the one Herdr server kiki runs for itself.
+`rex_dir` is the one directory that holds everything the [dedicated server](appendix-a-glossary.md#dedicated-rex-server) keeps on disk. The dedicated server is the one Rex server kiki runs for itself. `kkd` gives the server three paths under it:
 
-`herdr_dir` is not a root for Herdr's other files. Herdr has no configuration-directory option:
+- `<rex_dir>/server.sock`: the server's socket, which is also its address;
+- `<rex_dir>/state/`: the server's state directory;
+- `<rex_dir>/init.lua`: the Rex configuration file kiki generates (see [The generated Rex configuration file](#the-generated-rex-configuration-file)).
 
-- it keeps the named session's socket, saved state, and logs under its own directories, keyed by the session name;
-- it shares its plugin registry and state directory with the user's other Herdr use.
+Rex can move all of its state, so kiki shares no directory with the user's other Rex use. What separates kiki's server from the user's own Rex server is a separate server process, socket, state directory, and configuration file.
 
-Kiki does not redirect `XDG_CONFIG_HOME` or `XDG_STATE_HOME` to change that. (These are the [XDG base directory](https://specifications.freedesktop.org/basedir-spec/latest/) variables that tell programs where to keep settings and state.) The reason is that every pane inherits the server's environment. jj, git, gh, and shells in every thread would then read their configuration from the wrong place.
+A Unix socket path has a length limit set by the platform (104 bytes on macOS). Rex exits with an error when the path is too long (measured). So before it starts the server, `kkd` checks that `<rex_dir>/server.sock` fits the limit. If it does not, `kkd` starts nothing and fails with an error that names the limit. Choose a shorter `rex_dir` to fix it.
 
-What separates kiki's server from the user's default Herdr server is therefore a separate server process, socket, saved session, and configuration file, not a separate directory tree.
+Kiki does not redirect `XDG_CONFIG_HOME` or `XDG_STATE_HOME`. (These are the [XDG base directory](https://specifications.freedesktop.org/basedir-spec/latest/) variables that tell programs where to keep settings and state.) It has no need to, because the start flags place every Rex file. It also must not: every pane inherits the server's environment, so jj, git, gh, and shells in every thread would then read their configuration from the wrong place.
 
 ## Terminal keys
 
-`[terminal]` selects the terminal runtime kiki drives. Both keys are structural to the daemon, so only the user config file counts for them. `KIKI_*` environment variables and `--config` flags from the terminal that invoked `kk` are ignored for them, with a warning. So is repo-local config. The same holds for `[paths] herdr_dir`. (See [Keys that only the user config file can set](#keys-that-only-the-user-config-file-can-set).)
+`[terminal]` selects the terminal runtime kiki drives. Its one key is structural to the daemon, so only the user config file counts for it. `KIKI_*` environment variables and `--config` flags from the terminal that invoked `kk` are ignored for it, with a warning. So is repo-local config. The same holds for `[paths] rex_dir`. (See [Keys that only the user config file can set](#keys-that-only-the-user-config-file-can-set).)
 
-| key         | type   | default           | scope                                                   |
-| ----------- | ------ | ----------------- | ------------------------------------------------------- |
-| `herdr_bin` | string | `herdr` on `PATH` | structural: user config only; `replace-terminal-server` |
-| `session`   | string | `kiki`            | structural: user config only; `replace-terminal-server` |
+| key       | type   | default         | scope                                                   |
+| --------- | ------ | --------------- | ------------------------------------------------------- |
+| `rex_bin` | string | `rex` on `PATH` | structural: user config only; `replace-terminal-server` |
 
-"`herdr` on `PATH`" means the `PATH` of the constructed environment described under [Who starts the server](#who-starts-the-server), not the `PATH` of the terminal that invoked `kk`.
+"`rex` on `PATH`" means the `PATH` of the constructed environment described under [Who starts the server](#who-starts-the-server), not the `PATH` of the terminal that invoked `kk`. On macOS, if no `rex` is found there, `kkd` uses the copy inside the Rex app, in `/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/`.
+
+There is no `session` key. Rex needs no session name: the server is found by its socket under `[paths] rex_dir`.
 
 ### Changing a terminal key while a server is running
 
-A change to `session`, `herdr_bin`, or `[paths] herdr_dir` cannot take effect immediately, because the server that is running was started with the old values.
+A change to `rex_bin` or `[paths] rex_dir` cannot take effect immediately, because the server that is running was started with the old values.
 
 - If a [server instance](appendix-a-glossary.md#server-instance) is open, `kkd` does not start a second server. It keeps the old one and keeps using the old values for it.
 - `kkd` reports that a change is pending. `kk repair --server` shows it.
 - The change takes effect only through the approved [`replace-terminal-server`](appendix-a-glossary.md#replace-terminal-server) plan, applied with `kk repair --server`. That plan lists every thread and process the replacement stops, stops the old server with verified exit, and starts a new one with the new values.
 - If no server instance is open, the new values are used the next time `kkd` starts the server.
 
-### What the two keys mean
+### What `rex_bin` means
 
-`herdr_bin` is the executable [`kkd`](appendix-a-glossary.md#kkd) uses to start the [dedicated server](appendix-a-glossary.md#dedicated-herdr-server) and `kk attach` uses to attach a client.
+`rex_bin` is the executable [`kkd`](appendix-a-glossary.md#kkd) uses to start the [dedicated server](appendix-a-glossary.md#dedicated-rex-server). That is its only use. Kiki runs the `rex` program for nothing else, and every `rex` call kiki makes passes `--autostart=false`.
 
-`session` is the [Herdr](appendix-a-glossary.md#herdr) session name of that server, and it is the server's address. `kkd` starts the server with `--session <name>` and `HERDR_CONFIG_PATH=<herdr_dir>/config.toml`, and nothing else selects it.
-
-- A Herdr session is a server namespace, not a per-thread object; kiki runs exactly one.
-- The name must not be `default` or any session name the user already uses.
-- `kkd` checks that the longest socket name Herdr derives for it fits the platform's socket-path limit.
+- `kk attach` does not run it. The [kiki client](appendix-a-glossary.md#kiki-client) talks to the server over its socket.
+- Kiki never uses Rex's autostart, `rex server start`, or `rex server install`. Those would start or register a server that `kkd` did not start.
 
 ### Who starts the server
 
@@ -555,62 +552,76 @@ A `kkd` crash, restart, or upgrade must not stop the server, because stopping th
 
 `kkd` starts the server with a constructed environment: the user's login baseline of `HOME`, `USER`, `SHELL`, `PATH`, and locale. It never uses the environment of the terminal that invoked `kk`.
 
-- Panes inherit that environment plus Herdr's own variables and each role pane's explicit ones.
-- `HERDR_CONFIG_PATH` is visible inside panes.
-- `kk attach` uses Herdr's connect-only client mode and never starts a server.
-- `kkd` recognises a server it started by the peer identity on its `Open` `terminal_servers` row. A running server `kkd` did not start is unverified. That includes one left by Herdr's own handoff or upgrade. `kkd` ends the old row, which ends its bindings and raises [`TerminalMissing`](appendix-a-glossary.md#terminalmissing), and records the new peer as `Unverified`. It provisions nothing on an unverified server. The fix is the `replace-terminal-server` plan, and after it `restart-terminal` for each thread.
-- An instance change where `kkd` itself started the new server, for example after a server crash, needs only `restart-terminal`.
+- That environment holds no `REX_*` variable. Kiki does not redirect the XDG variables (see [Path keys](#path-keys)).
+- Every pane inherits that environment. Rex has no per-terminal environment option. Rex adds `REX_BLOCK`, which names the pane's block, and `REX_BIN_DIR`, and it puts its own directory first on `PATH` (measured).
+- A role pane's [launcher](appendix-a-glossary.md#pane-launcher) receives the thread's context variables, such as `KIKI_THREAD_ID`, through its gate, and sets them for the program it starts. For the `shell` and `ui` panes it also sets `REX_SERVER` to the dedicated server's address, so a `rex` command typed there reaches kiki's server. For the harness, every `REX_*` variable is removed.
+- `kk attach` never starts a server.
+- `kkd` recognises a server it started by Rex's `instance_id` together with the peer identity on its `Open` `terminal_servers` row. A running server `kkd` did not start is unverified. `kkd` ends the old row, which ends its bindings and raises [`TerminalMissing`](appendix-a-glossary.md#terminalmissing), and records the new peer as `Unverified`. It provisions nothing on an unverified server. The fix is the `replace-terminal-server` plan, and after it `restart-terminal` for each thread.
+- An instance change where `kkd` itself started the new server, for example after a server crash, needs only `restart-terminal`. The new server starts empty, because restore is always off.
 
-### Supported Herdr versions
+### Supported Rex versions
 
-Kiki pins a supported Herdr version range. When `kkd` starts or connects to the dedicated server, it checks three things against that range:
+Kiki pins a supported Rex version range and a supported range of Rex's control API revision. The candidate is Rex `0.1.0-preview.25` with API revision 24. On every connection to the dedicated server, `kkd` does three things:
 
-- the version;
-- the protocol number;
-- the object of named capability flags returned by the ping reply.
+- it sends its pinned API revision in the opening `hello` message;
+- it checks the server's version against the pinned range;
+- it checks the API revision the server agreed to in its `welcome` reply.
 
-An unsupported or missing Herdr fails terminal lifecycle commands with an error that names the found and required versions. It does not corrupt recorded thread state.
+An unsupported or missing Rex fails terminal lifecycle commands with an error that names the found and required versions. It does not corrupt recorded thread state.
 
-[`client_targeted_focus`](appendix-a-glossary.md#client-targeted-focus) is the one required Herdr extension, and it must arrive as a new flag in that object. It lets kiki move one viewer's screen without moving anyone else's (see [caller-local focus](appendix-a-glossary.md#caller-local-focus)). Until the server advertises it, caller-local `kk switch` fails by naming the capability. It does not degrade to a focus change that moves every client.
+Kiki works out what the server can do from the agreed API revision and from the list of methods the server reports. It never tests for a feature by sending a parameter and seeing no error, because Rex accepts unknown parameters silently (measured).
+
+Kiki needs no change to Rex. In particular, [caller-local focus](appendix-a-glossary.md#caller-local-focus) needs no runtime feature: `kk switch` moves only the kiki client that issued it.
+
+Rex is closed source and in preview, with no stable release. Kiki cannot fork it. So the pin is narrow, and every measured claim in this book must be measured again when the pinned version changes.
 
 `kkd` never stops a running dedicated server on its own to apply a changed key: stopping it ends every thread's processes. Only the approved `replace-terminal-server` plan stops it (see [Changing a terminal key while a server is running](#changing-a-terminal-key-while-a-server-is-running)).
 
-### The generated Herdr configuration file
+### The generated Rex configuration file
 
-Kiki generates the dedicated server's Herdr configuration file and owns it. These Herdr settings are fixed by kiki and are not exposed as kiki keys:
+Rex reads its configuration from a Lua file. Kiki generates the dedicated server's file, `<rex_dir>/init.lua`, and owns it. `kkd` regenerates it immediately before every server start, so edits to it are overwritten at the next start.
 
-- automatic agent resume on restore is off (`[session] resume_agents_on_restore = false`);
-- onboarding is off;
-- Herdr's update, version, and manifest checks are off;
-- toast delivery is set to Herdr's own [toasts](appendix-a-glossary.md#toast) (`[ui.toast] delivery = "herdr"`), which Herdr leaves off by default;
-- sidebar rows and width are sized for kiki's label;
-- the sidebar row layout that displays the tokens kiki publishes. This is a v1.x surface; the generated file declares no [sidebar tokens](appendix-a-glossary.md#sidebar-token) until it ships;
-- the keybinding that opens the overlay and the plugin or command entries it invokes (v1.x);
-- Herdr's agent-integration installer is never invoked against a managed harness's settings.
+In v1 the file is empty apart from a comment. It defines:
 
-A toast is a small message that pops up briefly and then goes away.
+- no key bindings;
+- no actions;
+- no resume trust rules, so Rex never relaunches a program on kiki's server.
 
-`kkd` regenerates the file and validates it with its own parser immediately before every server start. It refuses to start the server on any diagnostic. This is not optional tidiness:
+The settings that matter for safety are not in the file. They are flags on the command `kkd` uses to start the server, and they are fixed by kiki and not exposed as kiki keys:
 
-- Herdr's client can rewrite the file from its settings screen.
-- When Herdr cannot parse the file, it silently loads its defaults, which turn agent resume on.
+```sh
+rex --autostart=false server run \
+  --listen unix://<rex_dir>/server.sock \
+  --state-dir <rex_dir>/state \
+  --config <rex_dir>/init.lua \
+  --restore=false \
+  --max-sessions 0 --max-blocks 0
+```
 
-Edits to the generated file are therefore overwritten at the next start.
+- `--autostart=false` keeps the `rex` program from starting or reaching any other server.
+- `--listen`, `--state-dir`, and `--config` keep the server's socket, state, and configuration inside `rex_dir`.
+- `--restore=false` turns session restore off. The server saves nothing and comes back empty after a restart (measured). Restore is turned off by this flag, not by the file, so a damaged or edited `init.lua` cannot turn it back on.
+- `--max-sessions 0` and `--max-blocks 0` remove Rex's default limits on sessions and blocks, so the number of threads is not capped by them.
 
-Some Herdr preferences are ones kiki does not need to control: theme, Herdr's own keybindings, mouse and scrollback behavior. They are not kiki configuration keys in v1, and kiki's generated file leaves them at Herdr's defaults.
+Kiki never runs `rex skill setup`, Rex's installer for its own agent integration, against a managed harness's settings.
 
-The user's default Herdr server and its configuration file are never read or changed.
+Some Rex preferences are ones kiki does not need to control, such as how a [Rex app](appendix-a-glossary.md#rex-app) looks. They are not kiki configuration keys in v1.
+
+The user's own Rex server and its configuration are never read or changed.
 
 ## UI keys
 
-This entire section is deferred until the v1.x UI surfaces ship.
+Most of this section is deferred until the v1.x UI surfaces ship. Each key ships with the surface it configures. The acceptance-slice [kiki client](appendix-a-glossary.md#kiki-client) reads `sidebar`, `sidebar_width`, and `toast_ttl_ms`. [Orientation](01-orientation.md) is the scope ledger for the surfaces themselves.
 
-"Next terminal-group provisioning" below means the next `kk new`, `kk reopen`, or terminal-restart repair. `mouse_enabled` and `theme` apply to kiki's own surfaces, the [overlay](appendix-a-glossary.md#overlay-tui) and the [`ui` pane](appendix-a-glossary.md#ui-role-pane), not to Herdr.
+"Next terminal-group provisioning" below means the next `kk new`, `kk reopen`, or terminal-restart repair. `mouse_enabled` and `theme` apply to kiki's own surfaces: the kiki client's own regions, the [overlay](appendix-a-glossary.md#overlay-tui), and the [`ui` pane](appendix-a-glossary.md#ui-role-pane). They do not change the programs inside panes.
 
 All `[ui]` keys are personal preference. They are valid in user and per-thread config, but invalid in repo-shared config. If set in repo-shared config, kiki warns and ignores them.
 
 | key                   | type   | default       | hot-reload                           |
 | --------------------- | ------ | ------------- | ------------------------------------ |
+| `prefix_key`          | string | `"ctrl+g"`    | yes                                  |
+| `sidebar`             | bool   | `true`        | yes                                  |
+| `sidebar_width`       | int    | `34`          | yes                                  |
 | `ui_pane`             | bool   | `false`       | no: next terminal-group provisioning |
 | `ui_pane_width`       | int    | `32`          | no: next terminal-group provisioning |
 | `shell_pane`          | bool   | `true`        | no: next terminal-group provisioning |
@@ -620,6 +631,14 @@ All `[ui]` keys are personal preference. They are valid in user and per-thread c
 | `overlay_min_cols`    | int    | `80`          | no: next overlay open                |
 | `toast_ttl_ms`        | int    | `4000`        | yes                                  |
 | `theme`               | string | `"soft-dark"` | yes                                  |
+
+### `prefix_key`
+
+`prefix_key` is the key that tells the [kiki client](appendix-a-glossary.md#kiki-client) that the next key is for the client, and not for the program in the pane. The default is `ctrl+g`. The prefix key also opens the [overlay](appendix-a-glossary.md#overlay-tui) inside the client. [Interface](10-interface/spec.md#keymap) owns the keys that follow it.
+
+### `sidebar` and `sidebar_width`
+
+`sidebar` sets whether a kiki client starts with the [thread sidebar](appendix-a-glossary.md#thread-sidebar) shown. `sidebar_width` sets the sidebar's width in columns. See [Interface · Thread sidebar](10-interface/spec.md#thread-sidebar).
 
 ### `theme`
 
@@ -632,13 +651,11 @@ All `[ui]` keys are personal preference. They are valid in user and per-thread c
 - `below` (horizontal split below the agent pane, default); or
 - `right` (vertical split to the right of the agent pane).
 
-Unknown values warn and fall back to `below`. The `shell` role pane (see [shell pane](appendix-a-glossary.md#shell-pane)) always lives in the same tab as the `agent` pane; routing it to a separate tab is intentionally omitted.
+Unknown values warn and fall back to `below`. The `shell` role pane (see [shell pane](appendix-a-glossary.md#shell-pane)) always lives in the same window (tab) as the `agent` pane; routing it to a separate window is intentionally omitted.
 
 ### The `ui_pane*` keys
 
-The `ui_pane*` keys replace the former persistent-sidebar keys. Herdr's native sidebar now carries the cross-thread list and attention state. So the `ui` role pane exists only for users who want a permanently visible Stack ([follows](appendix-a-glossary.md#follows)) tree.
-
-Kiki's generated Herdr configuration sizes Herdr's sidebar for kiki's label. That width is not a kiki key, and the user can still hide or collapse the sidebar in Herdr.
+The `ui_pane*` keys replace the former persistent-sidebar keys. The kiki client's [thread sidebar](appendix-a-glossary.md#thread-sidebar) now carries the cross-thread list and attention state. So the `ui` role pane exists only for users who want a permanently visible Stack ([follows](appendix-a-glossary.md#follows)) tree.
 
 ### When role-pane keys apply
 
@@ -648,7 +665,7 @@ Role-pane keys are `lifecycle` keys. They apply when kiki provisions a [terminal
 - at `kk reopen`;
 - when a `kk repair` plan restarts a thread's terminal after a terminal-runtime restart.
 
-`kk switch` performs no terminal mutation. So it never applies these keys and never re-creates a pane the user closed. A user who wants another shell splits natively in Herdr.
+`kk switch` performs no terminal mutation. So it never applies these keys and never re-creates a pane the user closed. A user who wants another shell opens a split, which is a [`user` pane](appendix-a-glossary.md#user-pane).
 
 The full lifecycle, degradation, and authority semantics for the shell pane live in [Interface · Shell pane](10-interface/spec.md#shell-pane).
 

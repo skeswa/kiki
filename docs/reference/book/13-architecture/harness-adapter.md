@@ -156,8 +156,8 @@ The launcher's own calls do not depend on that credential staying the same. Afte
 
 The terminal runtime never feeds it.
 
-- [Herdr](../appendix-a-glossary.md#herdr)'s agent detection (`idle | working | blocked | done | unknown`) is a screen-and-process heuristic (an educated guess). It may be shown as a hint.
-- None of these is evidence of `Quiescent`, of quiescence for soft-pause, of delivery, or of acknowledgement: Herdr's agent detection, `agent.wait`, or text accepted into a pane's input queue.
+- [Rex](../appendix-a-glossary.md#rex) keeps a program status for each terminal. Any program in the terminal can set it by printing an escape sequence (measured). That status, and any agent state a [Rex app](../appendix-a-glossary.md#rex-app) shows, is a hint. Kiki never reads it as its own state, and kiki prints no status sequences in v1.
+- None of these is evidence of `Quiescent`, of quiescence for soft-pause, of delivery, or of acknowledgement: Rex's program status, a Rex notice event, or input that Rex accepted for a terminal.
 - The adapter never delivers a payload by sending terminal input.
 
 ## Agent display states
@@ -410,20 +410,27 @@ A harness may run all matching hooks concurrently. So v1 never claims that `kk-h
 - This restriction is session-scoped. It does not modify user-global configuration. It does not disable hooks in unmanaged sessions of either harness.
 - If an adapter cannot prove exclusive pre-tool control, the attempted incarnation fails before the agent receives a prompt.
 
-### Herdr's own integrations
+### Rex's own integrations
 
-Herdr ships its own agent integrations. They write hook entries into a harness's configuration directory.
+Rex ships its own agent integration. Its manual says that `rex skill setup` installs a Rex skill and a session-start hook into Claude Code and Codex. (This comes from the manual; kiki has not measured it.)
 
-- Kiki never runs Herdr's integration installer against launch-scoped settings, a generated `CODEX_HOME`, or a workspace settings file. The generated Herdr configuration never asks Herdr to.
-- Current Herdr integrations for Claude Code and Codex install only a session-start reporter. Earlier versions installed pre-tool entries.
-- The exclusive-hook proof therefore audits the effective settings of each launch for any Herdr hook entry, legacy or current. It treats a matching pre-tool entry as a failed proof, like any other foreign hook.
-- Herdr's detection of managed agents works from process and screen observation without those hooks. Kiki does not depend on it.
+- Kiki never runs `rex skill setup`: not against launch-scoped settings, not against a generated `CODEX_HOME`, and not against a workspace settings file.
+- A user may have run it for their own Rex use, so its hook entries can be present in the user's own harness configuration.
+- The exclusive-hook proof therefore audits the effective settings of each launch for any Rex hook entry. It treats a matching pre-tool entry as a failed proof, like any other foreign hook.
+- Kiki does not depend on Rex's skill, on its hook, or on any agent state Rex shows.
 
-The harness [launch specification](../appendix-a-glossary.md#launch-specification) removes every `HERDR_*` variable from the harness's [environment](https://en.wikipedia.org/wiki/Environment_variable).
+Rex also has a resume protocol. The manual says that, with restore on, Rex starts Claude Code again after a server restart, through that hook and an escape sequence, when a trust rule in `init.lua` allows it. On kiki's server this is disabled in two ways.
 
-- So the agent and its tools hold no Herdr socket address or pane identity.
-- The pane keeps `KIKI_THREAD_ID`.
-- Herdr's own hook scripts do nothing without those variables.
+- `kkd` always starts the server with `--restore=false`, so the server restores nothing.
+- The `init.lua` that kiki generates defines no resume trust rules.
+
+So Rex never starts or restarts a harness on kiki's server. Only the `agent` pane launcher does, through its gate. That no program is relaunched after a server restart is an [acceptance gate](../appendix-a-glossary.md#acceptance-gate).
+
+The harness [launch specification](../appendix-a-glossary.md#launch-specification) removes every `REX_*` variable from the harness's [environment](https://en.wikipedia.org/wiki/Environment_variable). Rex sets `REX_BLOCK` and `REX_BIN_DIR` for every program it starts (measured), and the launcher inherits them.
+
+- So the agent and its tools hold no Rex server address and no block identity. A `kk switch` from an agent's tool call therefore resolves [`NoCallerClient`](../appendix-a-glossary.md#nocallerclient).
+- The harness keeps `KIKI_THREAD_ID`. The launcher receives the thread context variables through its gate and sets them when it starts the harness.
+- Rex's own hook scripts get no Rex address or block id from the environment.
 - Like the rest of the model, this is cooperative hygiene, not a security boundary. The harness still runs as the same user.
 
 A harness version that provides exclusive hook control but no unambiguous batch boundary delivers cascades only when it also proves `restart_startup_delivery`.
@@ -627,7 +634,7 @@ trait TranscriptAdapter {
 `kk new` performs the durable creation [saga](../appendix-a-glossary.md#saga) defined in [Threads](../03-threads.md). A saga is a multi-step operation that kiki records step by step, so it can retry or undo.
 
 - For the harness portion, credentials and exclusive settings must exist before the external process receives an initial prompt.
-- No step below needs an attached Herdr client or a human. The harness runs in its pane whether or not anyone is viewing it.
+- No step below needs an attached [kiki client](../appendix-a-glossary.md#kiki-client), a Rex app, or a human. The harness runs in its pane whether or not anyone is viewing it.
 - Reopen, explicit restart, and recovery reuse the same per-incarnation gate and ready proof, even though they have different lifecycle journals.
 
 The creation order is:
@@ -649,26 +656,25 @@ The creation order is:
    - The Codex adapter has no workspace-merge fallback and fails the incarnation instead.
 8. Run the [orphan](../appendix-a-glossary.md#orphan) scan for the thread, then provision its [terminal group](../appendix-a-glossary.md#terminal-group) through `TerminalRuntime`, following the journaled protocol in [Terminal runtime](terminal-runtime.md#provisioning).
    - First persist the `provision_id`, intended roles, exact workspace path, current `server_instance_id`, and the hash of the [provision nonce](../appendix-a-glossary.md#provision-nonce).
-   - Then create the Herdr workspace and apply the role layout.
-   - Every role pane's direct command is the pane launcher, started by argv with an explicit working directory and environment.
-   - The argv carries only the `provision_id` and role. The nonce travels in the launch environment.
+   - Then create the Rex session with one `session.create` call that names every role pane. The call is atomic at the runtime: it makes all the panes or none.
+   - Every role pane's direct command is the pane launcher, started by argv with an explicit working directory, with no shell and no login program in between.
+   - The argv carries the `provision_id`, the role, and the nonce. Rex has no per-terminal environment option, so the launcher inherits the server's constructed environment. The thread context variables are not passed in this call.
    - Nothing is typed into a shell, and no harness process starts in this step.
-   - Herdr's create call first starts the user's login shell in the jj workspace, where it runs its rc files, before the layout replaces that tab. That shell is an ordinary pane member until it is gone.
-   - The layout appends a new tab with new ids rather than reusing the old ones.
-9. Each launcher reports its Herdr ids, then blocks on its gate.
-   - `kkd` accepts a report only from a process whose parent is the current server instance and which a fresh per-pane process query shows to be the reported pane's root.
+9. Each launcher checks its working directory, reports its Rex session and block ids, then blocks on its gate.
+   - Rex silently starts a program in the home directory when the planned directory is missing. So a launcher whose working directory is not the planned one claims nothing and exits.
+   - `kkd` accepts a report only from a process whose parent is the current server instance and which a fresh `terminal.process` query names as the reported block's `child`.
    - Each report is handled when it arrives, in one transaction per report. There is no table of pending reports. The transaction accepts that launcher for `(provision_id, role)` and records its OS-read process identity.
    - The [terminal binding](../appendix-a-glossary.md#terminal-binding) becomes `Bound` in the transaction that accepts the `agent` claim. `agent` is the only [required role](../appendix-a-glossary.md#required-role).
    - `kkd` waits up to `[timeouts] launcher_report` (default `10s`) for the reports. A `shell` or `ui` launcher that has not reported by then is recorded as absent and raises a warning. It does not fail provisioning. A missing `agent` report does.
    - Reports are idempotent. A repeat of an accepted report from the same peer process identity `(pid, start_time)` gets the same answer again.
    - A different process presenting for a consumed role is refused and must exit. That covers a duplicate launcher from a repeated create call, which exits without starting anything.
-   - A group whose launchers are all refused removes itself, because Herdr drops a workspace when its last pane's command exits.
+   - A group whose launchers are all refused is left empty: Rex closes each block when its program exits, but it keeps the session. That session is an [unbound container](../appendix-a-glossary.md#unbound-container), and kiki's cleanup removes it.
 10. In a second transaction, which requires the `Bound` binding, record the process incarnation and activate its one-use launch gate while the thread remains `Creating`.
-    - `kkd` resolves `SpawnOpts { thread_id, resume_harness_session_id: Option<HarnessSessionId>, initial_prompt: Option<String>, harness_args }` through `Harness::launch_spec` and delivers the result on the launcher's supervision stream.
+    - `kkd` resolves `SpawnOpts { thread_id, resume_harness_session_id: Option<HarnessSessionId>, initial_prompt: Option<String>, harness_args }` through `Harness::launch_spec` and delivers the result on the launcher's supervision stream. The result carries the thread context variables, such as `KIKI_THREAD_ID`, and removes every `REX_*` variable.
     - The launcher creates the harness child held before exec, and reports its pid through `ReportHarnessStarted`. It releases the child only after `kkd` has verified and recorded the child's identity on `agent_sessions`.
     - A repeated `ReportHarnessStarted` for the same incarnation and child is a no-op. A launcher that already holds a recorded child ignores a re-delivered gate specification and reports the existing child.
     - The harness then runs in the pane's foreground.
-    - The launcher does not replace itself. It stays alive across incarnations, because Herdr removes a pane when its direct command exits. It reports the harness's exit.
+    - The launcher does not replace itself. It stays alive across incarnations as the pane's direct child, because Rex closes a block when its program exits. It reports the harness's exit.
     - `kk-hook` sends the ready handshake from the harness's session-start hook event, with the incarnation id and the settings and hook fingerprints.
     - The transaction that commits the handshake re-reads the launcher's OS identity and the open `terminal_servers` row. Only that transaction completes the saga and enters `Active`.
     - The handshake must arrive within `[timeouts] ready_handshake` (default `60s`), counted from the launch. Expiry is `CreateFailed`. In a restart it is that restart's failure instead.
@@ -696,4 +702,4 @@ Otherwise the saga stops in `CreateFailed` with its projections intact. Cleanup 
 
 ### What does not count as a step
 
-A successful create or layout reply, a visible prompt, and Herdr reporting an agent in the pane are not steps in this sequence and complete none of them.
+A successful `session.create` reply, a visible prompt, and Rex or a Rex app showing an agent in the pane are not steps in this sequence and complete none of them.

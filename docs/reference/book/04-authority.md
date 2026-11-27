@@ -460,28 +460,29 @@ The CLI resolves a contextual thread as described in [Commands](09-commands.md#c
 `kk switch <thread>` does two things:
 
 1. a summary-class lookup of the target thread's [terminal target](appendix-a-glossary.md#terminal-target);
-2. a [caller-local focus](appendix-a-glossary.md#caller-local-focus) request to the terminal runtime through [`TerminalClient`](appendix-a-glossary.md#terminalclient).
+2. a [caller-local focus](appendix-a-glossary.md#caller-local-focus) request, which `kkd` relays to the one [kiki client](appendix-a-glossary.md#kiki-client) that issued the command. That client then moves itself.
 
-It moves the invoking viewer's terminal and no other. It does not mutate daemon focus state. It creates, closes, or changes no terminal resource. So selecting a thread does not require cross-thread mutation approval. Any audit emission records the invoker and the lookup. It does not turn switch into an Admin operation.
+It moves the invoking kiki client and no other. Each client's view is that client's own state. The daemon's list of attached clients is kept in memory only; it is navigation state, never authority. It creates, closes, or changes no terminal resource. So selecting a thread does not require cross-thread mutation approval. Any audit emission records the invoker and the lookup. It does not turn switch into an Admin operation.
 
-Moving someone else's view is a different act. The terminal runtime's public focus methods move every attached client. So kiki uses them only for the explicitly named `kk switch --all-clients`, never as a fallback for the local form. When the caller cannot be tied to one attached client, `kk switch` moves no one. See [Terminal runtime · Caller-local focus](13-architecture/terminal-runtime.md#caller-local-focus).
+Moving someone else's view is a different act. Kiki does it only for the explicitly named `kk switch --all-clients`, which asks every registered kiki client to move. It is never a fallback for the local form. Kiki never calls Rex's shared focus methods, and it never moves a [Rex app](appendix-a-glossary.md#rex-app). When the caller cannot be tied to exactly one attached kiki client, `kk switch` resolves [`NoCallerClient`](appendix-a-glossary.md#nocallerclient) and moves no one. An agent's tool call is such a caller. See [Terminal runtime · Caller-local focus](13-architecture/terminal-runtime.md#caller-local-focus).
 
 ## Terminal runtime authority
 
-[Herdr](appendix-a-glossary.md#herdr) is the terminal multiplexer kiki uses. Herdr's [socket](https://en.wikipedia.org/wiki/Unix_domain_socket) has a different authority model from kiki's, and kiki does not borrow it.
+[Rex](appendix-a-glossary.md#rex) is the terminal multiplexer kiki uses. Rex's [socket](https://en.wikipedia.org/wiki/Unix_domain_socket) has a different authority model from kiki's, and kiki does not borrow it.
 
-Any same-UID process that can reach the [dedicated server's](appendix-a-glossary.md#dedicated-herdr-server) socket can create, close, relabel, or send input to any terminal group. That includes every process running inside a pane, which inherits the socket path. Herdr has no per-thread credential and no plan-bound approval.
+Any same-UID process that can reach the [dedicated server's](appendix-a-glossary.md#dedicated-rex-server) socket can create, close, relabel, or type into any terminal group. That includes every process running inside a pane: the socket is a file under the user's own state directory, and any of the user's processes can find it. Rex's manual says that any connection to a server can do everything the server can. Rex has no access tokens yet, no per-thread credential, and no plan-bound approval.
 
 Kiki therefore draws the line on its own side:
 
 - **Kiki's rules bind kiki's operations.** A lifecycle [saga](appendix-a-glossary.md#saga) closes a terminal group only inside an approved, journaled plan. This holds whatever the runtime would allow an arbitrary caller to do.
 - **An unjournaled terminal change is external.** A terminal change kiki did not journal is an external projection change. It is observed, classified, and repaired under the same rules as an out-of-band `jj` command. It is never treated as a kiki decision.
-- **Nothing read from the runtime is authority.** Labels, [metadata tokens](appendix-a-glossary.md#sidebar-token), working directories, pane placement, and Herdr ids never authorize a mutation, substitute for a credential, or prove that a directory may be deleted.
-  - A Herdr ref may _locate_ the caller's contextual thread, as [Commands](09-commands.md#context-resolution) describes. It may do so only when it is observed under the current [server instance](appendix-a-glossary.md#server-instance) and matches a current binding.
+- **Nothing read from the runtime is authority.** Labels, working directories, pane placement, Rex ids, Rex's program status, and anything a Rex app shows never authorize a mutation, substitute for a credential, or prove that a directory may be deleted.
+  - A Rex ref may _locate_ the caller's contextual thread, as [Commands](09-commands.md#context-resolution) describes. It may do so only when it is observed under the current [server instance](appendix-a-glossary.md#server-instance) and matches a current binding.
   - What then authorizes the call is that thread's own credential.
-- **A Herdr action is not an approval.** A Herdr keybinding, plugin action, or sidebar click may start a `kk` process or request navigation. It is never a `HumanApproval`. It gives that process no authority beyond its own credential. Approval still requires an enrolled `ApprovalPresenter` that owns its foreground terminal, or a `PolicyApproval` that `kkd` issued under the activated policy.
-- **Strong credentials stay out of panes.** Kiki never places an `ApprovalPresenter`, Admin, or automation credential in a pane's launch environment, a metadata token, or the generated Herdr configuration.
-- **Two measures close the accidental path.** The harness is started with every `HERDR_*` variable removed from its [environment](https://en.wikipedia.org/wiki/Environment_variable). Also, `kkd` refuses a confirmation from a presenter process that is a descendant or session member of any `agent` launcher. An agent that goes looking can still find the socket. These measures close the accidental path, not the deliberate one.
+- **A Rex action is not an approval.** A Rex key binding, a Rex action, or a click in a Rex app may start a `kk` process or change what that app shows. It is never a `HumanApproval`. It gives that process no authority beyond its own credential.
+- **The kiki client adds no authority.** The client's [thread sidebar](appendix-a-glossary.md#thread-sidebar) and prefix key are ways to run commands inside the client's own `kk` process. They carry no authority beyond that `kk` process and its credential. Approval still requires an enrolled `ApprovalPresenter` that owns its foreground terminal, or a `PolicyApproval` that `kkd` issued under the activated policy.
+- **Strong credentials stay out of panes.** Kiki never places an `ApprovalPresenter`, Admin, or automation credential in a pane's launch environment, a pane launcher's arguments, a runtime label, or the generated Rex configuration.
+- **Two measures close the accidental path.** The harness is started with every `REX_*` variable removed from its [environment](https://en.wikipedia.org/wiki/Environment_variable). Also, `kkd` refuses a confirmation from a presenter process that is a descendant or session member of any `agent` launcher. An agent that goes looking can still find the socket. These measures close the accidental path, not the deliberate one.
 
 This is the cooperative model again, not enforcement against a same-UID adversary.
 

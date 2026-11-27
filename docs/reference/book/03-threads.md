@@ -2,7 +2,7 @@
 
 A [thread](appendix-a-glossary.md#thread) is kiki's unit of work. Bookmarks, jj workspaces, terminal groups, and agent processes all hang off that unit. ([jj](https://docs.jj-vcs.dev/latest/) is the version-control tool kiki drives.)
 
-In this book an unqualified "workspace" is always a [jj workspace](https://docs.jj-vcs.dev/latest/working-copy/). The per-thread terminal home is a **terminal group**: one [Herdr](https://github.com/herdrdev/herdr) workspace on kiki's [dedicated Herdr server](appendix-a-glossary.md#dedicated-herdr-server) (see [Terminal runtime](13-architecture/terminal-runtime.md)).
+In this book an unqualified "workspace" is always a [jj workspace](https://docs.jj-vcs.dev/latest/working-copy/). The per-thread terminal home is a **terminal group**: one [Rex](appendix-a-glossary.md#rex) session on kiki's [dedicated Rex server](appendix-a-glossary.md#dedicated-rex-server) (see [Terminal runtime](13-architecture/terminal-runtime.md)). The word "session" has several meanings here (an OS session, a harness session, a Rex session), so this book always writes "Rex session" for the terminal one.
 
 ## Thread identity
 
@@ -12,7 +12,7 @@ A [projection](appendix-a-glossary.md#projection) is an external object that sta
 
 - jj workspace path: a [workspace](appendix-a-glossary.md#workspace) is a separate jj working copy with its own files
 - jj bookmark name: a [bookmark](appendix-a-glossary.md#bookmark) is a named pointer to a commit, like a git branch
-- [terminal group](appendix-a-glossary.md#terminal-group): the thread's Herdr workspace and its [role panes](appendix-a-glossary.md#role-pane), which keep running when no terminal client is attached
+- [terminal group](appendix-a-glossary.md#terminal-group): the thread's Rex session and its [role panes](appendix-a-glossary.md#role-pane), which keep running when no client is attached
 - harness session id: the [harness](appendix-a-glossary.md#harness) is the coding agent ([Claude Code](https://docs.claude.com/en/docs/claude-code/overview) or [Codex](https://github.com/openai/codex))
 
 ```mermaid
@@ -190,9 +190,9 @@ Kiki must not "helpfully" place the bookmark after each jj operation. Tracking a
 - a sqlite thread row
 - a jj [workspace](appendix-a-glossary.md#workspace)
 - an initial jj working-copy change, plus a [bookmark](appendix-a-glossary.md#bookmark) checkpoint at its exact commit
-- a [terminal group](appendix-a-glossary.md#terminal-group), one Herdr workspace on kiki's dedicated server, rooted in the jj workspace
+- a [terminal group](appendix-a-glossary.md#terminal-group), one Rex session on kiki's dedicated server, rooted in the jj workspace
 - an `agent` [role pane](appendix-a-glossary.md#role-pane) whose direct child is the kiki [pane launcher](appendix-a-glossary.md#pane-launcher), which hosts the [harness](appendix-a-glossary.md#harness) process
-- a v1.x `shell` role pane in the same tab, when that UI feature is enabled
+- a v1.x `shell` role pane in the same Rex window, when that UI feature is enabled
 - a v1.x optional `ui` role pane, when that UI feature is enabled
 - a per-thread hook credential and hook configuration, installed before the harness can run
 
@@ -218,7 +218,9 @@ The normative order is:
    - The next working-copy snapshot rewrites that commit and the bookmark follows it. That is native successor tracking, not drift.
 5. **Issue the credential.** Issue the [thread-scoped credential](appendix-a-glossary.md#threadscoped-credential) and install the launch-scoped harness configuration.
 6. **Provision the terminal group.** Run the [orphan scan](13-architecture/terminal-runtime.md#orphans) for the thread's workspace path. Then provision the terminal group with the journaled [provisioning protocol](13-architecture/terminal-runtime.md#provisioning).
-   - Every role pane's direct child is a pane launcher. It is started by direct argv (an exact argument list, not a shell command line) with an explicit [working directory](https://en.wikipedia.org/wiki/Working_directory) and [environment](https://en.wikipedia.org/wiki/Environment_variable).
+   - One `session.create` call names every role pane. The runtime creates all of them or none. The call is still not safe to repeat, because a lost reply may have created a Rex session.
+   - Every role pane's direct child is a pane launcher. It is started by direct argv (an exact argument list, not a shell command line) with an explicit [working directory](https://en.wikipedia.org/wiki/Working_directory). Rex has no per-terminal [environment](https://en.wikipedia.org/wiki/Environment_variable) option, so the launcher inherits the dedicated server's environment. It receives the thread's context variables through its gate and sets them for the program it starts.
+   - Before a launcher claims its role, it checks that its working directory is the planned one. Rex starts a program in the home directory, with no error, when the requested directory is missing. On a mismatch the launcher claims nothing and exits.
    - Each launcher's report is accepted only after [`kkd`](appendix-a-glossary.md#kkd) verifies its process identity from the OS.
    - Each launcher blocks on its gate. No harness runs yet.
    - A lost reply or a crash here is reconciled from launcher reports and a fresh runtime snapshot. It is never repaired by blindly repeating the create call.
@@ -233,7 +235,7 @@ The normative order is:
    - `harness_started_at` was recorded when the child was verified. The handshake transaction re-reads the launcher's identity and the [server instance](appendix-a-glossary.md#server-instance), records readiness, completes the saga, and promotes the thread to `Active`.
    - A start or handshake failure becomes `CreateFailed`. So does a launch that reaches no ready handshake within `[timeouts] ready_handshake`.
    - Kiki may crash while the authorized process exists but before the handshake. The recorded process identities then let restart recovery adopt or terminate exactly that process.
-   - Recovery never infers success from an activated gate, a Herdr reply, or a visible pane.
+   - Recovery never infers success from an activated gate, a Rex reply, or a visible pane.
 
 ### When a step fails
 
@@ -376,7 +378,7 @@ Close runs in two journaled phases.
 5. **Settle follows links.** Carry out the approved child checkpoints and detaches and end the closing thread's own live subscription. Journal the exact edge and intent outcomes.
 6. **Final proof.** It runs the [final proof](appendix-a-glossary.md#final-proof). Nothing is terminated before it.
 7. **Kiki-side termination with verified exit.** Kiki itself terminates the frozen processes while they are still stopped, and verifies their exit.
-8. **Terminal-container close request.** It asks the runtime to close the terminal group.
+8. **Terminal-container close request.** It asks the runtime to close the terminal group, with Rex's `session.destroy`. This is cleanup, not the step that ends the processes.
 9. **Post-exit filesystem recheck.** It rechecks the filesystem.
 10. **Workspace forget.** It forgets the jj workspace (removes jj's record of it).
 11. **Directory delete.** It deletes the materialized workspace directory and marks the thread closed.
@@ -408,7 +410,7 @@ Unrelated operations elsewhere in the repo do not invalidate the fingerprint mer
 
 ### Freezing the processes
 
-Freezing covers every process in the terminal group, not just the agent pane's foreground [process group](https://en.wikipedia.org/wiki/Process_group). It covers [`user` panes](appendix-a-glossary.md#user-pane) and tabs the same as role panes.
+Freezing covers every process in the terminal group, not just the agent pane's foreground [process group](https://en.wikipedia.org/wiki/Process_group). It covers [`user` panes](appendix-a-glossary.md#user-pane) the same as role panes. That includes extra windows, blocks that sit outside any window, floating layers, and a window that someone moved into the thread's Rex session.
 
 The proof belongs to [`ProcessSupervisor`](appendix-a-glossary.md#processsupervisor), which reads the OS. The terminal runtime contributes only the list of pane root processes. Its replies prove nothing.
 
@@ -426,8 +428,8 @@ The supervisor works in this order:
 
 The terminal server is itself a parent that can start a new process in the group at any moment. A user splitting a pane is enough. Kiki therefore fences terminal mutation for the duration:
 
-- Where the runtime offers a [mutation fence](appendix-a-glossary.md#mutation-fence), kiki uses it.
-- Otherwise kiki records the group's pane and tab set with the [frozen set](appendix-a-glossary.md#frozen-set) and treats any change as drift.
+- Where the runtime offers a [mutation fence](appendix-a-glossary.md#mutation-fence), kiki uses it. Rex offers none in the supported version.
+- Otherwise kiki records the group's layout revision and its full block list with the [frozen set](appendix-a-glossary.md#frozen-set). It reads them again afterwards and treats any change as drift. The block list matters because a block created outside any window does not change the layout revision.
 
 #### What counts as drift
 
@@ -504,7 +506,7 @@ Kiki takes each frozen identity in turn and:
 2. kills it;
 3. verifies it is gone, waiting up to `[timeouts] verified_exit`.
 
-It then asks the runtime to close the terminal group. That request is cleanup. Its reply is a request acknowledgement, not an outcome. See [verified exit](appendix-a-glossary.md#verified-exit).
+It then asks the runtime to close the terminal group, with Rex's `session.destroy`. That request is cleanup. Its reply is a request acknowledgement, not an outcome. Rex sends its own hangup when it destroys a Rex session, but it gives no receipt, and a process that moved to its own OS session survives it. See [verified exit](appendix-a-glossary.md#verified-exit).
 
 The approval covers every process in the listed terminal containers at freeze time, and the rendered plan says so beside the preflight inventory. A process that joined a listed container between preflight and the freeze is covered, not drift.
 
@@ -542,7 +544,7 @@ On daemon restart, `CloseCommit` recovery consults the journal. What it does dep
 Three more rules apply:
 
 - A crash in the middle of a freeze is recovered from the write-ahead process rows. Every process kiki stopped is on record and is resumed. ([Write-ahead](https://en.wikipedia.org/wiki/Write-ahead_logging) means the row is written before the action.)
-- If the terminal server itself restarted while the thread was in `CloseCommit`, the frozen set is checked against the OS by recorded identity, never against the restored layout.
+- If the terminal server itself restarted while the thread was in `CloseCommit`, the frozen set is checked against the OS by recorded identity, never against whatever the restarted server shows.
 - Recovery never guesses `Active` from a leftover directory or a visible pane.
 
 ### Settings files and other leftovers
@@ -577,7 +579,7 @@ Close preserves tracked work and does not silently delete local files that jj do
 
 ### What close removes from the terminal
 
-After the frozen-workspace proof succeeds, close removes the entire terminal group. Every pane goes with it: the agent pane, the shell pane, the optional `ui` pane, and any extra panes or tabs the user added to the group.
+After the frozen-workspace proof succeeds, close removes the entire terminal group. Every pane goes with it: the agent pane, the shell pane, the optional `ui` pane, and any extra panes or windows the user added to the group or moved into it.
 
 Any process running in the shell pane dies alongside the agent. Examples are a long test, a `tail -f`, or a debugger. Long-running work that needs to outlive `kk close` belongs outside the thread's terminal group.
 
@@ -586,7 +588,7 @@ A `kk close` typed inside the group it closes is itself a member of the frozen s
 - On an aborted close, it resumes with everything else and reports the outcome.
 - On a completed close, it ends with the group, and `kk ls` and the journal carry the result.
 
-After close, when `kk close` ran outside the closed group, the invoking client moves to the parent thread's terminal group. This happens when that thread is `Active` with a bound terminal group. It uses the same [caller-local](appendix-a-glossary.md#caller-local-focus) navigation as `kk switch`. Other attached clients that were viewing the closed group land wherever Herdr places them; kiki does not steer them.
+After close, when `kk close` ran outside the closed group, the invoking client moves to the parent thread's terminal group. This happens when that thread is `Active` with a bound terminal group. It uses the same [caller-local](appendix-a-glossary.md#caller-local-focus) navigation as `kk switch`. Every other [kiki client](appendix-a-glossary.md#kiki-client) that was viewing the closed group sees that the group is gone and chooses its own next view. Kiki does not steer those clients, and it never moves a [Rex app](appendix-a-glossary.md#rex-app).
 
 ### The close flow as a diagram
 
@@ -683,17 +685,18 @@ Projection audits run at these times:
 
 V1 records at least these reasons, each with expected and observed values. Each reason names the repair plans that resolve it:
 
-| Reason                      | What it means                                                                                                                                                                                                                               | Plans                                                                                                                                                                                           |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WorkspaceDirectoryMissing` | the workspace directory is gone from disk                                                                                                                                                                                                   | [`recreate-workspace`](appendix-a-glossary.md#recreate-workspace), which recreates the directory from the checkpoint; or, once `kk thread destroy` ships, destroy                               |
-| `WorkspaceRecordMissing`    | jj no longer has a record of the workspace                                                                                                                                                                                                  | [`reattach-workspace`](appendix-a-glossary.md#reattach-workspace), which recreates the jj workspace record                                                                                      |
-| `WorkspacePathMismatch`     | the workspace is not at the recorded path                                                                                                                                                                                                   | kiki corrects the path by itself only when the stable jj workspace id uniquely identifies the same filesystem object; otherwise [`repoint-workspace`](appendix-a-glossary.md#repoint-workspace) |
-| `BookmarkMissing`           | the bookmark name is gone and the expected target is still visible                                                                                                                                                                          | [`restore-bookmark`](appendix-a-glossary.md#restore-bookmark) or [`choose-bookmark-target`](appendix-a-glossary.md#choose-bookmark-target)                                                      |
-| `BookmarkMoved`             | the bookmark changed target without native-successor evidence                                                                                                                                                                               | `restore-bookmark`, [`adopt-bookmark`](appendix-a-glossary.md#adopt-bookmark), or `choose-bookmark-target`                                                                                      |
-| `BookmarkConflicted`        | the bookmark has several targets, usually from divergent successors                                                                                                                                                                         | `restore-bookmark` or `choose-bookmark-target`                                                                                                                                                  |
-| `CheckpointAbandoned`       | the bookmark is absent, the expected target is hidden, and no visible successor is accepted                                                                                                                                                 | [`unhide-checkpoint`](appendix-a-glossary.md#unhide-checkpoint) or `choose-bookmark-target`                                                                                                     |
-| `TerminalMissing`           | the server instance, the terminal group, or the agent role is gone or unproven; kiki never silently claims an agent is live                                                                                                                 | [`restart-terminal`](appendix-a-glossary.md#restart-terminal) or [`close-without-terminal`](appendix-a-glossary.md#close-without-terminal); or, once `kk thread destroy` ships, destroy         |
-| `OrphanedProcess`           | a recorded process is alive without a current binding and outside every container on the current server instance, or a harness remnant survives under a live `agent` launcher. It blocks exactly replacement, materialization, and deletion | [`terminate-orphans`](appendix-a-glossary.md#terminate-orphans)                                                                                                                                 |
+| Reason                      | What it means                                                                                                                                                                                                                                                               | Plans                                                                                                                                                                                           |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WorkspaceDirectoryMissing` | the workspace directory is gone from disk                                                                                                                                                                                                                                   | [`recreate-workspace`](appendix-a-glossary.md#recreate-workspace), which recreates the directory from the checkpoint; or, once `kk thread destroy` ships, destroy                               |
+| `WorkspaceRecordMissing`    | jj no longer has a record of the workspace                                                                                                                                                                                                                                  | [`reattach-workspace`](appendix-a-glossary.md#reattach-workspace), which recreates the jj workspace record                                                                                      |
+| `WorkspacePathMismatch`     | the workspace is not at the recorded path                                                                                                                                                                                                                                   | kiki corrects the path by itself only when the stable jj workspace id uniquely identifies the same filesystem object; otherwise [`repoint-workspace`](appendix-a-glossary.md#repoint-workspace) |
+| `BookmarkMissing`           | the bookmark name is gone and the expected target is still visible                                                                                                                                                                                                          | [`restore-bookmark`](appendix-a-glossary.md#restore-bookmark) or [`choose-bookmark-target`](appendix-a-glossary.md#choose-bookmark-target)                                                      |
+| `BookmarkMoved`             | the bookmark changed target without native-successor evidence                                                                                                                                                                                                               | `restore-bookmark`, [`adopt-bookmark`](appendix-a-glossary.md#adopt-bookmark), or `choose-bookmark-target`                                                                                      |
+| `BookmarkConflicted`        | the bookmark has several targets, usually from divergent successors                                                                                                                                                                                                         | `restore-bookmark` or `choose-bookmark-target`                                                                                                                                                  |
+| `CheckpointAbandoned`       | the bookmark is absent, the expected target is hidden, and no visible successor is accepted                                                                                                                                                                                 | [`unhide-checkpoint`](appendix-a-glossary.md#unhide-checkpoint) or `choose-bookmark-target`                                                                                                     |
+| `TerminalMissing`           | the server instance, the terminal group, or the agent role is gone or unproven; kiki never silently claims an agent is live                                                                                                                                                 | [`restart-terminal`](appendix-a-glossary.md#restart-terminal) or [`close-without-terminal`](appendix-a-glossary.md#close-without-terminal); or, once `kk thread destroy` ships, destroy         |
+| `TerminalMoved`             | a [role pane](appendix-a-glossary.md#role-pane)'s block is in a different Rex session than the one its binding names, because someone moved its window. Kiki never adopts the new location. The issue clears by itself when the block is seen back in the bound Rex session | [`restart-terminal`](appendix-a-glossary.md#restart-terminal)                                                                                                                                   |
+| `OrphanedProcess`           | a recorded process is alive without a current binding and outside every container on the current server instance, or a harness remnant survives under a live `agent` launcher. It blocks exactly replacement, materialization, and deletion                                 | [`terminate-orphans`](appendix-a-glossary.md#terminate-orphans)                                                                                                                                 |
 
 One more issue is raised for the whole repo, not for one thread. [`OperationHistoryRewritten`](appendix-a-glossary.md#operationhistoryrewritten) is resolved by the repo-level [`reanchor-history`](appendix-a-glossary.md#reanchor-history) plan. See [Commands](09-commands.md#repository-operation-history).
 
@@ -710,6 +713,8 @@ A replacement incarnation starts on the same launcher through a fresh gate. That
 
 A replacement's gate opens only when an inventory rooted at the launcher shows no process left over from the retired harness. `TerminalMissing` is raised only when the launcher, its binding, or its server instance is gone.
 
+Whether the Rex session still exists does not decide this. A Rex session stays, with no windows, after its last program exits. So a terminal group can be empty, and an empty group with no live `agent` role is `TerminalMissing`. The dedicated server also keeps nothing across a restart. After any server restart every thread reads `TerminalMissing` until it is repaired.
+
 ### What kiki repairs by itself
 
 Automatic repair is limited to identity-preserving normalization with exactly one possible result. For example, kiki may replace a stale lexical path with the canonical path of the same uniquely identified workspace.
@@ -723,6 +728,7 @@ Projection health gates only the operations that depend on the broken projection
 - **The workspace is still identified.** Suppose the stable jj workspace id and canonical path still identify exactly one workspace. Kiki then keeps observing its `@`, keeps updating `thread_head_commit_id`, and keeps classifying that thread as a follows parent. This holds even if its bookmark is missing, conflicted, or moved, or its terminal group is missing.
 - **An unrecorded holder.** A workspace [holder](appendix-a-glossary.md#holder) that kiki never recorded (an editor, a file watcher) is not a [projection issue](appendix-a-glossary.md#projection-issue). It never blocks an `Active` thread. It matters only to an operation that deletes the workspace. There the plan must name it as accepted, or the result is `Unknown`.
 - **`TerminalMissing`.** The thread cannot admit agent boundaries or materialize files, and lifecycle mutation is limited to its approved plans. Its unambiguous repository head remains observable.
+- **[`TerminalMoved`](appendix-a-glossary.md#terminalmoved).** It blocks exactly what `TerminalMissing` blocks. The thread's unambiguous repository head remains observable.
 - **[`OrphanedProcess`](appendix-a-glossary.md#orphanedprocess).** It blocks exactly three things: replacement, materialization, and deletion. The thread's unambiguous repository head remains observable.
 - **A missing workspace directory or record, or an ambiguous path mismatch.** This disables head observation and all workspace mutation until repair.
 
@@ -776,7 +782,7 @@ These rules apply to every bookmark plan:
 Its preflight does three things:
 
 - It runs the [orphan scan](appendix-a-glossary.md#orphan-scan). No recorded process may survive outside the listed containers.
-- It lists every [remnant](appendix-a-glossary.md#remnant-container) or [unbound container](appendix-a-glossary.md#unbound-container) for the thread, together with its processes. An unbound container is a terminal container on the current server instance with no current binding. That includes a group whose binding ended because its `agent` launcher died while the group itself survived. Kiki ties an unbound container to a thread in two ways only: by kiki's record of a binding that ended on the same server instance, or by OS evidence that its processes hold the thread's workspace. The processes inside such a container are terminal members, not orphans.
+- It lists every [remnant](appendix-a-glossary.md#remnant-container) or [unbound container](appendix-a-glossary.md#unbound-container) for the thread, together with its processes. An unbound container is a terminal container on the current server instance with no current binding. That includes a group whose binding ended because its `agent` launcher died while the group itself survived, such as a Rex session left with no windows. A remnant container is found only on a server that ran with restore on, which `kkd` never starts. Kiki ties an unbound container to a thread in two ways only: by kiki's record of a binding that ended on the same server instance, or by OS evidence that its processes hold the thread's workspace. The processes inside such a container are terminal members, not orphans.
 - It performs the same boundary-free [workspace loss inventory](appendix-a-glossary.md#loss-inventory) and exact checkpoint plan as ordinary close.
 
 Claiming the approval transitions directly from `ProjectionDiverged` to `CloseCommit`. As journaled `CloseCommit` steps, kiki then:
@@ -797,17 +803,24 @@ A failure before the final proof takes [verified resume](appendix-a-glossary.md#
 
 A `TerminalMissing` thread that is not closed this way must have its terminal group restarted, and a ready incarnation verified, before it returns to `Active`.
 
+#### A moved window
+
+A person can move a window from one Rex session to another, with Rex's `session.transfer_window` or by dragging a tab in a [Rex app](appendix-a-glossary.md#rex-app). The blocks keep their ids and their programs keep running. Two rules cover this:
+
+- **A window moved into a thread's Rex session holds [`user` panes](appendix-a-glossary.md#user-pane).** Close accounts for them like any other `user` pane.
+- **A role pane found in another Rex session raises [`TerminalMoved`](appendix-a-glossary.md#terminalmoved) on its own thread.** The issue blocks boundary mutation exactly as `TerminalMissing` does. It clears by itself when kiki observes the block back in the bound Rex session. Otherwise the fix is `restart-terminal`, below. Kiki never adopts the new location.
+
 #### Restarting the terminal
 
-A terminal restart is the approved [`restart-terminal`](appendix-a-glossary.md#restart-terminal) plan. It is a journaled lifecycle operation with its own step list.
+A terminal restart is the approved [`restart-terminal`](appendix-a-glossary.md#restart-terminal) plan. It resolves both `TerminalMissing` and `TerminalMoved`. It is a journaled lifecycle operation with its own step list.
 
 - It uses a new `provision_id`, a rotated credential, regenerated launch settings, a new gate, and a new ready handshake.
 - It never reuses or adopts a container the runtime restored, a recurring id, or a label.
 - It runs in this order:
-  1. Preflight inventory and plan. Preflight runs the orphan scan and stops if a recorded process survives outside the listed containers. The plan lists every remnant or unbound container tied to the thread, with its processes.
+  1. Preflight inventory and plan. Preflight runs the orphan scan and stops if a recorded process survives outside the listed containers. The plan lists every remnant or unbound container tied to the thread, with its processes. For `TerminalMoved`, it also lists each moved block by id, with its processes.
   2. The approval is claimed with the operation journal.
   3. Kiki freezes the processes in the listed containers.
-  4. Kiki proves that each listed container holds exactly the processes recorded at freeze. Then it terminates them with verified exit and requests each container's close.
+  4. Kiki proves that each listed container holds exactly the processes recorded at freeze. Then it terminates them with verified exit and requests each container's close. It ends the processes of a moved block the same way, and it never closes the other thread's Rex session.
   5. Kiki runs the holder scan and the orphan scan again. It stops on any holder the plan did not accept by name.
   6. Only then does it provision a fresh terminal group.
 
@@ -859,7 +872,7 @@ The normative order is:
 1. **Verify the bookmark.** Refresh the complete [operation frontier](appendix-a-glossary.md#operation-frontier). Verify the bookmark names exactly `bookmark_expected_commit_id`, the placement carried through its proven native successors. An open bookmark issue, `CheckpointAbandoned` included, blocks reopen here. Create the claimed `Reopen` journal while the thread remains `Closed`.
 2. **Recreate the workspace.** Recreate the jj workspace on that exact commit. jj gives the new workspace a fresh, empty working-copy commit whose parent is the checkpoint. Persist that `@` as the candidate live head. A reopened thread therefore reads `current` until it gains content.
 3. **Reissue the credential.** Reissue the [thread-scoped credential](appendix-a-glossary.md#threadscoped-credential) and reinstall the isolated per-thread hook configuration.
-4. **Provision the terminal group.** Run the [orphan scan](appendix-a-glossary.md#orphan-scan). Then provision a new [terminal group](appendix-a-glossary.md#terminal-group) and the enabled role panes with the same journaled protocol as creation, without starting the harness.
+4. **Provision the terminal group.** Run the [orphan scan](appendix-a-glossary.md#orphan-scan). Then provision a new [terminal group](appendix-a-glossary.md#terminal-group) and the enabled role panes with the same journaled protocol as creation, without starting the harness. This is always a new Rex session. Reopen never reuses an old one, an old id, or a label.
 5. **Open the gate.** As in creation, accept the blocked `agent` launcher and mark the binding `Bound` in one transaction. Then record the new incarnation and activate its gate in a second transaction. The thread remains `Closed` during both. Require the same settings-bound [ready handshake](appendix-a-glossary.md#ready-handshake) as creation.
 6. **Become active.** In the ready-handshake transaction, record readiness and the exact live head, complete the reopen journal, and transition `Closed → Active`.
 

@@ -8,7 +8,7 @@
 - thin clients that talk to it over stable IPC (inter-process communication, the way programs on one machine talk to each other);
 - no ownership of what is drawn inside a pane.
 
-Terminals live in a separate, [dedicated Herdr server](../appendix-a-glossary.md#dedicated-herdr-server). ([Herdr](https://github.com/herdrdev/herdr) is the [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) kiki uses.) `kkd` starts that server, verifies it, and observes it. `kkd` never trusts it as an authority.
+Terminals live in a separate, [dedicated Rex server](../appendix-a-glossary.md#dedicated-rex-server). ([Rex](../appendix-a-glossary.md#rex) is the [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) kiki uses.) `kkd` starts that server, verifies it, and observes it. `kkd` never trusts it as an authority.
 
 [Terminal runtime](terminal-runtime.md) defines that boundary. This chapter covers the daemon's side of it.
 
@@ -21,23 +21,23 @@ Terminals live in a separate, [dedicated Herdr server](../appendix-a-glossary.md
   - Install creates the [Admin bootstrap credential](../appendix-a-glossary.md#bootstrap-admin-credential) and prints its path. `kk` never loads that credential by itself afterward.
   - On macOS the service is a [launchd](https://en.wikipedia.org/wiki/Launchd) user agent. On Linux it is a [systemd](https://en.wikipedia.org/wiki/Systemd) user unit.
   - `kk` never forks `kkd` from the invoking terminal. That is, `kk` never starts `kkd` as a child of that terminal.
-  - So `kkd`, and the dedicated Herdr server it starts, run outside the terminal application's own job and process tree. Quitting the terminal application ends neither them nor any agent.
+  - So `kkd`, and the dedicated Rex server it starts, run outside the terminal application's own job and process tree. Quitting the terminal application ends neither them nor any agent.
   - The server is not a child inside `kkd`'s own service unit either. `kkd` asks the service manager to start it as a separate unit: a separate launchd job on macOS, and a separate transient systemd user unit on Linux. ("Transient" means created at run time, with no unit file on disk.)
   - So a `kkd` crash, restart, or upgrade does not stop the server or any agent. This is a proof gate: the test kills `kkd` under each real service manager and checks that the server and the agents keep running. See [Terminal runtime](terminal-runtime.md#starting-and-addressing-the-server).
-  - No step here needs a desktop session or an attached Herdr client. kiki is [headless](../appendix-a-glossary.md#headless): `kkd` and the server run the same way on a machine that nobody is logged in to at a screen.
+  - No step here needs a desktop session, an attached [kiki client](../appendix-a-glossary.md#kiki-client), or a [Rex app](../appendix-a-glossary.md#rex-app). kiki is [headless](../appendix-a-glossary.md#headless): `kkd` and the server run the same way on a machine that nobody is logged in to at a screen.
   - On macOS reached over Secure Shell (SSH) with no graphical login, the per-user graphical launchd domain does not exist. `kk daemon install` then installs `kkd`, and `kkd` starts the server job, in launchd's per-user domain that is not tied to a graphical login. This is an unproven gate: the survival test above must pass in that domain before the mode is supported.
   - State files in `~/.config/kiki/` are created with mode `0700`. The [gRPC](https://grpc.io/) socket and credential files are mode `0600`. (These are [Unix file permissions](https://en.wikipedia.org/wiki/File-system_permissions). Both modes give access to the owning user only.)
 - **No service manager.** Many containers and continuous-integration (CI) runners have no per-user service manager. There the operator runs `kkd --foreground` under whatever supervisor they already use.
   - `kkd --foreground` stays attached to the process that started it and logs to standard error. It installs nothing.
   - On first start it creates the state directory and the Admin bootstrap credential if they are absent, and logs the credential's path.
   - `kk` never starts `kkd` in this mode. If `kkd` is not running, `kk` fails with exit code 5.
-  - With no service manager to ask, `kkd` starts the Herdr server as a detached process in its own OS session. The server is then not a member of `kkd`'s session or [process group](https://en.wikipedia.org/wiki/Process_group).
+  - With no service manager to ask, `kkd` starts the Rex server as a detached process in its own OS session. The server is then not a member of `kkd`'s session or [process group](https://en.wikipedia.org/wiki/Process_group).
   - The same survival proof is a gate for this mode: the test kills `kkd` under the supervisor and checks that the server and the agents keep running. If a supervisor also stops the server or agents when restarting the daemon, that configuration fails the gate. A separate OS session alone does not prove survival. A platform mode that fails the gate is unsupported. This gate is unproven.
   - The operator's supervisor is what restarts `kkd`. If nothing restarts it, the server and the agents keep running, and commands that need the daemon fail with exit code 5 until `kkd` is back.
 - **Reboot survival.** The service manager restarts `kkd` after a crash, logout, or reboot. In the `kkd --foreground` mode, the operator's supervisor does this instead.
   - Recovery on restart reads sqlite ([SQLite](https://www.sqlite.org/), kiki's database). Threads survive crashes and reboots.
   - Agent processes do not survive a reboot. Their threads read [`TerminalMissing`](../appendix-a-glossary.md#terminalmissing) afterwards.
-  - After a reboot or a login, the service manager does not start the Herdr server unit by itself. `kkd` starts it on demand, the next time a command needs the server. See [Terminal runtime](terminal-runtime.md#starting-and-addressing-the-server).
+  - After a reboot or a login, the service manager does not start the Rex server unit by itself. `kkd` starts it on demand, the next time a command needs the server. See [Terminal runtime](terminal-runtime.md#starting-and-addressing-the-server).
 - **Components.** Each thread has its own `ThreadController` actor. (An actor is a small independent worker inside the daemon.)
   - A `ThreadController` supervises the thread's durable lifecycle [sagas](../appendix-a-glossary.md#saga). A saga is a multi-step operation that records each step so it can recover after a crash.
   - A `ThreadController` dies only after its thread is closed or destroyed coherently.
@@ -74,12 +74,14 @@ Terminals live in a separate, [dedicated Herdr server](../appendix-a-glossary.md
 - **[Projection](../appendix-a-glossary.md#projection) reconciliation** for workspace records, paths, bookmarks, and terminal bindings. Reconciliation means comparing kiki's records with the observed resources.
   - Only unique identity-preserving normalization is automatic.
   - Ambiguous changes become named `kk repair` plans.
-- **The dedicated Herdr server.** `kkd` owns three things here:
+- **The dedicated Rex server.** `kkd` owns three things here:
   - the server's lifecycle and generated configuration;
   - provisioning (setting up) and closing [terminal groups](../appendix-a-glossary.md#terminal-group) through `TerminalRuntime`;
   - one-way presentation publishing.
 
-  See [The dedicated Herdr server](#the-dedicated-herdr-server).
+  See [The dedicated Rex server](#the-dedicated-rex-server).
+
+- **The kiki-client registry.** `kkd` keeps an in-memory list of the attached kiki clients and relays focus requests to them. It is navigation state, never authority. See [The kiki-client registry and focus relay](#the-kiki-client-registry-and-focus-relay).
 
 - **OS process proofs through `ProcessSupervisor`.** These cover process identity, write-ahead freeze, [verified resume](../appendix-a-glossary.md#verified-resume), termination with [verified exit](../appendix-a-glossary.md#verified-exit), the inventory of [workspace holders](../appendix-a-glossary.md#holder), and the [orphan](../appendix-a-glossary.md#orphan) scan.
   - A runtime reply is never an input to these proofs, with one exception. It may be a source of root process ids. The supervisor re-reads those ids from the OS.
@@ -90,18 +92,17 @@ Terminals live in a separate, [dedicated Herdr server](../appendix-a-glossary.md
 
 ## What the daemon does NOT own
 
-- **Active-thread focus.** Which terminal a human is looking at belongs to each [Herdr client](../appendix-a-glossary.md#herdr-client).
+- **Active-thread focus.** Which terminal a human is looking at belongs to each [kiki client](../appendix-a-glossary.md#kiki-client). Each client keeps its own view in its own process.
   - `kk switch` has two parts: a summary lookup in `kkd`, and a [caller-local focus](../appendix-a-glossary.md#caller-local-focus) request that `kk` makes through `TerminalClient`.
-  - `kk switch` mutates (changes) no terminal and needs no `HumanApproval`. There is no mutating `Switch` RPC.
+  - `kk switch` mutates (changes) no terminal and needs no `HumanApproval`. There is no mutating `Switch` RPC. `kkd` only relays the request to the kiki client that should move, and that client moves itself.
   - Nothing in `kkd` waits for a viewer. The server may have zero attached clients, and every lifecycle step and safety proof runs the same way.
-  - `kkd` never calls a focus method on a viewer's behalf.
+  - `kkd` never calls Rex's shared focus methods, such as `session.focus_window` and `session.focus_block`. It never moves a [Rex app](../appendix-a-glossary.md#rex-app).
   - There is no ambient operational Admin authority.
-  - Caller-local focus requires the Herdr extension [`client_targeted_focus`](../appendix-a-glossary.md#client-targeted-focus). This is the only upstream extension (a change made in Herdr itself) that kiki requires.
-  - Without it, `kk switch` fails and names the capability. Only the explicit `kk switch --all-clients` moves every attached client.
-- **The terminal.** Herdr owns PTYs ([pseudoterminals](https://en.wikipedia.org/wiki/Pseudoterminal)), panes, tabs, layout, scrollback, copy mode, input, rendering, its native sidebar, and [toasts](../appendix-a-glossary.md#toast).
-  - `kkd` provisions and closes terminal groups. It publishes labels and tokens through Herdr's JSON socket API.
-  - `kkd` does not multiplex or render. It does not read a decision back out of anything Herdr displays.
-  - `kkd` never calls Herdr's `worktree.*` methods.
+  - Caller-local focus needs no feature from Rex. With no caller client to resolve, `kk switch` fails with [`NoCallerClient`](../appendix-a-glossary.md#nocallerclient). Only the explicit `kk switch --all-clients` asks every attached kiki client to move.
+- **The terminal.** Rex owns PTYs ([pseudoterminals](https://en.wikipedia.org/wiki/Pseudoterminal)), each terminal's screen state and scrollback, and the layout of Rex sessions. The kiki client, part of `kk`, draws the terminals, the [thread sidebar](../appendix-a-glossary.md#thread-sidebar), the overlay, [toasts](../appendix-a-glossary.md#toast), and approval cards, and sends input.
+  - `kkd` provisions and closes terminal groups. It publishes the [runtime label](../appendix-a-glossary.md#runtime-label) through Rex's `rex.control.v1` API.
+  - `kkd` does not multiplex or render. It does not read a decision back out of anything Rex or a viewer displays.
+  - `kkd` uses none of Rex's Lua scripts, block plugins, `rex skill`, Tailscale support, or `rex hosts`.
 - **jj revisions.** `jj` owns revisions.
   - `kkd` reacts to op-log events and issues thread-aware porcelain (user-friendly commands built on jj). The op log is jj's [operation log](https://docs.jj-vcs.dev/latest/operation-log/), its record of every change to the repository.
   - Users can run `jj` directly at any time. `kkd` reacts to whatever it sees.
@@ -111,92 +112,120 @@ Terminals live in a separate, [dedicated Herdr server](../appendix-a-glossary.md
 When a command runs, kiki has to answer "Which thread am I in?". `ContextDiscovery` resolves this, in this order:
 
 1. **An explicit CLI target** selects the thread the command acts on. Skip this step when resolving the caller and choosing its credential.
-2. **`KIKI_THREAD_ID` in the environment.** This is an [environment variable](https://en.wikipedia.org/wiki/Environment_variable). Kiki sets it explicitly on every [role pane](../appendix-a-glossary.md#role-pane). Herdr does not copy one pane's explicit environment into a split.
-3. **Herdr pane identity.** This step applies when the caller's `HERDR_SOCKET_PATH` is kiki's dedicated server.
-   - `kk` sends the caller's `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, and `HERDR_PANE_ID` to `kkd`.
-   - `kkd` resolves them against the bindings of the current `server_instance_id`.
-   - `kkd` accepts the result only after a check. Using the CLI connection's [peer credentials](https://man7.org/linux/man-pages/man7/unix.7.html) (what the OS reports about the calling program), it verifies that the calling process is a descendant or session member of that pane's root process on the current server instance.
-   - This is how a pane the user split natively resolves to its thread.
-   - Pane identity from any other Herdr server is ignored.
-   - Pane ids in an environment can go stale after a native pane move. The verification is what catches that.
+2. **`KIKI_THREAD_ID` in the environment.** This is an [environment variable](https://en.wikipedia.org/wiki/Environment_variable). The [pane launcher](../appendix-a-glossary.md#pane-launcher) sets it when it starts the program of a [role pane](../appendix-a-glossary.md#role-pane). Rex has no per-terminal environment option, so a pane the user opens does not have it.
+3. **Rex block identity.** This step applies when the caller's environment has `REX_BLOCK`. Rex sets that variable, the id of the terminal's block, for every program it starts (measured).
+   - `kk` sends the caller's `REX_BLOCK` to `kkd`.
+   - `kkd` looks the block up on the dedicated server, under the current `server_instance_id`, and resolves the Rex session that holds it against the current bindings.
+   - `kkd` accepts the result only after a check. Using the CLI connection's [peer credentials](https://man7.org/linux/man-pages/man7/unix.7.html) (what the OS reports about the calling program), it verifies that the calling process is a descendant or session member of that block's `child` process, as Rex's `terminal.process` reports it and the OS confirms it.
+   - This is how a pane the user opened natively resolves to its thread.
+   - A `REX_BLOCK` value from any other Rex server names no block on the dedicated server, or fails the check. It is ignored.
+   - A block can be moved to another Rex session while its id stays the same. `kkd` resolves the block's location from a fresh observation, never from the caller's environment. A moved role pane raises [`TerminalMoved`](../appendix-a-glossary.md#terminalmoved); see [Terminal runtime](terminal-runtime.md#moved-windows).
 4. **The current [working directory](https://en.wikipedia.org/wiki/Working_directory).**
 
-**Callers outside Herdr.** A script, a CI job, or a human in a plain SSH session has no Herdr variables at all. An argument can locate the target. The working directory can locate the caller. Naming a target never loads its credential. Discovery never needs an attached Herdr client.
+**Callers outside Rex.** A script, a CI job, or a human in a plain SSH session has no `REX_BLOCK` at all. An argument can locate the target. The working directory can locate the caller. Naming a target never loads its credential. Discovery never needs an attached client.
 
-**Popups and keybindings.** A command started from a Herdr popup or keybinding has no `HERDR_PANE_ID`. Herdr supplies `HERDR_ACTIVE_WORKSPACE_ID`, `HERDR_ACTIVE_TAB_ID`, and `HERDR_ACTIVE_PANE_ID` instead.
+**Agents.** A managed harness is started with every `REX_*` variable removed and with `KIKI_THREAD_ID` kept. So an agent's tool call resolves through step 2, never through step 3.
 
-- `kkd` applies the same resolution to the active pane's terminal group. But it uses the result only as a locator for read-only and navigation commands.
-- A mutation invoked from a popup still needs the thread credential and, where required, an approval.
+**The overlay inside a kiki client.** The overlay runs in the kiki client's own `kk` process, not in a pane. It has no `REX_BLOCK` of its own to read, and it needs none: the client knows which thread and pane it is showing.
+
+- `kkd` uses that view only as a locator for read-only and navigation commands.
+- A mutation invoked from the overlay still needs the thread credential and, where required, an approval.
 
 **Environment text is a locator, not authority.**
 
-- Herdr ids never authorize anything and never substitute for a credential.
+- Rex ids never authorize anything and never substitute for a credential.
 - A ref **may** locate the caller's contextual thread when two things are true: it was observed under the current [server instance](../appendix-a-glossary.md#server-instance), and it matches a current binding. After that, the thread's own credential is what authorizes.
-- A Herdr id that matches no current binding on the current instance resolves nothing. Discovery falls through to the next step.
+- A Rex id that matches no current binding on the current instance resolves nothing. Discovery falls through to the next step.
 
-## The dedicated Herdr server
+## The dedicated Rex server
 
-`kkd` owns one named Herdr server per user. Four things separate it from the user's default Herdr server: a separate server process, socket, saved session, and configuration file. It does not have a separate directory tree. `kkd` never reads or changes the default server's configuration file, saved session, or terminals.
+`kkd` owns one Rex server per user. Four things separate it from the user's own Rex server: a separate server process, socket, state directory, and configuration file. Rex can move all of its state to a directory the caller names, so kiki shares no directory with the user's other Rex use. `kkd` never reads or changes the user's own Rex configuration, saved state, or terminals.
 
-- **Address.** The server is named by its Herdr session name (`terminal.session`, default `kiki`).
-  - Herdr has no configuration-directory flag.
-  - Herdr keeps a named session's socket, saved state, and logs under its own directories, keyed by the session name.
-  - Herdr shares its plugin registry and state directory with the user's other Herdr use.
-  - `kkd` reads the socket location from that layout. Before starting anything, it checks that the longest derived socket name fits the platform's socket-path limit.
-- **Generate and validate.** Kiki's generated configuration file is `<herdr_dir>/config.toml`. The directory comes from `[paths] herdr_dir`, and its default is `<user_state_dir>/herdr/`. That directory holds only this file. (The file is written in [TOML](https://toml.io/), a simple configuration format.)
-  - The file sets automatic agent resume off.
-  - It sets onboarding off.
-  - It sets Herdr's update, version, and manifest checks off.
-  - It sets toast delivery to Herdr's own [toasts](../appendix-a-glossary.md#toast).
-  - It sets sidebar rows and width sized for kiki's label.
-  - When the v1.x [sidebar tokens](../appendix-a-glossary.md#sidebar-token) and keybindings ship, it also declares them.
+Facts about Rex below are marked **measured**, **server document**, or **manual**. [Terminal runtime](terminal-runtime.md) defines those labels.
 
-  Two facts make the file fragile. Herdr's own client can rewrite it from its settings screen. And when the file fails to parse, Herdr silently loads defaults, which have agent resume on. So, immediately before every server start, `kkd` regenerates the file and validates it with its own parser. `kkd` refuses to start the server on any diagnostic.
+- **Address.** The server is addressed by its socket, `<rex_dir>/server.sock`. The directory comes from `[paths] rex_dir`, and its default is `<user_state_dir>/rex/`. Rex needs no session name.
+  - A [Unix socket](https://en.wikipedia.org/wiki/Unix_domain_socket) path may be only so long: 104 bytes on macOS. A Rex server given a longer path exits with an error (measured).
+  - So, before starting anything, `kkd` checks that the path fits the platform's limit. If it does not, `kkd` fails with an error that names the limit.
+- **Generate.** Kiki's generated configuration file is `<rex_dir>/init.lua`. ([Lua](https://www.lua.org/) is the small scripting language Rex uses for its configuration.)
+  - `kkd` regenerates the file immediately before every server start. Hand edits are overwritten.
+  - In v1 the file is empty apart from a comment. It defines no key bindings, no actions, and no resume trust rules. So Rex never relaunches a program on kiki's server.
+  - Restore is turned off by a command-line flag, not by this file. So a damaged file cannot turn restore back on.
+- **Start.** Only `kkd` starts the server. It runs the executable named by `[terminal] rex_bin` like this:
 
-- **Start.** Only `kkd` starts the server. It runs `terminal.herdr_bin` with `--session <name>` and `HERDR_CONFIG_PATH=<herdr_dir>/config.toml`.
+  ```
+  rex --autostart=false server run
+      --listen unix://<rex_dir>/server.sock
+      --state-dir <rex_dir>/state
+      --config <rex_dir>/init.lua
+      --restore=false
+      --max-sessions 0 --max-blocks 0
+  ```
+
+  - `rex_bin` defaults to `rex` on the `PATH` that `kkd` builds for the server. On macOS, if that is absent, `kkd` uses the copy inside `/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/`.
+  - Kiki never uses Rex's autostart, `rex server start`, or `rex server install`. Every `rex` command kiki runs passes `--autostart=false`.
+  - `--restore=false` makes the server save nothing and restart empty (measured).
   - `kkd` starts the server as its own service-manager unit, not as a child inside `kkd`'s unit. That is a separate launchd job on macOS and a separate transient systemd user unit on Linux. The server must outlive `kkd`.
   - Under `kkd --foreground`, with no service manager, `kkd` starts the server as a detached process in its own OS session. See [Lifecycle](#lifecycle).
   - The server starts with no client attached and needs none. A client attaches only when a person runs `kk attach`.
-  - Before it spawns the server, `kkd` writes a `terminal_servers` row in state `Starting`. It moves the row to `Open` once it has read the server's peer identity. So a crash between the two is recoverable: on restart `kkd` finds the `Starting` row and either completes it from the peer it finds on the socket or marks the start as failed.
-  - Kiki does not redirect `XDG_CONFIG_HOME` or `XDG_STATE_HOME`. (These [XDG base-directory](https://specifications.freedesktop.org/basedir-spec/latest/) variables tell programs where to keep configuration and state.) Panes inherit the server's whole environment. So a redirected value would make jj, git, gh, and every shell in every thread read configuration from the wrong place.
-  - For the same reason, `kkd` starts the server with an environment it builds on purpose. That environment is the user's login baseline of `HOME`, `USER`, `SHELL`, `PATH`, and locale. It is never the environment of whichever terminal happened to invoke `kk`.
-  - Role panes add their explicit variables on top.
-  - `HERDR_CONFIG_PATH` is visible inside panes.
+  - Before it spawns the server, `kkd` writes a `terminal_servers` row in state `Starting`. It moves the row to `Open` once it has verified the server's identity. So a crash between the two is recoverable: on restart `kkd` finds the `Starting` row and either completes it from the server it finds on the socket or marks the start as failed.
   - Starting the server creates no terminal group and starts no agent.
-- **Find.** `kkd` connects to the session's socket.
-  - A `terminal_servers` row is in one of four states: `Starting | Open | Unverified | Ended`. `kkd` recognises a server it started by the peer identity on its `Open` row.
-  - If the socket's peer is one `kkd` did not start, the server is unverified. That includes the new server process after Herdr's own handoff or upgrade.
+
+- **Environment.** Rex has no per-terminal environment option. Every program in every pane inherits the server's whole environment (measured). So `kkd` starts the server with an environment it builds on purpose.
+  - That environment is the user's login baseline of `HOME`, `USER`, `SHELL`, `PATH`, and locale. It is never the environment of whichever terminal happened to invoke `kk`.
+  - It holds no `REX_*` variable.
+  - Kiki does not redirect `XDG_CONFIG_HOME` or `XDG_STATE_HOME`. (These [XDG base-directory](https://specifications.freedesktop.org/basedir-spec/latest/) variables tell programs where to keep configuration and state.) A redirected value would make jj, git, gh, and every shell in every thread read configuration from the wrong place.
+  - Rex adds `REX_BLOCK` and `REX_BIN_DIR` to each program, and puts its own directory first on `PATH` (measured).
+  - The pane launcher sets each role pane's thread variables itself, when it starts the shell, the `ui` process, or the harness. For the `shell` and `ui` panes it also sets `REX_SERVER` to the dedicated server's address. The harness gets no `REX_*` variable.
+- **Find.** `kkd` connects to `<rex_dir>/server.sock`.
+  - A `terminal_servers` row is in one of four states: `Starting | Open | Unverified | Ended`. `kkd` recognises a server it started by the identity on its `Open` row.
+  - If the server on the socket is one `kkd` did not start, the server is unverified. Its flags are unknown, and it may be running with restore on.
   - `kkd` then ends the old row, which ends its bindings and raises [`TerminalMissing`](../appendix-a-glossary.md#terminalmissing) for each affected thread. It records the new peer as `Unverified`.
   - `kkd` provisions nothing on an unverified server. The fix is the approved [`replace-terminal-server`](../appendix-a-glossary.md#replace-terminal-server) plan, and after it [`restart-terminal`](../appendix-a-glossary.md#restart-terminal) for each thread.
   - An instance change where `kkd` itself started the new server, for example after a server crash, gets an `Open` row. Each thread then needs only `restart-terminal`.
-  - `kk attach` asks `kkd` to ensure the server through `EnsureTerminalServer`. Then it uses Herdr's connect-only client mode for the named session. It never uses a client entry point that would start a server itself.
+  - A Rex server that is killed outright leaves its socket file behind (measured). A socket file that no process answers on is not a server. Before a start, `kkd` removes such a file from `<rex_dir>`, after it has checked that no process is listening on it.
+  - `kk attach` asks `kkd` to ensure the server through `EnsureTerminalServer`. Then the kiki client connects to the socket itself, as a Rex client. It never runs a `rex` command that could start a server.
 - **Replace.** [`replace-terminal-server`](../appendix-a-glossary.md#replace-terminal-server) is the one plan that stops a running dedicated server. It is user-scoped, not thread-scoped. It is applied with `kk repair --server`.
-  - The plan lists every thread and every process that the replacement stops.
+  - Stopping the server ends every program in it. So the plan lists every thread and every process that the replacement stops.
   - It needs a one-shot approval. Its plan always carries the [risk label](../appendix-a-glossary.md#risk-label) `server-wide`, so a policy rule allows it only if the rule accepts that label.
   - It stops the old server with [verified exit](../appendix-a-glossary.md#verified-exit) and ends its row, whether that row was `Open` or `Unverified`. Then it starts a new one through the start path above.
   - Afterwards the old instance's bindings have ended, and each affected thread reads `TerminalMissing`. The server replacement starts no agent. Each thread is brought back with `restart-terminal`.
-- **Changed settings.** `[terminal] session`, `[terminal] herdr_bin`, and `[paths] herdr_dir` decide which server `kkd` runs. If one of them changes while an instance is open, `kkd` does not start a second server.
+- **Changed settings.** `[terminal] rex_bin` and `[paths] rex_dir` decide which server `kkd` runs. Both are user-config-only. If one of them changes while an instance is open, `kkd` does not start a second server.
   - It keeps the old server.
   - It reports that a change is pending.
   - It requires `replace-terminal-server` before the new value takes effect.
-- **Verify.** On every connection `kkd` reads the ping reply. The reply returns Herdr's version, its protocol number, and an object of named boolean (true/false) capability flags. `kkd` checks them against the supported range it pins.
-  - An unsupported server is not used. Terminal lifecycle operations fail with an error that says what to do, and existing threads keep their recorded state.
-  - The adapter derives `RuntimeCapabilities` from the version and protocol plus those flags.
-  - [`client_targeted_focus`](../appendix-a-glossary.md#client-targeted-focus) **must** arrive as a new upstream flag.
-  - Herdr already reports `live_handoff` as true. That flag is not a gate signal, and kiki does not treat handoff as supported because of it.
-  - Herdr ignores unknown request parameters. So `kkd` never probes for an extension by sending it.
-- **Identify.** On every connection, `kkd` reads the socket peer's process identity `(pid, start_time)` from the OS. (A pid is a [process id](https://en.wikipedia.org/wiki/Process_identifier), the number the OS gives a running program.)
-  - The `server_instance_id` is kiki's row id for one such observed peer.
-  - Herdr's public API reports no instance identity.
-  - Every recorded Herdr workspace, tab, and pane id is stored with the instance it was read under. It is meaningless under any other instance.
+- **Verify.** Kiki pins a supported range of Rex versions and a supported range of control API revisions. The candidate is `0.1.0-preview.25`, API revision 24.
+  - On every connection `kkd` sends its pinned revision in the `hello` message. It then checks `server.version` and the revision the server agreed to in its `welcome` reply.
+  - An unsupported server is not used. Terminal lifecycle operations fail with an error that names the version found and the version required. Nothing is corrupted, and existing threads keep their recorded state.
+  - The adapter derives `RuntimeCapabilities` from the agreed API revision and the method list the server reports (`help.all`).
+  - Rex accepts unknown request parameters with no error (measured). So `kkd` never probes for a feature by sending it.
+  - Rex is closed source and in preview. Every measured claim must be measured again when the pinned version changes.
+- **Identify.** On every connection, `kkd` reads two things: Rex's `server.status`, and the socket peer's process identity `(pid, start_time)` from the OS. (A pid is a [process id](https://en.wikipedia.org/wiki/Process_identifier), the number the OS gives a running program.)
+  - `server.status` reports an `instance_id` that changes on every restart, and the server's own `pid` (measured).
+  - The `server_instance_id` is that `instance_id`. `kkd` accepts it only when the socket peer is the process `kkd` started and `server.status.pid` equals that pid.
+  - Every recorded Rex session, window, and block id is stored with the instance it was read under. It is meaningless under any other instance.
   - A pane's root process is trusted only if its parent is the current server process.
-- **Observe.** `kkd` subscribes to events and then takes a snapshot.
+- **Observe.** `kkd` holds one control connection. It calls `session.bootstrap`, attaches to each bound Rex session, subscribes to events, and then takes a snapshot.
   - Events are wake-up hints. The snapshot is the observation.
-  - Herdr's session snapshot carries no process ids. So a snapshot is the session snapshot plus a per-pane process query.
+  - A snapshot is `session.list`, then `session.view` and `session.list_blocks` for each Rex session, then `terminal.process` for each block.
   - A snapshot is not atomic (not taken at one single instant). Every pid in it is re-read from the OS before it is trusted.
-- **Publish.** `kkd` publishes a label, and in v1.x tokens, only to a terminal group with a current binding.
-  - A [remnant container](../appendix-a-glossary.md#remnant-container) left by a restore keeps whatever label Herdr restored. It receives no kiki tokens.
-  - The user can hide or collapse the sidebar that shows the label. Nothing depends on it being visible, or on any client being attached to see it.
+- **Publish.** `kkd` publishes the [runtime label](../appendix-a-glossary.md#runtime-label) only to a terminal group with a current binding.
+  - A [remnant](../appendix-a-glossary.md#remnant-container) or [unbound container](../appendix-a-glossary.md#unbound-container) keeps whatever label it has. It receives nothing from kiki.
+  - The label is for people who look at the server through a Rex app. Nothing depends on it being seen, or on any client being attached to see it.
+
+### The kiki-client registry and focus relay
+
+Each [kiki client](../appendix-a-glossary.md#kiki-client) registers with `kkd` over gRPC through `AttachClient`. This is a stream that the client keeps open while it runs. On it the client reports which pane it is focused on.
+
+- **The registry is in memory only.** `kkd` writes none of it to SQLite. After a `kkd` restart it is empty until each client registers again.
+- **It is navigation state, never authority.** No lifecycle step, safety proof, or authorization check reads it. With zero clients registered, everything else in `kkd` runs the same way.
+- **Resolving the caller.** For a [caller-local focus](../appendix-a-glossary.md#caller-local-focus) request, `kkd` resolves which client asked:
+  1. A command issued inside a kiki client is that client.
+  2. A command typed in a pane names its block through `REX_BLOCK`. `kkd` verifies it as [Context discovery](#context-discovery) does. The caller is the one registered client focused on that block.
+  3. Zero such clients, or more than one, resolves [`NoCallerClient`](../appendix-a-glossary.md#nocallerclient). `kkd` moves no one, and `kk switch` exits with code 4.
+- **Relaying.** `kkd` relays the request to the resolved client with `RequestFocus`. The client moves itself. `kk switch --all-clients` asks every registered client.
+- **What `kkd` never does.** It never calls Rex's shared focus methods, and it never moves a Rex app.
+
+See [Caller-local focus](terminal-runtime.md#caller-local-focus).
 
 ### Runtime reconciliation
 
@@ -205,7 +234,6 @@ When a command runs, kiki has to answer "Which thread am I in?". `ContextDiscove
 - daemon start;
 - a reconnect;
 - any connection error;
-- a reported loss of events;
 - a changed `server_instance_id`.
 
 To resync, `kkd` resubscribes, takes a fresh snapshot, reconciles every [terminal binding](../appendix-a-glossary.md#terminal-binding), and republishes presentation.
@@ -215,7 +243,7 @@ Reconciliation compares each binding's recorded handles and launcher process ide
 - A terminal change that an in-flight [lifecycle journal](../appendix-a-glossary.md#lifecycle-journal) expected belongs to that journal.
 - Every other difference becomes a [projection issue](../appendix-a-glossary.md#projection-issue) under the rules in [Threads](../03-threads.md#projection-divergence-and-repair).
 
-Nothing is reconstructed from Herdr's event history, labels, or tokens.
+Nothing is reconstructed from Rex's events or labels.
 
 ### Orphan scan
 
@@ -315,9 +343,10 @@ This section lists what can go wrong and what kiki does about each case.
 - **`kkd` crashes while starting the server.** The `terminal_servers` row is still `Starting`.
   - On restart, `kkd` connects to the session's socket. If a server answers, `kkd` reads its peer identity and moves the row to `Open`.
   - If no server answers, `kkd` marks that start as failed and ends the row. It does not start again at once. It starts a server on demand, the next time a command needs one, with a new row.
-- **`kkd` restarts while the Herdr server survives.** Agents keep running. This is the normal case, because the server runs in its own service-manager unit, or as a detached process under `kkd --foreground`.
-  - `kkd` reconnects and verifies the peer's `(pid, start_time)` against its open `terminal_servers` row. Then it snapshots, runs the [orphan scan](../appendix-a-glossary.md#orphan-scan), and reconciles.
+- **`kkd` restarts while the Rex server survives.** Agents keep running. This is the normal case, because the server runs in its own service-manager unit, or as a detached process under `kkd --foreground`.
+  - `kkd` reconnects and verifies the server's `instance_id` and the peer's `(pid, start_time)` against its open `terminal_servers` row. Then it snapshots, runs the [orphan scan](../appendix-a-glossary.md#orphan-scan), and reconciles.
   - `agent` launchers reopen their supervision streams. `kkd` authenticates each one by its accepted peer process identity.
+  - The kiki-client registry was in `kkd`'s memory and is gone. Each attached kiki client registers again. Until it does, a `kk switch` from one of its panes resolves `NoCallerClient`.
   - The in-memory `PassThrough` cache is gone. So the first pre-tool call from an incarnation that was already running before this `kkd` start is an unknown in-flight batch. The one exception is a hook payload that proves the call is the first call of a new [model turn](../appendix-a-glossary.md#model-turn). For an unknown batch, `kkd` leaves files untouched, hard-pauses the incarnation, and replaces it to establish a clean boundary.
   - A binding continues if its recorded launcher and harness process identities are still live under the same instance. The incarnation continues too, subject to the next rule.
   - A live launcher whose harness is gone keeps its binding and its `agent` role. The incarnation is retired without acknowledgement, [`AgentStatus`](../appendix-a-glossary.md#agentstatus) is `Crashed`, and the thread's lifecycle is unchanged.
@@ -331,9 +360,9 @@ This section lists what can go wrong and what kiki does about each case.
     - Kiki's own protocol restarts: a cascade hard restart or a `RestartStartup` replacement. These are daemon-initiated steps of the delivery protocol and need no one-shot approval of either kind.
     - The `kk repair` plan [`restart-agent`](../appendix-a-glossary.md#restart-agent), the explicit restart path. It is same-thread and needs no approval in thread context. `restart-agent` uses `RestartStartup` when an intent is pending.
   - Only the launcher's own exit, or the loss of its binding or server instance, ends the `agent` role and raises `TerminalMissing`. The restart plan for `TerminalMissing` needs approval.
-  - In a group whose only pane is the `agent` pane, the launcher's exit also removes the whole Herdr workspace. This is because Herdr drops a workspace when its last pane's command exits, and reports only a pane-exit event.
-- **The Herdr server crashes or is killed.** Its PTYs close.
-  - Processes that ignored hangup or left their session can survive. They are absent from every terminal view. (Hangup is the signal a process gets when its terminal closes.)
+  - When a program exits, Rex closes its block and its window, and the Rex session stays (measured). So in a group whose only pane is the `agent` pane, the launcher's exit leaves an empty Rex session. That session is an [unbound container](../appendix-a-glossary.md#unbound-container). `TerminalMissing` is decided by the missing `agent` role, never by whether the Rex session exists.
+- **The Rex server crashes or is killed.** Its PTYs close.
+  - An ordinary program dies with the server. A program that ignores hangup keeps running under process 1, and the socket file is left behind (measured). A process that left its session can survive too. Such survivors are absent from every terminal view. (Hangup is the signal a process gets when its terminal closes.)
   - `kkd` observes the connection error. It treats every binding of that instance as ended and retires every incarnation without acknowledgement. It runs the orphan scan before anything else.
   - `kkd` starts a fresh server only on demand, the next time a command such as `kk new`, `kk attach`, or a repair plan needs it. `kkd` itself started that server, so it gets an `Open` row, and each affected thread needs only `restart-terminal`. `kkd` starts no agent on its own: each affected thread raises `TerminalMissing`.
   - A terminal restart is the approved `kk repair` plan [`restart-terminal`](../appendix-a-glossary.md#restart-terminal), with a fresh credential, launch settings, gate, and handshake. It never reuses a remnant or [unbound container](../appendix-a-glossary.md#unbound-container).
@@ -345,19 +374,24 @@ This section lists what can go wrong and what kiki does about each case.
     5. Only then does it provision a fresh terminal group.
   - Its precondition is that no recorded process survives outside the listed containers. An unresolved [`OrphanedProcess`](../appendix-a-glossary.md#orphanedprocess) blocks the plan for its workspace until [`terminate-orphans`](../appendix-a-glossary.md#terminate-orphans) has run.
   - If the restart fails after provisioning, `TerminalMissing` stays open and the thread stays `ProjectionDiverged`. The half-made group is removed by [`cleanup-failed-restart`](../appendix-a-glossary.md#cleanup-failed-restart), under the same limits as [`cleanup-failed-create`](../appendix-a-glossary.md#cleanup-failed-create).
-- **[Cold restore](../appendix-a-glossary.md#cold-restore).** A restarted server restores layout, labels, working directories, and the same public ids, with new processes.
-  - Launch argv (the command and its arguments) is saved but not rerun. Launch environment and tokens are not kept.
-  - A restored pane whose saved directory is gone has no process at all.
-  - Herdr allocates workspace ids from a counter that resumes above the highest surviving id. So an id may recur for an unrelated new group.
-  - A restored pane is a plain shell with no role, running in the jj workspace.
-  - `kkd` handles a cold restore exactly as a server crash: new instance, ended bindings, orphan scan, `TerminalMissing`, and the same restart plan that closes remnant containers before provisioning.
-  - A restored pane is never `Active` evidence. The generated configuration keeps Herdr from resuming agents itself.
-- **Live handoff** is unsupported in v1, and `kkd` never initiates it. v1 does not re-prove survivors.
-  - After an observed handoff, including Herdr's own handoff or upgrade, the socket's peer is a server `kkd` did not start.
+- **A role pane is moved to another Rex session.** A person can move a window between Rex sessions, and its blocks keep their ids and their programs (measured).
+  - `kkd` raises [`TerminalMoved`](../appendix-a-glossary.md#terminalmoved) on the thread whose binding names that block. It blocks boundary mutation exactly as `TerminalMissing` does.
+  - It clears by itself when the block is observed back in the bound Rex session. Otherwise `kk repair` offers `restart-terminal`, whose plan lists the moved blocks by id and ends their processes with verified exit, without closing the other thread's Rex session.
+  - Kiki never adopts the new location. A window moved into a thread's Rex session holds [`user` panes](../appendix-a-glossary.md#user-pane). See [Terminal runtime](terminal-runtime.md#moved-windows).
+- **The new server is empty.** `kkd` always starts the server with `--restore=false`. So a server `kkd` started saves nothing and comes back with no Rex sessions (measured).
+  - No terminal is restored, and no program is relaunched. That this always holds is an acceptance gate.
+  - So after a server restart there are no restored panes to tell apart from real ones. Every thread reads `TerminalMissing` until it is repaired.
+  - A [cold restore](../appendix-a-glossary.md#cold-restore) can happen only on a server that runs with restore on. That is always a server `kkd` did not start; see the next case.
+- **The socket is served by a server `kkd` did not start.** The identity check fails: the socket's peer is not the process `kkd` started, or `server.status.pid` does not match it.
+  - Such a server may run with restore on, which is Rex's default. Then it brings back Rex sessions and blocks with the same ids, each running the user's login shell instead of the original command (measured). Those are [remnant containers](../appendix-a-glossary.md#remnant-container). Kiki never adopts them, and a restored pane is never `Active` evidence.
   - `kkd` ends the old `terminal_servers` row, which ends its bindings and raises `TerminalMissing`. It records the new peer as `Unverified` and provisions nothing on it.
   - The fix is `replace-terminal-server`, which stops that server and every process in it. After it, each thread is brought back with `restart-terminal`.
+  - Live handoff, where processes move to a new server process, is this case too. It is unsupported in v1. `kkd` never initiates it and does not re-prove survivors.
 - **A runtime call's reply is lost.** `kkd` never repeats a create or close blindly.
+  - The candidate Rex build has no request key: two `session.create` calls with the same key made two Rex sessions (measured). So a lost create reply may have created a terminal group.
   - Provisioning recovers from a fresh snapshot and launcher reports. It rotates the [provision nonce](../appendix-a-glossary.md#provision-nonce) before any re-issued create call.
+  - A duplicate group's launchers are refused at the gate, so a duplicate harness cannot start. The duplicate Rex session is an unbound container.
+  - `kkd`'s own control connection can drop too. Rex lets a new connection resume the same client id with a reconnect token, but events sent while disconnected are lost (measured). So `kkd` resyncs after every reconnect.
   - Close does not wait on the reply at all. Kiki has already terminated the frozen set with verified exit, and the close request is cleanup.
   - See [Provisioning](terminal-runtime.md#provisioning) and [Process supervision](terminal-runtime.md#process-supervision).
 - **Creation or reopen fails after provisioning.** Automatic compensation (undoing the steps already completed) **may** close the provisioned group and remove the new jj workspace, but only while all three of these hold:

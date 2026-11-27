@@ -33,10 +33,12 @@ Kiki stores those relationships as threads. Each thread has its own workspace,
 [terminal group](appendix-a-glossary.md#terminal-group), agent, and bookmark.
 You create a thread with one command and can list it from any directory.
 
-The terminals run in [Herdr](https://github.com/herdrdev/herdr), a terminal
-multiplexer built for agent work. Kiki uses one
-[dedicated Herdr server](appendix-a-glossary.md#dedicated-herdr-server), with
-one Herdr workspace per thread.
+The terminals run in [Rex](appendix-a-glossary.md#rex), a terminal
+multiplexer. Kiki uses one
+[dedicated Rex server](appendix-a-glossary.md#dedicated-rex-server), with
+one Rex session per thread. You watch and type into those terminals through
+the [kiki client](appendix-a-glossary.md#kiki-client), a full-screen view
+that `kk attach` opens in your own terminal.
 
 A thread's [live head](appendix-a-glossary.md#live-head) is the
 [revision](appendix-a-glossary.md#ext-revision) at its workspace's `@`.
@@ -50,7 +52,7 @@ rewrote the child's history, kiki applies that repository state to the files.
 If the parent added a new revision, kiki may need to
 [rebase](appendix-a-glossary.md#ext-rebase) the child's chain first.
 
-You still use jj, Herdr, [gh](appendix-a-glossary.md#ext-gh) (GitHub's
+You still use jj, Rex, [gh](appendix-a-glossary.md#ext-gh) (GitHub's
 command-line tool), and the agent [harness](appendix-a-glossary.md#harness)
 directly. Kiki tracks their state and coordinates related threads. This book
 defines the rules and implementation for that coordination.

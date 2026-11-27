@@ -6,12 +6,12 @@ The [gRPC](https://grpc.io/) service separates privileged operations from client
 
 kiki is [headless](../appendix-a-glossary.md#headless): the `kk` CLI and the gRPC service are the complete surface. The TUI and the `ui` pane are views built on that surface. A script uses the same `kk` binary, with `--json` output and an [automation credential](../appendix-a-glossary.md#automation-credential).
 
-| Crate       | Kind    | Responsibility                                                                                                                                                                                                                                                         |
-| ----------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kiki-core` | library | Shared types, traits, generated proto types, the sqlite migration SQL, and a migration runner that works on a connection passed in. It opens no file, socket, or process itself.                                                                                       |
-| `kkd`       | binary  | The [daemon](<https://en.wikipedia.org/wiki/Daemon_(computing)>), kiki's background program. Owns all state and behavior. gRPC server.                                                                                                                                 |
-| `kk`        | binary  | The CLI (command-line program). Hosts the TUI and the [pane launcher](../appendix-a-glossary.md#pane-launcher) as subcommands. Pure client of the gRPC service. Also a Herdr client for [caller-local focus](../appendix-a-glossary.md#caller-local-focus) and attach. |
-| `kk-hook`   | binary  | The hook sidecar that the managed [harness](../appendix-a-glossary.md#harness)'s hooks invoke (Claude Code and Codex). A stateless client of the gRPC service: each run makes one call and exits.                                                                      |
+| Crate       | Kind    | Responsibility                                                                                                                                                                                                                                                                                                                                |
+| ----------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kiki-core` | library | Shared types, traits, generated proto types, the sqlite migration SQL, and a migration runner that works on a connection passed in. It opens no file, socket, or process itself.                                                                                                                                                              |
+| `kkd`       | binary  | The [daemon](<https://en.wikipedia.org/wiki/Daemon_(computing)>), kiki's background program. Owns all state and behavior. gRPC server.                                                                                                                                                                                                        |
+| `kk`        | binary  | The CLI (command-line program). Hosts the TUI and the [pane launcher](../appendix-a-glossary.md#pane-launcher) as subcommands. Pure client of the gRPC service. Also contains the [kiki client](../appendix-a-glossary.md#kiki-client): a client of Rex's control and data protocols with an embedded terminal emulator, used by `kk attach`. |
+| `kk-hook`   | binary  | The hook sidecar that the managed [harness](../appendix-a-glossary.md#harness)'s hooks invoke (Claude Code and Codex). A stateless client of the gRPC service: each run makes one call and exits.                                                                                                                                             |
 
 Some terms from the table:
 
@@ -33,8 +33,8 @@ Some terms from the table:
 
 - opens sqlite;
 - shells out to `jj` or `gh` (runs them as separate programs), with the two exceptions listed below;
-- starts the [dedicated Herdr server](../appendix-a-glossary.md#dedicated-herdr-server) with the `herdr` executable;
-- drives that server's JSON socket to provision (set up), observe, and close [terminal groups](../appendix-a-glossary.md#terminal-group).
+- starts the [dedicated Rex server](../appendix-a-glossary.md#dedicated-rex-server) with the `rex` executable;
+- drives that server's `rex.control.v1` API to provision (set up), observe, and close [terminal groups](../appendix-a-glossary.md#terminal-group).
 
 **The exceptions, both in `kk`.** These are the only places outside `kkd` that start another program or read a kiki secret from disk:
 
@@ -47,22 +47,27 @@ Some terms from the table:
 
 `kk` never prompts when it has no terminal. Every question it can ask has a flag or argument that answers it. Without that flag it fails and names the flag. The `--json` form of a command prints the same reply message as [JSON](https://en.wikipedia.org/wiki/JSON), so it changes rendering only.
 
-`kk` also talks to the dedicated [Herdr](https://github.com/herdrdev/herdr) server as a viewer:
+`kk` also contains the [kiki client](../appendix-a-glossary.md#kiki-client), the viewer that `kk attach` opens. It talks to the dedicated [Rex](../appendix-a-glossary.md#rex) server directly:
 
-- `TerminalClient` requests caller-local focus.
-- For `kk attach`, `TerminalClient` runs `herdr` in its connect-only client mode, after `kkd` has ensured the server.
+- It is a client of Rex's control protocol (`rex.control.v1`) and of Rex's data protocol, which streams one terminal's output.
+- It has an embedded terminal emulator, the code that turns a program's output bytes into a screen. With it, `kk` draws each terminal in the caller's own terminal.
+- It sends keys and mouse events to the program, and sets the terminal's size.
+- It draws the thread sidebar, the client bar, the overlay, toasts, and approval cards itself.
+- It registers with `kkd` through `AttachClient`. `TerminalClient` requests [caller-local focus](../appendix-a-glossary.md#caller-local-focus) through `kkd`'s `RequestFocus` relay, and the client that should move moves itself.
+- `kk attach` connects only after `kkd` has ensured the server. `kk` never runs a `rex` command that could start a server, and it links no Rex code.
 
-That path carries no kiki authority and mutates (changes) no kiki state.
+That path carries no kiki authority and mutates (changes) no kiki state. See [Terminal runtime](terminal-runtime.md#native-and-custom-ui).
 
 ### The pane launcher
 
-The pane launcher is a hidden subcommand of the `kk` binary, not a fifth crate. Herdr starts it by direct argv (directly, with a list of arguments) as the PTY child of every [role pane](../appendix-a-glossary.md#role-pane). A PTY is a [pseudoterminal](https://en.wikipedia.org/wiki/Pseudoterminal), and the PTY child is the first program the terminal starts.
+The pane launcher is a hidden subcommand of the `kk` binary, not a fifth crate. Rex starts it by direct argv (directly, with a list of arguments) as the PTY child of every [role pane](../appendix-a-glossary.md#role-pane). A PTY is a [pseudoterminal](https://en.wikipedia.org/wiki/Pseudoterminal), and the PTY child is the first program the terminal starts.
 
 The launcher is a pure gRPC client and makes no launch decision of its own:
 
 - `kkd` computes each [launch specification](../appendix-a-glossary.md#launch-specification) through the harness adapter. The specification holds argv, environment, and settings paths.
 - The launcher only executes that specification and supervises the child.
-- The launcher reports its Herdr ids and blocks on its gate.
+- The launcher checks that its working directory is the planned one, reports its Rex session and block ids, and blocks on its gate.
+- The thread's variables are not in the provisioning call, because Rex has no per-terminal environment option. The launcher sets them when it starts the shell, the `ui` process, or the harness.
 
 The `agent` launcher holds one supervision stream to `kkd` for its whole life. On each gate it does these steps:
 
@@ -120,15 +125,18 @@ The components:
 - **`ProjectionReconciler`** compares stable identity with the workspace, bookmark, path, and terminal-binding [projections](../appendix-a-glossary.md#projection).
   - It auto-normalizes only unique identity-preserving drift.
   - Otherwise it produces named `kk repair` plans.
-- **`TerminalRuntime`** has one v1 implementation, `HerdrRuntime`. It reports observations and never claims readiness, process absence, or delivery. `HerdrRuntime` does these things:
-  - It generates and validates the Herdr configuration.
-  - It starts, finds, and verifies the dedicated Herdr server.
+- **`TerminalRuntime`** has one v1 implementation, `RexRuntime`. It reports observations and never claims readiness, process absence, or delivery. `RexRuntime` does these things:
+  - It generates the Rex configuration file, `init.lua`.
+  - It starts, finds, and verifies the dedicated Rex server.
   - It subscribes to events.
   - It provisions, snapshots, and closes terminal groups.
-  - It fences a group where the capability exists.
-  - It publishes labels and tokens.
-  - It sends global [toasts](../appendix-a-glossary.md#toast) (pop-up notices).
-- **`ProcessSupervisor`** faces the local OS (operating system), not Herdr.
+  - It fences a group where the capability exists. The candidate Rex build has none, so it detects layout drift instead.
+  - It publishes the [runtime label](../appendix-a-glossary.md#runtime-label).
+
+  It sends no notices. Rex has no toast API, so [toasts](../appendix-a-glossary.md#toast) (pop-up notices) are drawn by each attached kiki client.
+
+- **The kiki-client registry** keeps an in-memory list of attached kiki clients and relays `RequestFocus` to the one that should move. It is navigation state, never authority. See [Daemon](daemon.md#the-kiki-client-registry-and-focus-relay).
+- **`ProcessSupervisor`** faces the local OS (operating system), not Rex.
   - It covers process identity, descendant and [holder](../appendix-a-glossary.md#holder) inventory, write-ahead freeze, re-proof, [verified resume](../appendix-a-glossary.md#verified-resume), termination of recorded identities with [verified exit](../appendix-a-glossary.md#verified-exit), and the [orphan](../appendix-a-glossary.md#orphan) scan.
   - Every result has an `Unknown` outcome that preserves files.
 - **`MetadataLedger` + `AICompose`** (v1.x) handle [auto-describe](../appendix-a-glossary.md#auto-describe) / [auto-rename](../appendix-a-glossary.md#auto-rename) ownership tracking and prompt assembly.
@@ -188,7 +196,7 @@ This split has two benefits:
 - It keeps "closing thread foo's terminal group" from becoming entangled with global daemon state.
 - It leaves room to extract per-thread supervisors into separate processes later, without rewriting business logic.
 
-**The third terminal-facing module.** `TerminalClient` lives in `kk`, because focus belongs to a viewer and not to the daemon.
+**The third terminal-facing module.** `TerminalClient` lives in `kk`, because focus belongs to a viewer and not to the daemon. Its production implementation is the kiki client together with `kkd`'s relay.
 
 - The three traits are defined in `kiki-core`.
 - Each has an in-process fake as its second adapter (second implementation).
@@ -200,10 +208,12 @@ This split has two benefits:
 - [Rust](https://www.rust-lang.org/), edition decided by the implementer at first build.
 - `tonic` for the gRPC server and client codegen (generated code).
 - `rusqlite` (or `sqlx` with the sqlite feature) for state.
-- `ratatui` for the custom UI only. ([ratatui](https://ratatui.rs/) is a Rust library for drawing terminal screens.)
-  - The custom UI is approval cards, the v1.x [overlay TUI](../appendix-a-glossary.md#overlay-tui) (opened as a Herdr popup or pane), and the optional v1.x [`ui` role pane](../appendix-a-glossary.md#ui-role-pane).
+- `ratatui` for kiki's own UI. ([ratatui](https://ratatui.rs/) is a Rust library for drawing terminal screens.)
+  - That UI is approval cards, the kiki client (its thread sidebar, terminal view, and client bar), the v1.x [overlay TUI](../appendix-a-glossary.md#overlay-tui) (opened inside the kiki client, or inline by bare `kk`), and the optional v1.x [`ui` role pane](../appendix-a-glossary.md#ui-role-pane).
   - Each of these is a view. No command needs one of them to be open.
-  - Panes, splits, tabs, scrollback, and the thread sidebar are Herdr's and are not reimplemented.
+  - PTYs, terminal state, scrollback, and the layout of panes and windows are Rex's and are not reimplemented.
+- A WebSocket client for Rex's control and data connections, in `kkd` and in `kk`. The library is decided by the implementer at first build.
+- A terminal emulator library embedded in `kk`, for the kiki client. The library is decided by the implementer at first build; the first-paint acceptance gate in [Terminal runtime](terminal-runtime.md#what-exists-what-kiki-builds-what-is-unproven) bears on the choice.
 - `clap` for CLI parsing (reading command-line arguments).
 
 ## The Bun/TypeScript bootstrap

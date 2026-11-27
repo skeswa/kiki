@@ -76,7 +76,7 @@ The original design required a person to choose. The current [recovery steps](..
 Added 2026-11-16. The reasoning above stands. Two later records refine what surrounds it:
 
 - [D-0005](https://github.com/skeswa/kiki/blob/main/journal/decisions/0005-track-checkpoint-through-native-successors.md) tracks the checkpoint bookmark through jj's native rewrite successors. The same native evolution this note describes for commits also carries bookmarks.
-- [D-0004](https://github.com/skeswa/kiki/blob/main/journal/decisions/0004-use-herdr-as-terminal-runtime.md) moves terminal hosting to Herdr. The safe boundary stays a harness proof; no terminal observation substitutes for it.
+- [D-0004](https://github.com/skeswa/kiki/blob/main/journal/decisions/0004-use-herdr-as-terminal-runtime.md) moved terminal hosting to Herdr, and [D-0018](https://github.com/skeswa/kiki/blob/main/journal/decisions/0018-use-rex-as-terminal-runtime.md) supersedes it by moving terminal hosting to Rex. The safe boundary stays a harness proof; no terminal observation substitutes for it.
 
 The jj 0.46.0 rerun also established that kiki must read every view at an exact operation id with the working copy ignored, and that no supported command lists all operation heads. The [Op-log watcher](../13-architecture/op-log-watcher.md) chapter carries those contracts.
 

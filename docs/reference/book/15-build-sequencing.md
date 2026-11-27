@@ -11,11 +11,11 @@ The riskiest v1 assumption is the cascade path. (The cascade is how kiki carries
 
 Validate that path before investing in the full [daemon](<https://en.wikipedia.org/wiki/Daemon_(computing)>). A sequential single-hook demo is not sufficient evidence for Claude Code. And Claude Code's proofs are not evidence for Codex.
 
-The second risk is the terminal runtime. Kiki hosts threads in [Herdr](appendix-a-glossary.md#herdr), a [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer). Herdr does not itself provide these four things (see [Terminal runtime](13-architecture/terminal-runtime.md)):
+The second risk is the terminal runtime. Kiki hosts threads in [Rex](appendix-a-glossary.md#rex), a [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer). Rex does not itself provide these four things (see [Terminal runtime](13-architecture/terminal-runtime.md)):
 
 - [idempotent](https://en.wikipedia.org/wiki/Idempotence) provisioning (setup that is safe to repeat),
-- a managed restore,
-- [caller-local focus](appendix-a-glossary.md#caller-local-focus), or
+- a terminal client, so kiki draws its own view, the [kiki client](appendix-a-glossary.md#kiki-client),
+- [caller-local focus](appendix-a-glossary.md#caller-local-focus), which kiki builds into that client, or
 - proof that processes exited.
 
 Those are kiki contracts with their own proofs. The implementation therefore starts with one managed thread. It then proves restart, reconciliation, and safe close. Only then does it build follows and cascade on top.
@@ -123,13 +123,13 @@ There are three stages, in order.
 - A later stage does not start on a failed gate. It either fixes the proof or narrows the contract in the owning chapter first.
 - The stages build the [acceptance slice](appendix-a-glossary.md#acceptance-slice) in [Orientation](01-orientation.md). They are an order of work, not a second scope list.
 
-Every stage runs against one explicitly pinned [Herdr](appendix-a-glossary.md#herdr) build and one pinned [jj](https://docs.jj-vcs.dev/latest/) version.
+Every stage runs against one explicitly pinned [Rex](appendix-a-glossary.md#rex) build and one pinned [jj](https://docs.jj-vcs.dev/latest/) version.
 
-- The Herdr candidate is source commit `ee5bfb5041bb`.
-- Every Herdr capability this book uses, other than the [client-targeted focus](appendix-a-glossary.md#client-targeted-focus) extension, was also observed in release 0.9.5.
+- The Rex candidate is version `0.1.0-preview.25`, which speaks control API revision 24.
+- Rex is closed-source and in preview. It has no stable release, and kiki cannot read or fork it. So every claim this book makes about Rex was measured on that one build, and every claim is measured again whenever the pinned version changes.
 - Pin exactly one build per stage. Results from one build are not evidence for another.
-- So the [acceptance gate](appendix-a-glossary.md#acceptance-gate) re-runs every stage gate on the build that carries the client-targeted focus extension. A stage gate passed on an earlier build does not count there.
-- The deadline for deciding what to do if the extension has not landed is the Stage 2 exit. See [Upstream dependencies](#upstream-dependencies).
+- So the [acceptance gate](appendix-a-glossary.md#acceptance-gate) re-runs every stage gate on the build it pins. A stage gate passed on an earlier build does not count there.
+- Kiki needs no change to Rex. The open risk at a stage exit is kiki's own: the kiki client's first-paint gate. See [Upstream dependencies](#upstream-dependencies).
 
 ### Stage 1: one managed thread
 
@@ -138,7 +138,7 @@ Build the smallest end-to-end path: `kk init`, `kk new <name>`, `kk attach`, and
 - the approval broker that `kk init` and `kk new` require;
 - the [automation policy](appendix-a-glossary.md#automation-policy) engine, [`PolicyApproval`](04-authority.md#policyapproval), [automation credentials](appendix-a-glossary.md#automation-credential), and [`kk automation`](09-commands.md#kk-automation). They are here because kiki's own end-to-end tests need unattended approvals: those tests present an automation credential and rely on an activated policy;
 - [`kk daemon install`](09-commands.md#kk-daemon-install), the [exit codes](09-commands.md#exit-codes), [`--json`](09-commands.md#output-for-scripts) on every command this stage ships, and [`kk events`](09-commands.md#kk-events) with the `StreamRepoEvents` call behind every summary view, including a thread filter;
-- the attach half of [`TerminalClient`](appendix-a-glossary.md#terminalclient);
+- the attach half of [`TerminalClient`](appendix-a-glossary.md#terminalclient): `kk attach` opens the [kiki client](appendix-a-glossary.md#kiki-client), with its [terminal view](appendix-a-glossary.md#terminal-view) and the list of thread names in its [thread sidebar](appendix-a-glossary.md#thread-sidebar);
 - the minimal `ConfigLoader`;
 - [`kkd`](appendix-a-glossary.md#kkd) bootstrapped under the user's service manager, or run as `kkd --foreground` on a host that has none;
 - the inventory half of [`ProcessSupervisor`](appendix-a-glossary.md#processsupervisor), for the [orphan scan](appendix-a-glossary.md#orphan-scan) and launcher verification;
@@ -158,7 +158,7 @@ Repairing those issues is Stage 2.
 
 Stage 1 has three entry gates from the proof of concept: the launch-isolation and session-start proofs of step 2, the same two proofs of step 2a, and step 13. It does not start until they pass. The Codex boundary proofs in step 2a are not entry gates. They run in parallel with Stages 1 and 2.
 
-1. Start, find, and verify the [dedicated Herdr server](appendix-a-glossary.md#dedicated-herdr-server) with kiki's generated and validated configuration and a constructed environment. Record the [server instance](appendix-a-glossary.md#server-instance).
+1. Start, find, and verify the [dedicated Rex server](appendix-a-glossary.md#dedicated-rex-server) with kiki's generated configuration, restore turned off, and a constructed environment. Record the [server instance](appendix-a-glossary.md#server-instance).
 2. Create the jj [workspace](appendix-a-glossary.md#workspace) and the initial working-copy change. Persist the [live head](appendix-a-glossary.md#live-head) and place the checkpoint [bookmark](appendix-a-glossary.md#bookmark) at that exact commit.
 3. Prepare the thread credential and the isolated launch settings.
 4. Provision the [terminal group](appendix-a-glossary.md#terminal-group) through the journaled protocol, with the [pane launcher](appendix-a-glossary.md#pane-launcher) as the direct child of the `agent` pane.
@@ -167,21 +167,24 @@ Stage 1 has three entry gates from the proof of concept: the launch-isolation an
 
 Stage 1 gate:
 
-- **Isolation.** The dedicated server is kept apart from the user's own Herdr.
-  - The dedicated server uses kiki's configuration file and its own socket and saved session.
-  - The user's default Herdr server, its configuration file, and its terminals are byte-identical and undisturbed before and after.
+- **Isolation.** The dedicated server is kept apart from the user's own Rex.
+  - The dedicated server uses its own socket, state directory, and configuration file.
+  - The user's own Rex server, its configuration, its saved state, and its terminals are byte-identical and undisturbed before and after.
   - A pane's [environment](https://en.wikipedia.org/wiki/Environment_variable) carries no redirected base-directory variables and nothing from the terminal that first ran `kk`.
   - jj, git, and the user's shell inside a thread read the user's ordinary configuration.
 - **Configuration.** A corrupted or hand-edited generated configuration is regenerated before the server starts.
-  - A file that fails kiki's validation prevents the start.
-  - In no run does Herdr resume an agent, show onboarding, or check for updates.
+  - Restore is turned off by a command-line flag, so no configuration file can turn it on.
+  - In no run does Rex restore a session, start a program again, or start a server through its own autostart.
+  - A socket path longer than the platform allows fails before the start, with an error that names the limit.
+  - A Rex version or API revision outside the pinned range fails lifecycle commands with an error that names the found and required versions, and corrupts nothing.
 - **Placement.** On macOS, quitting the terminal application that first ran `kk` leaves `kkd`, the server, and every agent running.
-- **The server outlives `kkd`.** `kkd` starts the Herdr server as its own service-manager unit, not as a child inside `kkd`'s unit. That is a separate launchd job on macOS and a separate transient systemd user unit on Linux.
+- **The server outlives `kkd`.** `kkd` starts the Rex server as its own service-manager unit, not as a child inside `kkd`'s unit. That is a separate launchd job on macOS and a separate transient systemd user unit on Linux.
   - Under each real service manager, kill `kkd`, restart it, and upgrade it, each in turn.
   - Each time, the server and every agent keep running, with the same process identities.
   - When `kkd` comes back it finds the same [server instance](appendix-a-glossary.md#server-instance).
+  - A [Rex app](appendix-a-glossary.md#rex-app) that was viewing the server quits, and separately updates itself. The server and every agent keep running.
   - Two more placement modes must pass the same proof. Both are unproven gates, and a mode that fails is unsupported:
-    - a host with no user service manager, such as many containers and CI runners. `kkd --foreground` runs under the operator's own supervisor and starts the Herdr server as a detached process in its own session;
+    - a host with no user service manager, such as many containers and CI runners. `kkd --foreground` runs under the operator's own supervisor and starts the Rex server as a detached process in its own OS session;
     - macOS over SSH with no GUI login, where `kkd` and the server use launchd's per-user domain, not the GUI domain.
 - **Server start record.** `kkd` writes a `terminal_servers` row in state `Starting` before it spawns a server, and moves it to `Open` once it has read the server's peer identity. Killing `kkd` between those two points leaves a state that the next start recovers from. It never leaves two servers.
 - **Approvals.** `kk init` and `kk new` each run only after a one-shot approval of their plan. That is a human approval through the enrolled presenter, or a [policy approval](appendix-a-glossary.md#policy-approval) from a matching rule. A replayed or expired approval is refused and changes nothing. A caller with no terminal is refused with exit code 3 when no rule matches, and nothing changes.
@@ -196,12 +199,13 @@ Stage 1 gate:
   - `kk daemon install` asks no question. This first install needs no credential, creates the Admin bootstrap credential, and prints its path.
   - `kk init` begins its approval with the automation credential, not Admin, and needs an `init` rule.
   - An operation with no matching rule fails closed with exit code 3.
-- **No UI.** The whole Stage 1 path runs with zero attached Herdr clients and no desktop session. The Herdr server starts and serves with no client. See [headless](appendix-a-glossary.md#headless).
+- **No UI.** The whole Stage 1 path runs with zero attached kiki clients, no Rex app, and no desktop session. The Rex server starts and serves with no client. See [headless](appendix-a-glossary.md#headless).
 - **No prompt without a terminal.** With no terminal, `kk` never prompts. A command that would ask a question fails, changes nothing, and names the flag that answers it.
 - **Scripting surface.** Every Stage 1 command prints its final result as JSON under `--json`, and the flag changes rendering only.
   - Each exit code from `0` to `5` is observed in its own case. Code `6` is observed with `kk wait` in Stage 2.
   - `kk events` prints one thread's events and the repo-wide events, replays from `--since <cursor>` with no gap, and keeps printing under `--follow`.
-- **Launcher verification.** A launcher report is refused when its caller is not a child of the current server process, or when its pane's root process is not the caller. A report left over from a previous server lifetime that names a recycled Herdr id binds nothing and closes nothing.
+- **Launcher verification.** A launcher report is refused when its caller is not a child of the current server process, or when Rex does not name the caller as the reported block's `child`. A report left over from a previous server lifetime binds nothing and closes nothing, whatever Rex id it names.
+  - A launcher that finds itself outside its planned working directory claims nothing and exits. Rex starts a program in the home directory, with no error, when the requested directory is missing.
   - A repeat of an accepted report from the same process identity gets the same answer. A different process presenting for a consumed role is refused and exits.
   - `agent` is the only [required role](appendix-a-glossary.md#required-role). A `shell` or `ui` launcher that does not report within `[timeouts] launcher_report` is recorded as absent with a warning, and provisioning still succeeds.
 - **Gated launch.** With crash injection at every creation step, the harness never runs before these are durable: the journal, credential, exclusive settings, live head, checkpoint, and [terminal binding](appendix-a-glossary.md#terminal-binding).
@@ -209,18 +213,26 @@ Stage 1 gate:
   - The ready handshake comes from `kk-hook` at the harness's session-start hook. It reaches `Active` for real Claude Code and for real Codex.
   - A handshake that does not arrive within `[timeouts] ready_handshake` ends in `CreateFailed`.
   - Each launch proves that kiki's hook is the only matching pre-tool hook. A competing hook fixture fails the launch before the agent receives a prompt.
-  - A Herdr success reply, a visible pane, or an activated gate alone never produces `Active`.
-- **Duplicate provisioning.** Drop the reply to the create call, drop the reply to the layout call, and crash `kkd` between them and after them, each in turn.
+  - A Rex success reply, a visible pane, or an activated gate alone never produces `Active`.
+- **Duplicate provisioning.** Provisioning is one create call that makes every pane or none. The candidate build has no working request key, so a repeated call can make a second Rex session. Drop the reply to the create call, and crash `kkd` before it and after it, each in turn.
   - Recovery ends with exactly one bound terminal group and exactly one harness process for the thread.
   - If a second group was created, its launchers were refused and never started a harness. Its disappearance is confirmed from a snapshot and the OS rather than assumed.
   - No run produces two harness processes in one workspace.
 - **Harness exit.** The harness exiting and the launcher exiting give different results.
   - Killing the harness under a live launcher retires the [incarnation](appendix-a-glossary.md#incarnation) and shows the agent `blocked`. The thread is not `ProjectionDiverged`.
-  - Killing the launcher raises `TerminalMissing`. In a group with only an agent pane, the Herdr workspace disappears with it.
+  - Killing the launcher raises `TerminalMissing`. Rex closes the launcher's block and its window. The Rex session stays, even when it is left empty, and kiki does not take it for a live group.
 - **Compensation limits.** Compensation is the automatic cleanup of a failed creation.
   - A creation that fails before the gate opens, in a group holding only kiki's launchers, cleans up after itself.
   - A creation that fails after the harness ran, or after the human opened a pane, stops in `CreateFailed` with the workspace and the terminal group intact.
-- **Launcher transparency.** Through the launcher, real Claude Code and real Codex each receive input, resize, interrupt, and paste correctly, and copy mode and scrollback work. The harness exiting leaves the pane and an exit report, not a vanished pane.
+- **Launcher transparency.** Through the launcher and the kiki client, real Claude Code and real Codex each receive input, resize, interrupt, mouse, and paste correctly, and scroll mode and copy work. The harness exiting leaves the pane and an exit report, not a vanished pane.
+- **Kiki client.** `kk attach` opens the kiki client in an ordinary terminal and over SSH, with no Rex app installed.
+  - It shows the thread's terminals and the list of thread names in the thread sidebar.
+  - `kk attach` never starts a server. With `kkd` unreachable it fails.
+  - Opening and closing a client changes no thread state and stops no process.
+- **First paint.** A program prints without pause while a client attaches. The client's screen matches the program's real output: nothing is missing and nothing is drawn twice.
+  - This is the largest unproven part of the client. Rex can return the current screen as plain escape sequences, and it can stream a terminal's output, and each was measured alone. Joining the two with no gap and no repeat has not been shown. Reading the snapshot at the start of Rex's stream is the other route.
+  - It stays open without blocking Stage 2. It blocks the [acceptance gate](appendix-a-glossary.md#acceptance-gate). The contract is not weakened to close it.
+  - If neither route has passed by the Stage 2 exit, what to do next is decided then, as a new decision record.
 - **Checkpoint evolution, part one.** Kiki tracks the checkpoint bookmark through jj's own rewrites and reports other moves.
   - `jj undo` of a tracked succession pops the [expected target](appendix-a-glossary.md#expected-bookmark-target) back with no issue.
   - A conflicted bookmark is reported as conflicted even when one of its targets is the expected commit.
@@ -248,31 +260,36 @@ Stage 2 gate:
 
 - **Follow-up prompt.** For each supported Claude Code and Codex version, prove a later turn in the same running session with no viewer. Race submission with a permission prompt, agent replacement, and a lost reply. See [`kk prompt`](09-commands.md#kk-prompt). A missing proof blocks acceptance for that harness until the interface exists or a new decision changes scope.
 
-- **Client changes.** Detaching a client, killing a client, and attaching a second client change nothing in kiki's state and stop no process.
+- **Client changes.** Closing a kiki client, killing one, and opening a second one change nothing in kiki's recorded state and stop no process.
+  - With two clients of different sizes on one thread, each terminal takes the size of the client that owns it, and both clients draw it correctly.
+  - A client whose connection drops reconnects, reads the state again, and ends with a correct screen.
 - **`kkd` restart.** Killing and restarting `kkd` while agents run leaves every agent running, except an incarnation the unknown-batch rule must restart, once Stage 3 ships.
   - `kkd` verifies the same server instance, reconciles from a snapshot, and continues the same bindings and incarnations, with that one exception.
   - In-flight [sagas](appendix-a-glossary.md#saga) resume from their journals.
 - **Provisioning moves no one.** Two clients are attached and viewing two different threads.
-  - Creating a thread, reopening one, a terminal-restart repair, and cleaning up a duplicate group move neither client's view, apart from the exceptions [Terminal runtime](13-architecture/terminal-runtime.md#caller-local-focus) lists.
-  - If this fails, the outcome is a second required upstream extension, recorded as a new decision record. The criterion is not dropped.
-- **Cold restore.** Stop and restart the Herdr server gracefully, and separately kill it. (See [cold restore](appendix-a-glossary.md#cold-restore).)
+  - Creating a thread, reopening one, a terminal-restart repair, and cleaning up a duplicate group move neither client's view.
+  - Each kiki client keeps its own view in its own process, and kiki never calls Rex's shared focus methods. See [Terminal runtime](13-architecture/terminal-runtime.md#caller-local-focus).
+  - If this fails, the fix belongs in the kiki client. The criterion is not dropped.
+- **Server restart.** Stop and restart the Rex server gracefully, and separately kill it.
   - Afterwards:
     - the server instance differs;
-    - workspace, tab, and pane ids recur;
-    - launch environment and [metadata tokens](appendix-a-glossary.md#sidebar-token) are gone;
-    - panes hold plain shells.
+    - the server is empty: no Rex session and no block comes back;
+    - no program is started again.
+  - A socket file left behind by a killed server does not stop the next start, and it is never taken for a running server.
   - Every thread bound to the old instance reads `ProjectionDiverged` with `TerminalMissing`, and none reads `Active`.
-  - Herdr resumes no agent on its own.
+  - Rex resumes no agent on its own.
   - A `kk repair` restart ([`restart-terminal`](appendix-a-glossary.md#restart-terminal)) does these things before `Active`:
-    - it lists the [remnant](appendix-a-glossary.md#remnant-container) and [unbound containers](appendix-a-glossary.md#unbound-container) with their processes;
+    - it lists the [remnant](appendix-a-glossary.md#remnant-container) and [unbound containers](appendix-a-glossary.md#unbound-container) tied to the thread, if any, with their processes;
     - it checks that no recorded process survives outside the listed containers;
     - it freezes their processes and proves that each listed container holds exactly the processes recorded at freeze;
     - it disposes of them with [verified exit](appendix-a-glossary.md#verified-exit);
     - it runs the holder scan and the orphan scan again;
     - it provisions a fresh terminal group;
     - it issues a rotated credential, regenerated settings, a new gate, and a new handshake.
-  - A copy of the agent that the human started by hand in a restored pane is on that list and is gone before the new agent starts.
-  - No restored container is reused. A relabeled or reordered restored layout binds nothing to the wrong thread.
+- **A server that restored its sessions.** Run a server on kiki's socket with Rex's restore turned on, as `kkd` never does.
+  - The same Rex session and block ids come back, running login shells.
+  - `kkd` records the server as `Unverified` and provisions nothing on it. No returning id, label, or working directory binds anything to a thread.
+  - Its exit is [`replace-terminal-server`](appendix-a-glossary.md#replace-terminal-server).
 - **Failed terminal restart.** `restart-terminal` is a journaled lifecycle operation with its own step list.
   - Fail it after provisioning. `TerminalMissing` stays open and the thread stays `ProjectionDiverged`.
   - The half-made group is removed by [`cleanup-failed-restart`](appendix-a-glossary.md#cleanup-failed-restart), under the same limits as `cleanup-failed-create`.
@@ -281,24 +298,29 @@ Stage 2 gate:
   - The binding ends and the thread raises `TerminalMissing`. The surviving group is an unbound container.
   - Its processes are terminal members. No `OrphanedProcess` is raised for them.
   - `restart-terminal` and [`close-without-terminal`](appendix-a-glossary.md#close-without-terminal) each list that container with its processes and dispose of it.
+  - A copy of the agent that the human started by hand in the surviving pane is on that list and is gone before the new agent starts.
+  - No surviving container is reused.
+- **Moved window.** Move the window that holds one thread's `agent` block into another thread's Rex session.
+  - The first thread raises [`TerminalMoved`](appendix-a-glossary.md#terminalmoved), and boundary mutation is blocked for it. The other thread sees only new `user` panes.
+  - Kiki never adopts the new location.
+  - Moving the window back clears the issue with no repair.
+  - Otherwise `restart-terminal` lists the moved blocks by id and ends their processes with verified exit. It does not close the other thread's Rex session.
 - **Close without a terminal.** `close-without-terminal` follows the general close order. Nothing is terminated before the final proof. A failure before the final proof resumes the frozen processes and leaves every file in place.
-- **Server replacement.** Change `[terminal] session`, `herdr_bin`, or `[paths] herdr_dir` while a server instance is open.
+- **Server replacement.** Change `[terminal] rex_bin` or `[paths] rex_dir` while a server instance is open.
   - `kkd` does not start a second server. It keeps the old one and reports that a change is pending.
   - `kk repair --server` offers [`replace-terminal-server`](appendix-a-glossary.md#replace-terminal-server). The plan lists every thread and process the replacement stops, and it needs a one-shot approval.
   - Once approved, it stops the old server with verified exit and then starts a new one.
   - The same plan is the exit for a server that `kkd` did not start.
-- **Event loss.** Force the event stream to drop and to report loss.
-  - Kiki resyncs from a snapshot, detects a group closed during the gap, and republishes the label.
+- **Event loss.** Force the control connection to drop, so that events are lost.
+  - Kiki resyncs from a snapshot, detects a group closed during the gap, and republishes the [runtime label](appendix-a-glossary.md#runtime-label).
   - A label overwritten by another socket caller is republished and is never read as input.
-  - The same holds for sidebar tokens when that v1.x surface ships.
-- **Caller-local focus.** Two clients are attached and viewing different threads.
-  - `kk switch` typed in one client moves only that client.
-  - A `kk switch` run by an agent's tool call or from a pane nobody is viewing moves no one.
-  - Without the `client_targeted_focus` capability, `kk switch` fails naming the capability and moves no one.
-  - `kk switch --all-clients` moves every client and says so.
-  - The capability-absent half of this criterion is what Stage 2 must pass.
-  - The two-client half cannot pass until the client-targeted focus extension exists in the pinned build. It stays open without blocking Stage 3. It blocks the [acceptance gate](appendix-a-glossary.md#acceptance-gate). The contract is not weakened to close it.
-  - If the extension has not landed by the Stage 2 exit, the choice between carrying a patch and changing the `kk switch` contract is made then, as a new decision record.
+- **Caller-local focus.** Two kiki clients are attached and viewing different threads.
+  - `kk switch` typed in a pane that one client is focused on moves only that client.
+  - A `kk switch` run by an agent's tool call, or from a pane nobody is focused on, resolves [`NoCallerClient`](appendix-a-glossary.md#nocallerclient), moves no one, and exits with code 4.
+  - So does a `kk switch` typed in a pane that both clients are focused on.
+  - `kk switch --all-clients` moves every kiki client and says so.
+  - Kiki calls none of Rex's shared focus methods, and it moves no Rex app.
+  - This criterion needs nothing from Rex. All of it must pass at Stage 2.
 - **Orphan recovery.** Use a harness fixture that ignores hangup and writes into the workspace, then kill the terminal server.
   - The harness survives and appears in no terminal view.
   - Kiki reports [`OrphanedProcess`](appendix-a-glossary.md#orphanedprocess) with the harness's recorded identity, starts no replacement agent in that workspace, and refuses to forget or delete it.
@@ -325,14 +347,14 @@ Stage 2 gate:
 - **Termination order.** Close a group containing a process that handles hangup by writing a file.
   - Kiki kills each frozen process while it is still stopped and before the runtime closes anything. So the handler never runs and nothing is written after the final proof.
   - A write that does land after the final proof is caught by the [post-exit filesystem recheck](appendix-a-glossary.md#post-exit-filesystem-recheck): the directory remains and the thread is `CloseFailed`.
-  - Herdr's success reply decides nothing.
+  - Rex's success reply decides nothing.
   - Once termination has begun, a failure or an expired `[timeouts] verified_exit` wait is `CloseFailed`. It is never a resume.
 - **Replacement incarnation.** Kill a harness while its tool child keeps running. The [`restart-agent`](appendix-a-glossary.md#restart-agent) plan refuses to open a gate until the launcher's process tree is empty, and reports the remnant as `OrphanedProcess`. The same check for the cascade's own replacement is a Stage 3 criterion.
-- **Context resolution.** A process that survived an earlier server lifetime with a stale Herdr id in its environment resolves no thread from that id.
-- **Close under restart.** Crash `kkd`, and separately restart the Herdr server, at every `CloseCommit` step.
+- **Context resolution.** A process that survived an earlier server lifetime with a stale Rex id in its environment resolves no thread from that id.
+- **Close under restart.** Crash `kkd`, and separately restart the Rex server, at every `CloseCommit` step.
   - Before the final proof the thread resumes or fails loudly.
   - After it, recovery re-verifies exit by recorded identity and completes.
-  - No path deletes a workspace on the strength of a restored layout or a missing pane.
+  - No path deletes a workspace on the strength of a returning id, an empty Rex session, or a missing pane.
 - **Checkpoint evolution, part two.** Close a thread, then rewrite one of its ancestors from another workspace.
   - The closed thread's bookmark follows to a same-change successor.
   - Kiki advances the expected target and the archived head together and raises no issue.
@@ -356,7 +378,7 @@ Stage 2 gate:
 - **Command notifications.** With `[notifications] command` set in the user config file and no desktop session, `os_provider = "auto"` resolves to `command`. `kkd` runs the program once per `loud` event, with the event as JSON on its standard input. A slow or failing program is stopped at the timeout and is not retried. With no `command` set on such a host, `auto` resolves to `off`.
 - **`kk wait`.** `kk wait --for <state>` exits 0 when the thread reaches `quiescent`, `blocked`, `closed`, or `issue`, and exits 6 when `--timeout` runs out first. The `conflicted` and `goal-complete` states are checked in Stage 3, with the cascade and the goal report that produce them.
 - **Snapshot preparation.** Stage 2 close uses the clean/dirty workspace probe and `kk thread snapshot`. Authorize a snapshot on a dirty thread, recover its result after a lost reply, and begin a fresh close against its recorded head. Without quiescence, prove a fresh batch can be held for this operation. A timeout or active writer leaves the head unchanged.
-- **Headless lifecycle.** With zero attached Herdr clients, and under an automation credential and an activated policy, `kk close`, `kk reopen`, and the `restart-agent` repair each run to their end state. Every safety proof still runs. The script is not the thread, so the `restart-agent` repair needs a rule that allows `thread-op`.
+- **Headless lifecycle.** With zero attached kiki clients, and under an automation credential and an activated policy, `kk close`, `kk reopen`, and the `restart-agent` repair each run to their end state. Every safety proof still runs. The script is not the thread, so the `restart-agent` repair needs a rule that allows `thread-op`.
   - A close whose plan carries `live-processes` or `work-loss` runs only under a rule that accepts those labels. Otherwise it is refused with exit code 3 and nothing is frozen.
   - With proven `attention_events`, a harness permission prompt raises `agent_blocked` in `kk events`. Without that proof, check that a crash reports the blocked state. Kiki does not answer the prompt.
 
@@ -395,21 +417,21 @@ Stage 3 gate:
   - recovery enumerates successors at exact operations, and a headless caller selects a verified result through the Stage 3 `choose-recovery-successor` repair,
   - verifies where the edits are, and
   - does not resume on the tree that hides them.
-- **Terminal signals are not boundaries.** The agent's screen is idle, Herdr reports the agent idle, and text is queued in the pane. Even so, no reconciliation runs and no intent is acknowledged until the harness boundary proofs in [Cascade](05-cascade.md) hold.
-- **Cascade across a terminal restart.** Restart the Herdr server with an intent `Materialized` or `Delivered` but unacknowledged. The old incarnation is retired without acknowledgement. The restarted incarnation receives the saved payload through `RestartStartup` before any tool runs.
+- **Terminal signals are not boundaries.** The agent's screen is idle, Rex reports the program's status as idle, and text is waiting in the pane. Even so, no reconciliation runs and no intent is acknowledged until the harness boundary proofs in [Cascade](05-cascade.md) hold.
+- **Cascade across a terminal restart.** Restart the Rex server with an intent `Materialized` or `Delivered` but unacknowledged. The old incarnation is retired without acknowledgement. The restarted incarnation receives the saved payload through `RestartStartup` before any tool runs.
 
 ## Foundation order
 
 Within the stages, build modules in this order. Each item names the stage that delivers it.
 
-1. **Stage 1.** Minimal `ConfigLoader`; `kk daemon install`; `kkd` under the user's service manager, with the Herdr server as its own service-manager unit, and `kkd --foreground` with a detached server where no service manager exists; [`TerminalRuntime`](appendix-a-glossary.md#terminalruntime) with its Herdr adapter and fake, the pane launcher, server-instance tracking, and `TerminalClient::attach`.
+1. **Stage 1.** Minimal `ConfigLoader`; `kk daemon install`; `kkd` under the user's service manager, with the Rex server as its own service-manager unit, and `kkd --foreground` with a detached server where no service manager exists; [`TerminalRuntime`](appendix-a-glossary.md#terminalruntime) with its Rex adapter and fake, the pane launcher, server-instance tracking, and `TerminalClient::attach` with the kiki client's terminal view and the thread sidebar's list of thread names.
 2. **Stage 1.** `AuthEnforcer`, the enrolled foreground presenter, the two-phase one-shot approval broker, and scoped/unscoped [SQLite](https://www.sqlite.org/) audit interception. Then the automation policy engine with risk labels, `PolicyApproval`, automation credentials, and `kk automation`. The end-to-end tests of every later item use an automation credential.
 3. **Stage 1.** `ProcessSupervisor` inventory with its OS adapter and fake, and the [orphan scan](appendix-a-glossary.md#orphan-scan); `ThreadLifecycleSaga` for creation; the database-backed harness gate; both adapters' `launch_spec` and exclusive-hook proof; `kk-hook` with the session-start ready report and a pass-through pre-tool hook.
 4. **Stage 1.** The watcher subset: `OpFrontierSampler`, the op-DAG cache, classifier rules 0–6, attribution of kiki's own operations (`OpAttribution`), the ancestry query for the owned chain (`AncestryQuery`), detection of rewritten operation history with silent re-anchoring, and restart catch-up for bookmarks and rewrites; bookmark checkpointing with successor tracking; and the audit that raises `TerminalMissing` and the bookmark issues.
 5. **Stage 1.** The exit codes, `--json` output, `StreamRepoEvents`, and `kk events`.
 6. **Stage 2.** The rest of `ProcessSupervisor` (freeze, resume, and termination), then freeze/recheck close, and reopen.
 7. **Stage 2.** `ProjectionReconciler`, the rest of the projection audit, stable repair plans, `kk repair`, `kk repo unregister`, attention notifications with the `command` provider, and `kk wait`.
-8. **Stage 2.** `TerminalClient` caller resolution and `kk switch`.
+8. **Stage 2.** `TerminalClient` caller resolution, the in-memory list of attached clients in `kkd`, and `kk switch`.
 9. **Stage 3.** The rest of `OpLogWatcher`, `OpAttribution`, and `AncestryQuery`: follows classification, and restart catch-up for follows and cascade intents.
 10. **Stage 3.** `CascadeOrchestrator` base-transition classification; `WorkspaceProbe`/`WorkspaceRecovery`; the intent-owned batch barrier and delivery; native materialization; and explicit advance, integrated with the cascade half of `kk-hook` and `PostToolBatch`.
 11. **Stage 3.** `kk config get|show`, `LogRenderer`, `StatusRenderer`, `kk log`, `kk status`, `kk thread detach`, and the audit-read commands.
@@ -419,23 +441,25 @@ Within the stages, build modules in this order. Each item names the stage that d
 1. Stack-aware `kk publish`, lazy GitHub validation, and editor integration.
 2. Transcript capture, human reads, durable provider-consent management, consented [reopen catch-up](appendix-a-glossary.md#catch-up), and then consent-gated same-thread [MCP](https://modelcontextprotocol.io/).
 3. Metadata ownership, plus [auto-describe](appendix-a-glossary.md#auto-describe)/[auto-rename](appendix-a-glossary.md#auto-rename) and the full configuration mutation surface.
-4. The `shell` and `ui` [role panes](appendix-a-glossary.md#role-pane), [Herdr sidebar](appendix-a-glossary.md#herdr-sidebar-projection) tokens, the [overlay TUI](appendix-a-glossary.md#overlay-tui), GitHub polling and comments, and auto-archive.
+4. The `shell` and `ui` [role panes](appendix-a-glossary.md#role-pane), the state glyphs in the [thread sidebar](appendix-a-glossary.md#thread-sidebar), the [overlay TUI](appendix-a-glossary.md#overlay-tui), GitHub polling and comments, and auto-archive.
 
 ## Upstream dependencies
 
-One thing must exist in [Herdr](appendix-a-glossary.md#herdr) before the [acceptance gate](appendix-a-glossary.md#acceptance-gate) can pass. It blocks no stage.
+Nothing has to change in [Rex](appendix-a-glossary.md#rex) before the [acceptance gate](appendix-a-glossary.md#acceptance-gate) can pass. Caller-local focus, which once needed a runtime feature, is now done by the [kiki client](appendix-a-glossary.md#kiki-client) itself.
 
-- **[Client-targeted focus](appendix-a-glossary.md#client-targeted-focus)**, as specified in [Terminal runtime](13-architecture/terminal-runtime.md#caller-local-focus). Propose it upstream at the start of Stage 1. If it has not landed by the Stage 2 exit, there is a choice between carrying a patch and changing the `kk switch` contract. That choice is made at the Stage 2 exit. It is a new decision record, not an implementation detail.
+The dependency carries a different risk. Rex is closed-source and in preview. Kiki cannot fork it or carry a patch. So every claim about Rex is measured again when the pinned version changes, and a claim that stops holding is fixed in kiki's adapter or recorded as a new decision.
 
-  If the Stage 2 criterion "provisioning moves no one" fails, a second upstream extension becomes required. That too is a new decision record.
+- **The stage exit risk is the kiki client's first-paint gate.** It is kiki's own work, as the Stage 1 gate describes. If it has not passed by the Stage 2 exit, what to do next is decided at that exit. That is a new decision record, not an implementation detail.
 
-  The optional extensions each replace adapter work that is already safe without them. They are:
-  - a state-root option that is not exported to panes,
-  - request keys,
-  - a public boot id,
+  If the Stage 2 criterion "provisioning moves no one" fails, the fix also belongs in the kiki client, not upstream.
+
+  The optional requests to Rex each replace adapter work that is already safe without them. They are:
+  - a working request key,
+  - a per-terminal environment option,
+  - a termination receipt,
   - a [mutation fence](appendix-a-glossary.md#mutation-fence),
-  - a termination receipt, and
-  - an event cursor.
+  - a documented start of the terminal stream, and
+  - access tokens.
 
   Request one only when a stage shows the adapter path is too slow or too fragile.
 
@@ -444,12 +468,12 @@ One thing must exist in [Herdr](appendix-a-glossary.md#herdr) before the [accept
 [Orientation](01-orientation.md#v1-contract) is the sole enumeration of the [acceptance slice](appendix-a-glossary.md#acceptance-slice). The integration gate exercises every item in that ledger together, against:
 
 - a real jj repo,
-- a real [dedicated Herdr server](appendix-a-glossary.md#dedicated-herdr-server) at the pinned candidate build, and
+- a real [dedicated Rex server](appendix-a-glossary.md#dedicated-rex-server) at the pinned candidate build, and
 - each shipped harness: Claude Code and Codex, on each supported platform.
 
-The gate runs on the build that carries the client-targeted focus extension. It re-runs every stage gate above on that build, because results from an earlier build are not evidence for it.
+The gate runs on one pinned Rex build. It re-runs every stage gate above on that build, because results from an earlier build are not evidence for it. It also runs on Linux, because every Rex fact measured so far comes from macOS.
 
-The gate runs unattended. It presents an automation credential and relies on an activated policy. It attaches a Herdr client, or uses a foreground presenter, only for the criteria that are about a client or a human.
+The gate runs unattended. It presents an automation credential and relies on an activated policy. It attaches a kiki client, or uses a foreground presenter, only for the criteria that are about a client or a human.
 
 Each ledger item has one observable criterion in a stage gate. The ones that are easy to miss are:
 
@@ -480,7 +504,7 @@ The expected v1 build budget is:
 
 - acceptance slice: 8-11 weeks, plus up to 1 week for the second harness adapter's launch-isolation and boundary proofs.
   - Three to four of those weeks are the terminal runtime adapter, the pane launcher, and `ProcessSupervisor`, which the earlier tmux-based estimate did not carry.
-  - The estimate excludes waiting for upstream Herdr changes.
+  - These figures were set before kiki drew its own terminal view. The kiki client's terminal view is new work, and it is not yet counted in them.
   - The protocol, sidecar, and orchestrator are shared. The Codex-specific work is the generated `CODEX_HOME`, the version fixtures, and the gate.
   - That extra week is not work left for the end. Stage 1 needs both adapters. So the Codex launch-isolation part of the week (the two entry-gate proofs of step 2a: launch isolation, which covers the generated `CODEX_HOME`, `launch_spec`, and the exclusive-hook proof, and the session-start hook) is spent before Stage 1 starts. The Codex boundary proofs (serial dispatch, the delivery receipt, and `RestartStartup`) take the rest of it, in parallel with Stages 1 and 2;
 - first v1.x workflow tranche (publish and transcript): 3-5 additional weeks;

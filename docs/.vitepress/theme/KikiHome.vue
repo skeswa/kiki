@@ -50,7 +50,7 @@ const principles = [
   [
     "01",
     "keep using your tools",
-    "Keep using jj, gh, and Herdr as you always have. kiki reacts; it does not intercept or wrap.",
+    "Keep using jj, gh, and Rex as you always have. kiki reacts; it does not intercept or wrap.",
   ],
   [
     "02",
@@ -133,8 +133,8 @@ onBeforeUnmount(() => clearInterval(timer));
       <p class="hero-deck">
         One workflow for several pieces of code and several agents at once. kiki ties
         <a href="https://github.com/jj-vcs/jj">jujutsu (jj)</a>,
-        <a href="https://github.com/herdrdev/herdr">Herdr</a>, agent harnesses, and the GitHub CLI
-        behind a single command: <strong>kk</strong>.
+        <a href="https://www.superlogical.com/rex/docs/installation">Rex</a>, agent harnesses, and
+        the GitHub CLI behind a single command: <strong>kk</strong>.
       </p>
       <div class="hero-actions">
         <a class="button primary" :href="withBase('/reference/')">read the reference →</a>
@@ -312,7 +312,7 @@ onBeforeUnmount(() => clearInterval(timer));
 
     <footer class="home-footer">
       <span>MIT © 2026 Sandile Keswa</span>
-      <span>built on jj · Herdr · agent harnesses · gh</span>
+      <span>built on jj · Rex · agent harnesses · gh</span>
     </footer>
   </main>
 </template>

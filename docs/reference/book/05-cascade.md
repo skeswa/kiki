@@ -89,8 +89,7 @@ Agent quiescence is a different thing from the **[process quiescence proof](appe
 Terminal observations satisfy neither. None of the following is a boundary, agent quiescence, delivery, or acknowledgement:
 
 - an idle-looking screen;
-- the detected agent state reported by [Herdr](appendix-a-glossary.md#herdr), the terminal program kiki uses;
-- a returned `agent.wait`;
+- the program status reported by [Rex](appendix-a-glossary.md#rex), the terminal program kiki uses, or any agent state a [Rex app](appendix-a-glossary.md#rex-app) shows;
 - text accepted into a pane's input queue.
 
 ## Classification

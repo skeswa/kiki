@@ -13,10 +13,10 @@ This list gives the exact name of each program, directory, and file that belongs
 - User state directory: `~/.config/kiki/`
 - User config: `~/.config/kiki/config.toml`. The file is written in [TOML](https://toml.io/), a simple format for settings.
 - Per-repo state and repo-local config, both kept outside the repository: `~/.config/kiki/repos/<repo_id>/`. This location is centralized: the source repo's filesystem holds no kiki state.
-- Generated [Herdr](appendix-a-glossary.md#herdr) configuration: `~/.config/kiki/herdr/config.toml`. Herdr is the [terminal multiplexer](appendix-a-glossary.md#ext-terminal-multiplexer) that hosts kiki's terminals.
-  - `[paths] herdr_dir` holds only this file.
-  - The [dedicated server](appendix-a-glossary.md#dedicated-herdr-server) is the Herdr session named `kiki` by default.
-  - Herdr keeps that session's socket and saved state under its own directories.
+- [Rex](appendix-a-glossary.md#rex) directory: `~/.config/kiki/rex/` by default, set by `[paths] rex_dir`. Rex is the [terminal multiplexer](appendix-a-glossary.md#ext-terminal-multiplexer) that hosts kiki's terminals. This directory belongs to the [dedicated server](appendix-a-glossary.md#dedicated-rex-server) alone. Kiki shares no directory with any other Rex use on the machine.
+  - Generated Rex configuration: `~/.config/kiki/rex/init.lua`.
+  - The dedicated server's socket: `~/.config/kiki/rex/server.sock`.
+  - The dedicated server's state directory: `~/.config/kiki/rex/state/`.
 - Repo-shared committed config: `<repo>/.kiki.toml`. This is the only kiki file that lives inside the source repo, and it is there only when the team commits one.
 
 ## Command style
@@ -41,7 +41,7 @@ One subcommand is hidden and internal: `kk ui-pane`. Only the `ui` [pane launche
 
 Two commands contain the word "attach", and the two are unrelated:
 
-- `kk attach` opens a terminal view on kiki's Herdr server.
+- `kk attach` opens the [kiki client](appendix-a-glossary.md#kiki-client), a full-screen view of a thread's terminals on kiki's Rex server.
 - `kk thread attach` is the namespaced command for the [follows](appendix-a-glossary.md#follows) graph (the links between a [thread](appendix-a-glossary.md#thread) and its parent thread). It is deferred.
 
 See [Commands](09-commands.md) for what each command does.

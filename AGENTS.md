@@ -32,22 +32,23 @@ Review new and edited documentation for this reading level before handoff.
 
 ## What kiki coordinates
 
-kiki (binary `kk`) coordinates jujutsu (jj), Herdr terminals, and coding agents
+kiki (binary `kk`) coordinates jujutsu (jj), Rex terminals, and coding agents
 (Claude Code and Codex in v1). GitHub CLI (`gh`) support comes later. Each
 thread is a named line of work with a managed jj workspace. Its live head is
 that workspace's `@`. Its bookmark points to an explicit checkpoint and represents the thread for
 publication. Kiki tracks that checkpoint through jj's native rewrite successors.
 
-Each thread has one Herdr workspace, called a terminal group, on a dedicated
-kiki server. Herdr owns the terminals. Kiki owns thread identity and decides
-when an agent is ready or files are safe to delete; Herdr ids, labels, and
-replies cannot establish those facts.
+Each thread has one Rex session, called a terminal group, on a dedicated kiki
+Rex server. Rex owns the terminals. Kiki's own client (`kk attach`) is the
+terminal UI that people use to see and type into them. Kiki owns thread
+identity and decides when an agent is ready or files are safe to delete; Rex
+ids, labels, and replies cannot establish those facts.
 
 Threads can follow other threads. Managed sessions reserve the pre-tool hook
 boundary exclusively for kiki. During reconciliation, kiki blocks the whole
 triggering tool batch: Claude Code's parallel batch or a proven-serial Codex
 version's single-call batch. Only a later model turn can acknowledge delivery.
-Users can still run `jj`, `gh`, and native Herdr operations directly. Ambiguous
+Users can still run `jj`, `gh`, and native Rex operations directly. Ambiguous
 external changes to thread projections require repair.
 
 The planned Cargo workspace has four crates: `kiki-core` (shared types,

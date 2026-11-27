@@ -30,11 +30,12 @@ kiki is [headless](../appendix-a-glossary.md#headless). The `kk` command-line pr
 
 Terminals work like this:
 
-- Terminals are hosted by a [dedicated Herdr server](../appendix-a-glossary.md#dedicated-herdr-server). [Herdr](../appendix-a-glossary.md#herdr) is the [terminal multiplexer](../appendix-a-glossary.md#ext-terminal-multiplexer) kiki uses.
+- Terminals are hosted by a [dedicated Rex server](../appendix-a-glossary.md#dedicated-rex-server). [Rex](../appendix-a-glossary.md#rex) is the [terminal multiplexer](../appendix-a-glossary.md#ext-terminal-multiplexer) kiki uses.
 - `kkd` starts that server as its own service-manager unit, so the server and the agents keep running when `kkd` crashes, restarts, or is upgraded. On a host with no service manager, `kkd --foreground` starts it as a detached process instead. See [Daemon](daemon.md#lifecycle).
 - The server runs with zero attached clients. No command, lifecycle step, or safety proof needs a client.
 - `kkd` drives that server through [`TerminalRuntime`](../appendix-a-glossary.md#terminalruntime).
-- Which terminal a human is looking at belongs to each [Herdr client](../appendix-a-glossary.md#herdr-client). `kk` requests it through [`TerminalClient`](../appendix-a-glossary.md#terminalclient).
+- A person looks at the terminals through the [kiki client](../appendix-a-glossary.md#kiki-client), which `kk attach` opens. It is part of `kk`, draws in the caller's own terminal, and is a client of the Rex server. The [Rex app](../appendix-a-glossary.md#rex-app) is an optional native viewer.
+- Which terminal a human is looking at belongs to each kiki client. `kk` requests it through [`TerminalClient`](../appendix-a-glossary.md#terminalclient), and `kkd` relays the request to the client that should move.
 
 ## System shape
 
@@ -44,12 +45,12 @@ The diagram below shows the whole system. Read it left to right:
 - The clients reach `kkd` through a [Unix socket](../appendix-a-glossary.md#ext-unix-socket) (a file that two programs on one machine use to talk), using [gRPC](../appendix-a-glossary.md#ext-grpc).
 - **`kkd`** holds the parts that make decisions.
 - **Persistent state** is the two [SQLite](../appendix-a-glossary.md#ext-sqlite) database files that `kkd` writes.
-- **External tools** are the programs kiki coordinates: [jj](../appendix-a-glossary.md#ext-jj), Herdr, the operating system, the agent [harnesses](../appendix-a-glossary.md#harness), and [gh](../appendix-a-glossary.md#ext-gh).
+- **External tools** are the programs kiki coordinates: [jj](../appendix-a-glossary.md#ext-jj), Rex, the operating system, the agent [harnesses](../appendix-a-glossary.md#harness), and [gh](../appendix-a-glossary.md#ext-gh).
 
 ```mermaid
 flowchart LR
     subgraph Clients["Client processes"]
-        CLI["kk CLI\nTerminalClient: caller-local focus, attach"]
+        CLI["kk CLI\nkiki client (kk attach): draws terminals,\nthread sidebar, overlay, cards\nTerminalClient: caller-local focus, attach"]
         TUI["kk overlay TUI\n(v1.x)"]
         UiPane["kk ui role pane\n(v1.x, optional)"]
         Launcher["pane launcher\nhidden kk subcommand\ndirect child of every role pane"]
@@ -90,7 +91,7 @@ flowchart LR
         McpApi["MCP server\nthread-scoped transcript reads\n(v1.x polish)"]
         Events["server-streaming events"]
         ThreadCtl["ThreadController per thread\nworkspace + terminal group + harness lifecycle"]
-        TermRt["TerminalRuntime\nensure server / provision / observe / close / publish / notify"]
+        TermRt["TerminalRuntime\nensure server / provision / observe / close / publish"]
         ProcSup["ProcessSupervisor\nidentity, freeze, verified resume and exit,\nholder inventory, orphan scan"]
         Cascade["CascadeOrchestrator\nclassify / reconcile / batch barrier / acknowledge\nin-memory PassThrough cache"]
         Watcher["jj op-log watcher\nexternal op detection"]
@@ -132,7 +133,7 @@ flowchart LR
 
     subgraph Tools["External tools kk coordinates"]
         Jj["jj / git repo\nworkspaces, bookmarks, op log"]
-        Herdr["dedicated Herdr server (session: kiki)\nstarted only by kkd, as its own service-manager unit\noutlives the terminal application and kkd\nruns with zero attached clients\none terminal group per thread\nrole panes, native sidebar, toasts"]
+        Rex["dedicated Rex server\nstarted only by kkd, as its own service-manager unit\nown socket, state directory, and init.lua; restore off\noutlives the terminal application and kkd\nruns with zero attached clients\none terminal group (Rex session) per thread\nrole panes; PTYs, terminal state, layout"]
         OsProc["local OS\nprocesses and workspace holders"]
         Harnesses["Claude Code / Codex\nagent sessions + JSONL"]
         Gh["gh / GitHub\nPRs, CI, review comments"]
@@ -140,10 +141,10 @@ flowchart LR
     end
 
     ThreadCtl --> Jj
-    TermRt -- "JSON socket API" --> Herdr
+    TermRt -- "rex.control.v1 API" --> Rex
     ProcSup --> OsProc
-    CLI -. "focus / attach" .-> Herdr
-    Herdr -. "direct argv child of each role pane" .-> Launcher
+    CLI -. "kiki client: control and data connections" .-> Rex
+    Rex -. "direct argv child of each role pane" .-> Launcher
     Launcher -. "agent role: starts as its child\nafter the launch gate opens" .-> Harnesses
     Cascade --> Jj
     Watcher --> Jj

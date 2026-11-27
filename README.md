@@ -25,7 +25,7 @@ Start an auth refactor. Hand the tests to another coding agent, then investigate
 kiki (`kk`) gives each line of work a **[thread](docs/reference/book/appendix-a-glossary.md#thread)**. A thread combines four things:
 
 - a [jj](https://github.com/jj-vcs/jj) [workspace](docs/reference/book/appendix-a-glossary.md#workspace): its own working directory in [Jujutsu](https://docs.jj-vcs.dev/latest/), a version-control tool that works with [Git](https://git-scm.com/);
-- a [terminal group](docs/reference/book/appendix-a-glossary.md#terminal-group) in [Herdr](https://github.com/herdrdev/herdr), a [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) (a program that runs many terminals at once);
+- a [terminal group](docs/reference/book/appendix-a-glossary.md#terminal-group) in [Rex](https://www.superlogical.com/rex/docs/installation), a [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) (a program that runs many terminals at once);
 - an agent session, such as [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) or [Codex](https://github.com/openai/codex);
 - a [live head](docs/reference/book/appendix-a-glossary.md#live-head): the thread's newest commit in the repository history.
 
@@ -42,7 +42,7 @@ kk new investigate-login-bug
 kk switch add-tests
 ```
 
-You keep using `jj`, [`gh`](https://cli.github.com/) (the GitHub command-line tool), and Herdr's own terminal controls directly. kiki handles the thread bookkeeping around them.
+You keep using `jj`, [`gh`](https://cli.github.com/) (the GitHub command-line tool), and Rex's own terminal controls directly. kiki handles the thread bookkeeping around them.
 
 > [!IMPORTANT]
 > kiki is pre-alpha, which means it is not built yet. The design is written, but implementation has not started. There is nothing to install.

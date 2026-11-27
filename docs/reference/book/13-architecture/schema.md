@@ -65,26 +65,28 @@ Each entry below has the same shape: what the table stores, its columns, and the
 - **`daemon_meta`**: facts about the daemon itself.
   - It holds daemon startup info, the last-known socket path, and the schema version.
 
-- **`terminal_servers`**: one row per lifetime of the [dedicated terminal server](../appendix-a-glossary.md#dedicated-herdr-server), started or observed. Each lifetime is a [server instance](../appendix-a-glossary.md#server-instance).
-  - Columns: `(server_instance_id, state: Starting | Open | Unverified | Ended, runtime_kind, session_name, socket_path, peer_pid?, peer_start_time?, runtime_version?, protocol?, capabilities_json?, first_seen_at, ended_at?, ended_reason?)`.
+- **`terminal_servers`**: one row per lifetime of the [dedicated terminal server](../appendix-a-glossary.md#dedicated-rex-server), started or observed. Each lifetime is a [server instance](../appendix-a-glossary.md#server-instance).
+  - Columns: `(server_instance_id?, state: Starting | Open | Unverified | Ended, runtime_kind, socket_path, peer_pid?, peer_start_time?, runtime_version?, protocol?, capabilities_json?, first_seen_at, ended_at?, ended_reason?)`.
   - **States.**
-    - `kkd` writes the row in state `Starting` before it spawns a server. The peer and version columns are still empty.
-    - `kkd` moves the row to `Open` once it has read the server's peer identity. That transaction fills the peer and version columns.
-    - So a `kkd` crash between the spawn and the first connection is recoverable. On restart, `kkd` finds the `Starting` row and connects to the recorded socket. It either completes the row from the peer identity it reads, or ends the row as a failed start.
+    - `kkd` writes the row in state `Starting` before it spawns a server. The instance id, peer, and version columns are still empty.
+    - `kkd` moves the row to `Open` once it has read the server's peer identity and its `server.status`. That transaction fills the instance id, peer, and version columns.
+    - So a `kkd` crash between the spawn and the first connection is recoverable. On restart, `kkd` finds the `Starting` row and connects to the recorded socket. It either completes the row from the peer identity and status it reads, or ends the row as a failed start.
     - `Unverified` is the state of a row for a peer that `kkd` did not start. kiki provisions nothing on that server. The row never moves to `Open`; it only moves to `Ended`.
     - `Ended` is final. An ended row is never reopened.
     - At most one row is not `Ended`.
-  - **Replacement.** If `[terminal] session`, `[terminal] herdr_bin`, or `[paths] herdr_dir` changes while a row is `Open`, or the current row is `Unverified`, `kkd` does not start a second server and writes no new row. It keeps the old instance, reports that a change is pending, and requires the user-scoped [`replace-terminal-server`](../appendix-a-glossary.md#replace-terminal-server) plan (`kk repair --server`). That plan lists every thread and process the replacement stops, needs a one-shot approval, stops the old server with [verified exit](../appendix-a-glossary.md#verified-exit), ends its row, and then starts a new one through `Starting`. Its journal lives in `user_approved_operations`, because it has no repository target.
-  - `server_instance_id` is kiki's own row id for one observed socket peer `(pid, start_time)`. It is not a value the runtime supplies. (A socket peer is the process on the other end of a [Unix domain socket](https://en.wikipedia.org/wiki/Unix_domain_socket); a pid is a [process id](https://en.wikipedia.org/wiki/Process_identifier).)
+  - **Replacement.** If `[terminal] rex_bin` or `[paths] rex_dir` changes while a row is `Open`, or the current row is `Unverified`, `kkd` does not start a second server and writes no new row. It keeps the old instance, reports that a change is pending, and requires the user-scoped [`replace-terminal-server`](../appendix-a-glossary.md#replace-terminal-server) plan (`kk repair --server`). That plan lists every thread and process the replacement stops, needs a one-shot approval, stops the old server with [verified exit](../appendix-a-glossary.md#verified-exit), ends its row, and then starts a new one through `Starting`. Its journal lives in `user_approved_operations`, because it has no repository target.
+  - `server_instance_id` is the `instance_id` that [Rex](../appendix-a-glossary.md#rex) reports in `server.status`. Rex gives every server start a new one (measured). kiki does not trust the value by itself. `kkd` accepts it only when two checks pass: the socket peer's `(pid, start_time)` is the process `kkd` started, and the `pid` in `server.status` equals that peer pid. (A socket peer is the process on the other end of a [Unix domain socket](https://en.wikipedia.org/wiki/Unix_domain_socket); a pid is a [process id](https://en.wikipedia.org/wiki/Process_identifier).)
+  - The column is empty only while the row is `Starting`. At most one row is not `Ended`, so a `Starting` row is found by its state. An `Unverified` row stores the `instance_id` the unverified server reported, and it stays `Unverified`.
   - The server is per-user, so the row lives in this database. Per-repo rows name it by `server_instance_id`.
-  - Identity is the socket peer's `(peer_pid, peer_start_time)`. kiki verifies it on every connection.
-  - A session name, a socket path, or a version string is never identity.
-  - `runtime_version`, `protocol`, and `capabilities_json` are the values the server reported when that instance started. `RuntimeCapabilities` was derived from them.
-  - A server `kkd` started is recognised by the peer identity on its `Open` row.
-  - If the socket's peer differs from the `Open` row, the peer is a server `kkd` did not start. That includes the new server process after Herdr's own handoff or upgrade. kiki ends the `Open` row and inserts a new row in `Unverified` for the new peer. kiki does not re-prove survivors: each repo database ends the bindings of the old instance and raises `TerminalMissing`.
+  - Identity is the `server_instance_id` together with the socket peer's `(peer_pid, peer_start_time)`. kiki verifies both on every connection.
+  - A socket path, a label, or a version string is never identity. There is no session name: Rex needs none, and the server is found by its `socket_path` under `[paths] rex_dir`.
+  - `runtime_version`, `protocol`, and `capabilities_json` are the values read when that instance started. `runtime_version` is the Rex version the server reported. `protocol` is the control API revision that `kkd` and the server agreed on in the connection handshake. `capabilities_json` records the `RuntimeCapabilities` that kiki derived from that revision and from the method list the server reported. kiki never detects a capability by sending a parameter and seeing no error, because Rex accepts unknown parameters silently (measured).
+  - A server `kkd` started is recognised by the instance id and peer identity on its `Open` row.
+  - If the socket's peer or the reported `instance_id` differs from the `Open` row, the peer is a server `kkd` did not start. kiki ends the `Open` row and inserts a new row in `Unverified` for the new peer. kiki does not re-prove survivors: each repo database ends the bindings of the old instance and raises `TerminalMissing`.
   - kiki provisions nothing on an `Unverified` server. The fix is `replace-terminal-server`, and after it [`restart-terminal`](../appendix-a-glossary.md#restart-terminal) for each thread.
-  - An instance change where `kkd` itself started the new server, for example after a server crash, goes through `Starting` to `Open`. Each thread then needs only `restart-terminal`.
-  - The [`TerminalRuntime`, `TerminalClient`, and `ProcessSupervisor`](../appendix-a-glossary.md#terminalruntime-terminalclient-processsupervisor) [traits](https://doc.rust-lang.org/book/ch10-02-traits.html) are defined in `kiki-core`. `HerdrRuntime` is the adapter for [Herdr](../appendix-a-glossary.md#herdr). `runtime_kind` names the adapter that observed the row.
+  - An instance change where `kkd` itself started the new server, for example after a server crash, goes through `Starting` to `Open`. The new server starts empty, because kiki always runs it with restore off. Each thread then needs only `restart-terminal`.
+  - The [`TerminalRuntime`, `TerminalClient`, and `ProcessSupervisor`](../appendix-a-glossary.md#terminalruntime-terminalclient-processsupervisor) [traits](https://doc.rust-lang.org/book/ch10-02-traits.html) are defined in `kiki-core`. `RexRuntime` is the adapter for [Rex](../appendix-a-glossary.md#rex). `runtime_kind` names the adapter that observed the row, and its value is `rex`.
+  - No table records the attached [kiki clients](../appendix-a-glossary.md#kiki-client). `kkd` keeps that registry in memory only. It is navigation state for [caller-local focus](../appendix-a-glossary.md#caller-local-focus), never authority, and a `kkd` restart simply empties it until each client registers again.
   - See [Terminal runtime](terminal-runtime.md#identity).
 
 - **`user_credentials`**: the [bootstrap Admin credential](../appendix-a-glossary.md#bootstrap-admin-credential).
@@ -174,7 +176,7 @@ Each entry below has the same shape: what the table stores, its columns, and the
   - **Bookmark name.** The bookmark name is a projection reference, not identity.
     - A proven external rename replaces it in place, under the rename rule in [Op-log watcher](op-log-watcher.md#the-classifier).
     - Each such change is appended to `thread_bookmark_renames`.
-  - **Terminal binding reference.** The current terminal binding reference names at most one non-`Ended` `terminal_bindings` row. A Herdr ref, label, or path stored anywhere else is a locator or a hint. It is never the binding.
+  - **Terminal binding reference.** The current terminal binding reference names at most one non-`Ended` `terminal_bindings` row. A Rex id, label, or path stored anywhere else is a locator or a hint. It is never the binding.
   - **[Owned-stack base](../appendix-a-glossary.md#owned-stack-base).** `owned_stack_base_commit_id` survives the deletion of a [follows](../appendix-a-glossary.md#follows) edge. It advances only with a completed reconciliation. So detach, and later destroy validation, keep an exact structural base for the [owned stack](../appendix-a-glossary.md#owned-stack).
   - Cascade progress is not projected onto this row. It is derived from `sync_intents`.
 
@@ -312,7 +314,7 @@ Each entry below has the same shape: what the table stores, its columns, and the
 
 - **`thread_projection_issues`**: the repair ledger for one thread. Each row is one observed [projection divergence](../appendix-a-glossary.md#projection-divergence): a mismatch between kiki's record and the outside world.
   - Columns: `(issue_id, thread_id, kind, expected_json, observed_json, detected_at, notified_at?, resolved_at?, resolution?)`.
-  - Kinds include `WorkspaceDirectoryMissing | WorkspaceRecordMissing | WorkspacePathMismatch | BookmarkMissing | BookmarkMoved | BookmarkConflicted | CheckpointAbandoned | TerminalMissing | OrphanedProcess`.
+  - Kinds include `WorkspaceDirectoryMissing | WorkspaceRecordMissing | WorkspacePathMismatch | BookmarkMissing | BookmarkMoved | BookmarkConflicted | CheckpointAbandoned | TerminalMissing | TerminalMoved | OrphanedProcess`.
   - **Bookmark issues.**
     - `expected_json` carries the expected target with its placement and latest succession.
     - `observed_json` carries the observed target set, the conflict flag, the exact operation, whether the expected target is hidden, and whatever predecessor evidence exists.
@@ -320,7 +322,8 @@ Each entry below has the same shape: what the table stores, its columns, and the
     - Sometimes the expected target becomes hidden while another bookmark issue is already open and tracking is paused. Then the open row stays as it is, and `observed_json` notes that the target is now hidden. No second row is added. `restore-bookmark` is withdrawn, and `choose-bookmark-target` is the exit.
     - A **closed** thread with `CheckpointAbandoned` is common after a squash-merged pull request and a fetch. The thread stays `Closed`; it does not move to `ProjectionDiverged`. The issue is reported on `kk ls --all` and `kk repair`. It is not a loud attention event. It blocks only `kk reopen`. It has three exits: `unhide-checkpoint` followed by reopen; `choose-bookmark-target` onto a visible commit of the thread's archived owned chain, followed by reopen; or destroy when destroy ships.
     - A bookmark issue is resolved without a plan when a later operation shows the bookmark unconflicted on the expected target. `resolution` then records that operation.
-  - **[`TerminalMissing`](../appendix-a-glossary.md#terminalmissing)** records the ended binding and the observed cause.
+  - **[`TerminalMissing`](../appendix-a-glossary.md#terminalmissing)** records the ended binding and the observed cause. It is decided by the absence of a live `agent` role, never by whether the Rex session still exists.
+  - **[`TerminalMoved`](../appendix-a-glossary.md#terminalmoved)** records a role pane whose block was observed in a different Rex session than the binding's `group_ref`. `expected_json` carries the binding and its `group_ref`. `observed_json` carries each moved block id and the Rex session it was found in. kiki never rewrites `group_ref` to adopt the new location.
   - **[`OrphanedProcess`](../appendix-a-glossary.md#orphanedprocess)** records one of two things (see [orphan](../appendix-a-glossary.md#orphan)):
     - a survivor: a recorded process identity that is alive with no current binding and is not a member of a container on the current server instance; or
     - a [harness remnant](../appendix-a-glossary.md#harness-remnant): any descendant of a live `agent` launcher, other than the launcher, while no incarnation is live. A remnant need not have been recorded before.
@@ -331,6 +334,7 @@ Each entry below has the same shape: what the table stores, its columns, and the
   - **What an issue blocks** is derived from `kind`:
     - Bookmark-only issues (`BookmarkMissing`, [`BookmarkMoved`](../appendix-a-glossary.md#bookmarkmoved), [`BookmarkConflicted`](../appendix-a-glossary.md#bookmarkconflicted)) and `CheckpointAbandoned` block checkpoint, publish, close, and detach. They also pause native successor tracking for that thread. For a closed thread, `CheckpointAbandoned` blocks only `kk reopen`. They do not block unambiguous workspace-head observation or follows classification.
     - `TerminalMissing` permits head observation. It blocks boundary delivery, workspace [materialization](../appendix-a-glossary.md#materialization), and lifecycle mutation other than an approved `restart-terminal`, `cleanup-failed-restart`, `close-without-terminal`, or destroy plan.
+    - `TerminalMoved` blocks exactly what `TerminalMissing` blocks.
     - `OrphanedProcess` permits head observation. It blocks exactly replacement, materialization, and deletion. "Replacement" covers two things: provisioning a replacement terminal group, and opening a replacement [incarnation](../appendix-a-glossary.md#incarnation)'s [launch gate](../appendix-a-glossary.md#launch-gate). So in schema terms it blocks those two, workspace materialization, and workspace forget or deletion.
     - Workspace identity or path ambiguity blocks both.
   - **What may resolve automatically.**
@@ -338,6 +342,7 @@ Each entry below has the same shape: what the table stores, its columns, and the
     - A proven bookmark rename is such a normalization and raises no issue.
     - Restore, adopt, choose, unhide, recreate, reattach, repoint, restart, and terminate choices require a recorded `kk repair` resolution.
     - A recorded native succession is not a resolution and raises no issue.
+    - `TerminalMoved` resolves without a plan when kiki observes every moved block back in the bound Rex session. `resolution` then records that observation. Otherwise it needs the `restart-terminal` plan.
 
 - **`repo_issues`**: the repair ledger for the whole repo.
   - Columns: `(issue_id, kind: OperationHistoryRewritten, expected_json, observed_json, detected_at, notified_at?, resolved_at?, resolution?)`.
@@ -359,16 +364,18 @@ Each entry below has the same shape: what the table stores, its columns, and the
   - **`provision_id`.** kiki persists `provision_id` before it asks the runtime to create anything. A [pane launcher](../appendix-a-glossary.md#pane-launcher)'s report names it. So a lost reply or a duplicate group resolves to one accepted binding.
   - **The provision nonce.** `provision_nonce_hash` is the [hash](https://en.wikipedia.org/wiki/Cryptographic_hash_function) of the [provision nonce](../appendix-a-glossary.md#provision-nonce) (a secret random value; see [nonce](https://en.wikipedia.org/wiki/Cryptographic_nonce)).
     - There is one nonce per provision.
-    - It reaches each role launcher through its launch environment ([environment variables](https://en.wikipedia.org/wiki/Environment_variable)). It never travels through argv (the command-line arguments), because the runtime saves launch argv.
-    - argv carries only `provision_id` and the role.
+    - It reaches each role launcher through its argv (the command-line arguments), because Rex has no per-terminal environment option.
+    - That is acceptable for four reasons. Rex's API never returns a program's arguments (measured). The server runs with restore off and saves nothing. A process of the same user could already read another process's environment through the OS, as it can read its arguments. And the nonce is single-use and is accepted only together with the process checks below. It is not a secret boundary.
+    - argv carries `provision_id`, the role, and the nonce.
     - The nonce itself is never stored.
     - Before any re-issued create call for the same provision, kiki rotates the nonce and replaces the hash. So a launcher from the earlier call cannot claim.
   - **Launcher reports.**
     - A launcher report authenticates with the [thread-scoped credential](../appendix-a-glossary.md#threadscoped-credential) plus that nonce.
     - `kkd` reads the launcher's process identity from the OS through the socket's [peer credentials](https://man7.org/linux/man-pages/man7/unix.7.html). It does not trust a reported identity.
-    - `group_ref` is the Herdr workspace ref. It is meaningful only together with `server_instance_id`.
-    - The first accepted launcher fixes `group_ref`. A launcher that reports the same `provision_id` from another Herdr workspace is refused.
-    - A report is accepted only when both of these hold: the caller's OS identity has the current server instance's process as its parent; and a fresh per-pane process query shows the reported pane's root process is that caller.
+    - `group_ref` is the Rex session id. It is meaningful only together with `server_instance_id`.
+    - A launcher report carries the Rex session id and the block id. The launcher reads its block id from `REX_BLOCK`.
+    - The first accepted launcher fixes `group_ref`. A launcher that reports the same `provision_id` from another Rex session is refused.
+    - A report is accepted only when both of these hold: the caller's OS identity has the current server instance's process as its parent; and a fresh `terminal.process` query for the reported block names that caller as the block's `child`.
   - **Reports and gates are separate transactions.**
     - Each launcher report is handled in one transaction, when it arrives. There is no table of pending reports.
     - That transaction accepts exactly one launcher for `(provision_id, role)` and records its OS-read process identity. The key is always `(provision_id, role)`.
@@ -381,7 +388,7 @@ Each entry below has the same shape: what the table stores, its columns, and the
   - A binding is `Ended` when it is closed, when it is replaced, when its server instance ends, or when its `agent` launcher dies. An ended binding is never revived.
 
 - **`terminal_panes`**: the [role panes](../appendix-a-glossary.md#role-pane) of a binding. A role pane is a pane kiki created for a declared job.
-  - Columns: `(terminal_binding_id, role: agent | shell | ui, tab_ref, pane_ref, terminal_ref?, launcher_pid, launcher_start_time, nonce_consumed_at, claimed_at, ended_at?)`.
+  - Columns: `(terminal_binding_id, role: agent | shell | ui, tab_ref, pane_ref, launcher_pid, launcher_start_time, nonce_consumed_at, claimed_at, ended_at?)`.
   - A row exists only because a pane launcher claimed `(provision_id, role)` through the gate. Pane position, label, and title never assign a role.
   - `nonce_consumed_at` records that this role's claim consumed the provision nonce. The nonce admits one claim per `(provision_id, role)`. A second presentation for a consumed role from a different process is refused, and that process must exit. A repeat from the accepted process identity gets the same answer again and writes nothing.
   - `agent` is the only [required role](../appendix-a-glossary.md#required-role). A binding may have no `shell` or `ui` row: that role's launcher did not report in time and was recorded as absent.
@@ -389,7 +396,7 @@ Each entry below has the same shape: what the table stores, its columns, and the
     - The role survives a `shell` or `ui` launcher replacing itself with the shell or UI program, because replacement keeps `(pid, start_time)`.
     - The role ends when that process identity ends. `kkd` observes that end from the OS; it is not reported.
     - The launcher identity is a different fact from the harness process identity on `agent_sessions`. The `agent` launcher stays alive as the harness's parent, so both identities are live at once.
-  - `terminal_ref` holds Herdr's `terminal_id`. It is a change hint only.
+  - `tab_ref` is the Rex window id and `pane_ref` is the Rex block id. Both are locators that are valid only within one `server_instance_id`. Rex says its ids are never reused, but an id alone proves nothing: a server that ran with restore on brings back the same ids with different programs behind them (measured). There is no separate terminal id column, because Rex has no second id for a terminal.
   - `user` is not a role; it is the absence of one. So [`user` panes](../appendix-a-glossary.md#user-pane) are observed in runtime snapshots and never stored here.
 
 - **`process_records`**: the OS process identities kiki recorded for a thread.
@@ -665,10 +672,10 @@ This section lists rules that must hold across columns and tables. Several of th
 
 - **Uniqueness.** Three partial unique indexes apply. (A partial unique index enforces uniqueness only over the rows that match a condition.)
   - One allows at most one non-`Ended` binding per thread.
-  - Another covers `(server_instance_id, group_ref)` for non-`Ended` bindings, so one Herdr workspace backs at most one binding.
+  - Another covers `(server_instance_id, group_ref)` for non-`Ended` bindings, so one Rex session backs at most one binding.
   - Another allows one live (`ended_at IS NULL`) pane row per `(terminal_binding_id, role)`.
 - **`Bound`.** `Bound` requires a live `agent` pane row with `nonce_consumed_at` set. It is entered only by the transaction that accepts the `agent` claim. It does not require a `shell` or `ui` row.
-- **`terminal_servers`.** At most one row is not `Ended`. `Open` requires `peer_pid` and `peer_start_time`. A binding may name only a row that is `Open` or `Ended`, never one that is `Starting`.
+- **`terminal_servers`.** At most one row is not `Ended`. `Open` requires `server_instance_id`, `peer_pid`, and `peer_start_time`. A binding may name only a row that is `Open` or `Ended`, never one that is `Starting`.
 - **Nonce use.**
   - A pane row is inserted only in the transaction that verifies the presented nonce against `provision_nonce_hash` and sets `nonce_consumed_at`.
   - The nonce cannot be reused for another binding.

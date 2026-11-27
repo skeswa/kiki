@@ -4,7 +4,7 @@
 
 `kk`, the [pane launcher](../appendix-a-glossary.md#pane-launcher), [`kk-hook`](../appendix-a-glossary.md#kk-hook), the optional `ui` pane, and any future UI are all clients of this service. There is no privileged internal API.
 
-This service and the `kk` commands built on it are the complete surface of kiki. kiki is [headless](../appendix-a-glossary.md#headless): no method needs an attached Herdr client, a popup, a pane, or a desktop session. A script or a continuous-integration (CI) job is an ordinary client. It runs `kk` with an [automation credential](../appendix-a-glossary.md#automation-credential), a credential made for callers that have no human and no thread.
+This service and the `kk` commands built on it are the complete surface of kiki. kiki is [headless](../appendix-a-glossary.md#headless): no lifecycle or safety method needs an attached [kiki client](../appendix-a-glossary.md#kiki-client), a [Rex app](../appendix-a-glossary.md#rex-app), a pane, or a desktop session. The two kiki-client methods below exist only to move or open a view. A script or a continuous-integration (CI) job is an ordinary client. It runs `kk` with an [automation credential](../appendix-a-glossary.md#automation-credential), a credential made for callers that have no human and no thread.
 
 ## Transport
 
@@ -44,6 +44,7 @@ All local credential classes (thread, registration, automation, and Admin) may c
 | Terminal server         | `EnsureTerminalServer`                                                                                                                      | `RegistrationScoped<repo_id>` or `ThreadScoped<T>`; no approval; starts no agent                                                                                                                                  |
 | Terminal server repair  | `DiagnoseServerRepair`, `ApplyServerRepair`                                                                                                 | explicit Admin or an automation credential to diagnose and begin the user-wide plan from any directory; apply consumes a one-shot `HumanApproval` with user scope                                                 |
 | Pane launcher           | `ReportLauncherStarted`, `SuperviseLauncher` (bidirectional stream carrying `AwaitLaunchGate`), `ReportHarnessStarted`, `ReportHarnessExit` | `ThreadScoped<T>` plus the provision nonce for the first claim, one claim per `(provision_id, role)`, bound to the caller's peer credentials; after the claim is accepted, the accepted peer process identity     |
+| Kiki client             | `AttachClient` (bidirectional stream), `RequestFocus`                                                                                       | the same capability as repo summaries; no approval; navigation only, never authority                                                                                                                              |
 | Harness startup         | `ReportHarnessReady`                                                                                                                        | thread scope plus the incarnation id and, for a replacement, its one-use `startup_delivery_id`                                                                                                                    |
 | Transcript (v1.x)       | `ReadTranscript`, `SearchTranscript`                                                                                                        | same-thread `ThreadScoped<T>`; cross-thread read consumes `HumanApproval`                                                                                                                                         |
 | Provider consent (v1.x) | `ListEgressConsents`, `GrantEgressConsent`, `RevokeEgressConsent`                                                                           | reads use caller scope; revoke needs no approval and accepts any valid credential of this user; grant requires the foreground presenter or a `PolicyApproval` from a rule that names the purpose and the provider |
@@ -181,13 +182,13 @@ On retry, authenticate the same caller before releasing any recorded result. Che
 
 ### Terminal server
 
-`EnsureTerminalServer` asks `kkd` to find or start the [dedicated Herdr server](../appendix-a-glossary.md#dedicated-herdr-server). ([Herdr](https://github.com/herdrdev/herdr) is the terminal program that hosts kiki's terminals.)
+`EnsureTerminalServer` asks `kkd` to find or start the [dedicated Rex server](../appendix-a-glossary.md#dedicated-rex-server). ([Rex](../appendix-a-glossary.md#rex) is the terminal program that hosts kiki's terminals.)
 
-- It returns the session name and the server's peer identity `(pid, start_time)`. With these, `kk` can verify that it is talking to the same instance.
-- `kk attach` calls it and then uses Herdr's connect-only client mode for that session.
+- It returns the server's socket address, its instance id, and its peer identity `(pid, start_time)`. With these, `kk` can verify that it is talking to the same instance.
+- `kk attach` calls it and then opens the kiki client, which connects to that socket as a Rex client.
 - The server it returns may have no attached client at all. No method in this service needs one.
-- `kk` never uses a client entry point that would start a server.
-- So the server is always started by `kkd`, with the regenerated and validated configuration and the constructed environment described in [Daemon](daemon.md#the-dedicated-herdr-server).
+- `kk` never starts a server. It speaks Rex's control API over the returned socket and does not run the `rex` program, so Rex's autostart can never fire.
+- So the server is always started by `kkd`, with the regenerated `init.lua`, the fixed start flags, and the constructed environment described in [Daemon](daemon.md#the-dedicated-rex-server).
 - The method creates no [terminal group](../appendix-a-glossary.md#terminal-group), starts no agent, restarts no thread, and consumes no approval.
 
 ### Pane launcher
@@ -197,29 +198,30 @@ The pane launcher surface carries the provisioning protocol in [Terminal runtime
 **The nonce.** A [nonce](https://en.wikipedia.org/wiki/Cryptographic_nonce) is a secret random value with a strictly limited use. Here it admits one claim per role. (See [provision nonce](../appendix-a-glossary.md#provision-nonce).)
 
 - `kkd` mints one nonce per provision. It rotates the nonce, which gives a new hash, before any re-issued create call.
-- The nonce reaches each role launcher through its launch environment. It never travels through argv (the command's argument list), because Herdr saves and exposes launch argv.
-- No Herdr API or saved state exposes the launch environment. But a same-UID process (one running as the same user) can read it from the OS process table.
-- The nonce is safe only because it admits one claim per role and is bound to the caller's [peer credentials](https://man7.org/linux/man-pages/man7/unix.7.html), within the cooperative model. Peer credentials are what the OS reports about the program on the other end of the socket.
+- The nonce reaches each role launcher through its argv (the command's argument list). Rex has no per-terminal environment option, so there is no other channel at launch.
+- Rex's API never returns a program's arguments (measured), and the server runs with restore off, so Rex saves nothing. But a same-UID process (one running as the same user) can read the arguments from the OS process table, as it could read an environment. The nonce is not a secret boundary.
+- The nonce is safe only because it is single-use, admits one claim per role, and is accepted only together with the process checks below, which bind it to the caller's [peer credentials](https://man7.org/linux/man-pages/man7/unix.7.html), within the cooperative model. Peer credentials are what the OS reports about the program on the other end of the socket.
 - `kkd` stores only `terminal_bindings.provision_nonce_hash`.
-- A launcher's argv carries only the `provision_id` and its role.
+- A launcher's argv carries the `provision_id`, its role, and the nonce. The thread context variables are not in argv and not in the provisioning call; the launcher receives them through its gate.
 
 **The methods.**
 
-- **`ReportLauncherStarted`** presents the nonce and reports the Herdr workspace, tab, and pane ids from the launcher's environment.
+- **`ReportLauncherStarted`** presents the nonce and reports the Rex session id and the block id. The launcher reads its block id from `REX_BLOCK`, which Rex sets for every program it starts.
+  - Before it sends the report, the launcher checks that its working directory is the planned one, because Rex silently starts a program in the home directory when the directory is missing. On a mismatch it claims nothing and exits.
   - `kkd` reads the caller's process identity from the connection's peer credentials, never from the request.
   - `kkd` accepts the report only if both of these hold:
     - the caller's parent process is the current server instance's process; and
-    - a fresh per-pane process query on a verified connection shows that the reported pane's root pid is that caller.
+    - a fresh `terminal.process` query for the reported block, on a verified connection, names that caller as the block's `child`.
   - A report from a launcher whose parent is a previous server instance is refused.
   - Each report is handled in one [transaction](https://en.wikipedia.org/wiki/Database_transaction) when it arrives. There is no table of pending reports. The transaction accepts that launcher for `(provision_id, role)` and records its identity on `terminal_panes`. Exactly one launcher is accepted for each `(provision_id, role)`.
   - The binding becomes `Bound` in the transaction that accepts the `agent` claim. `agent` is the only [required role](../appendix-a-glossary.md#required-role).
   - A `shell` or `ui` launcher that does not report within `[timeouts] launcher_report` (default `10s`) is recorded as absent. That raises a warning. It does not fail provisioning.
   - The report is idempotent, which means a repeat is safe. A repeat of an accepted report from the same peer process identity `(pid, start_time)` gets the same answer again.
   - A different process that presents for a role already claimed is refused.
-  - The first accepted launcher fixes the binding's Herdr workspace. A launcher reporting from another Herdr workspace is refused.
+  - The first accepted launcher fixes the binding's Rex session. A launcher reporting from another Rex session is refused.
   - A unique index over `(server_instance_id, group_ref)` for bindings that are not `Ended` keeps two bindings from naming one group.
   - Every refused caller **must** exit without starting anything.
-  - For the `shell` and `ui` roles, this role-claim transaction is also what releases the launcher's gate.
+  - For the `shell` and `ui` roles, this role-claim transaction is also what releases the launcher's gate. The reply carries the thread context variables to set, such as `KIKI_THREAD_ID`, and the dedicated server's address. The launcher sets those variables, and sets `REX_SERVER` to that address, when it starts the shell or the `ui` process. So a `rex` command typed in that pane reaches the right server.
   - After its claim is accepted, the launcher's later calls are authenticated by the accepted peer process identity.
 - **`SuperviseLauncher`** is the `agent` launcher's long-lived stream to `kkd`. The launcher holds it for its whole life and reopens it after a daemon restart.
   - "The launcher answers" has one meaning everywhere: its OS identity is alive and not stopped, and this stream is open.
@@ -227,7 +229,7 @@ The pane launcher surface carries the provisioning protocol in [Terminal runtime
   - `AwaitLaunchGate` messages ride the stream.
   - Each gate is one-use. There is one per incarnation, and the same accepted launcher awaits a new one for each replacement incarnation.
   - A second, separate transaction records the incarnation in `agent_sessions` and activates its gate. That transaction requires a `Bound` binding and, for a replacement, a passed harness-remnant check.
-  - The stream then delivers the launch specification that `kkd` computed through the harness adapter.
+  - The stream then delivers the launch specification that `kkd` computed through the harness adapter. The specification carries the thread context variables for the harness, and it removes every `REX_*` variable.
   - After a daemon restart, an activated gate delivers the same specification to the same accepted launcher identity and to no other.
 - **`ReportHarnessStarted`** records the harness's identity before the harness runs.
   - The launcher creates the harness child, held before exec (before the harness program starts running), and reports the child's pid.
@@ -262,32 +264,47 @@ None of the launcher methods makes a thread `Active`.
 
 ### Switch and attach
 
-There is **no** mutating `Switch` RPC. `kkd` does not own focus.
+There is **no** mutating `Switch` RPC. `kkd` does not own focus. Each [kiki client](../appendix-a-glossary.md#kiki-client) keeps its own view (thread, window, focused pane) in its own process. `kkd` only relays a request to the right client, and that client moves itself. kiki never calls Rex's shared focus methods.
 
 The CLI decomposes switch into two parts:
 
 - a summary-class lookup, which returns the target thread's [terminal target](../appendix-a-glossary.md#terminal-target); and
-- a [caller-local focus](../appendix-a-glossary.md#caller-local-focus) request that `kk` makes to the dedicated Herdr server through `TerminalClient`.
+- a [caller-local focus](../appendix-a-glossary.md#caller-local-focus) request, `RequestFocus`, that `kkd` relays to the calling kiki client.
 
-The terminal target is the session name, the server's peer identity `(pid, start_time)`, and the current binding's terminal-group and `agent` pane refs.
+The terminal target is the dedicated server's socket address, its instance id, and the current binding's Rex session id and `agent` block id.
 
-- `kk` verifies the peer identity of the server it connects to against the target before it requests focus.
+- The kiki client verifies the instance id and the peer identity of the server it connects to against the target before it shows the thread.
 - The target is a locator, valid only within that instance. It carries no authority.
 - Selecting a thread consumes no human approval and mutates no terminal.
-- If the runtime does not advertise [`client_targeted_focus`](../appendix-a-glossary.md#client-targeted-focus), `kk switch` fails naming that capability. `kk switch --all-clients` is the explicit form that moves every attached client.
-- A caller with no attached Herdr client, such as a script, resolves `NoCallerClient`. `kk switch` then moves no one and exits with code 4. Switch and attach are the only commands that need a Herdr client, and they exist only to move or open a view.
 - `kk attach` uses the same lookup to choose its initial target.
+
+**`AttachClient`** is the stream a kiki client holds open for as long as it is attached.
+
+- On it the client registers with `kkd` and reports which pane (which Rex block) it is focused on, each time that changes.
+- On it `kkd` sends the client focus requests. The client then moves its own view.
+- The registry of attached clients lives in `kkd`'s memory only. It is navigation state, never authority. No approval, proof, or lifecycle step reads it. When the stream closes, the registration is gone. After a `kkd` restart, each client opens the stream again.
+
+**`RequestFocus`** is the call behind `kk switch`. It names a target thread. `kkd` works out which client is the caller, in this order:
+
+1. A command issued inside a kiki client, from its overlay or its sidebar, names that client's own registration. That client is the caller.
+2. A command typed in a pane names its block through `REX_BLOCK`. `kkd` verifies the claim: the caller's process, read from peer credentials, must descend from that block's `child` process. The caller is then the one registered client that is focused on that block.
+
+- Zero matching clients, or more than one, resolves [`NoCallerClient`](../appendix-a-glossary.md#nocallerclient). `kk switch` then moves no one and exits with code 4.
+- An agent's tool call has no `REX_BLOCK`, because the launch specification removes it from the harness's environment. So it resolves `NoCallerClient`. A script outside any pane does too.
+- `kk switch --all-clients` is the explicit form. `kkd` then sends the request to every registered client.
+- `RequestFocus` is navigation only. It carries no authority, consumes no approval, changes no database row, and makes no call to Rex. It needs no feature from the runtime.
+- Switch and attach are the only commands that need a kiki client, and they exist only to move or open a view.
 
 ### Repo summaries
 
 `RepoThreadSummaries` returns exactly the non-sensitive fields enumerated in [Authority](../04-authority.md#sensitive-reads).
 
-- Its proto message is shared by `kk ls`, `kk log`, switch and attach lookup, the overlay, and the optional `ui` pane.
+- Its proto message is shared by `kk ls`, `kk log`, switch and attach lookup, the kiki client's [thread sidebar](../appendix-a-glossary.md#thread-sidebar), the overlay, and the optional `ui` pane.
 - Renderers cannot add fields by querying a more privileged endpoint.
-- `--json` on a command prints the same message as [JSON](https://en.wikipedia.org/wiki/JSON). It changes rendering only. So the overlay and the `ui` pane show nothing that a command cannot print.
+- `--json` on a command prints the same message as [JSON](https://en.wikipedia.org/wiki/JSON). It changes rendering only. So the thread sidebar, the overlay, and the `ui` pane show nothing that a command cannot print.
 - An automation credential may read the summaries of every registered repo. Through this method it reads no more fields than a registration credential does.
 - An automation credential may also read each registered thread's status and non-sensitive state, through `GetThreadState`, `GetCascadeStatus`, and the diagnose methods. This is what `kk status` and `kk repair` without `--apply` need. Those replies never carry transcript text, diff content, detailed audit arguments, or sync-intent payloads to it. Such a read needs a `sensitive-read` rule.
-- Herdr's native sidebar is not a client of this service. `kkd` publishes the label and tokens it shows, one way, through `TerminalRuntime`.
+- Rex is not a client of this service. `kkd` publishes only the [runtime label](../appendix-a-glossary.md#runtime-label) to it, one way, through `TerminalRuntime`.
 
 (The MCP transcript surface, when it ships, lives on a separate socket (see [Roadmap](../16-roadmap.md).)
 

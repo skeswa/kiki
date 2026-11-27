@@ -58,25 +58,28 @@ Each story is one short sentence. The bullets under a story are part of that sto
 
 ## Switching and orientation
 
-15. As a developer, I want `kk switch <thread>` to move my own [Herdr](appendix-a-glossary.md#herdr) client to that thread's agent pane, so that switching is instant.
+15. As a developer, I want `kk switch <thread>` to move my own [kiki client](appendix-a-glossary.md#kiki-client) to that thread's agent pane, so that switching is instant.
     - The switch does not mutate any terminal or daemon state.
     - It never restarts, recreates, or repairs anything as a side effect.
 
-    15a. As a developer, I want `kk attach [<thread>]` to open a [Herdr client](appendix-a-glossary.md#herdr-client) on kiki's [dedicated terminal server](appendix-a-glossary.md#dedicated-herdr-server), so that any terminal can become a view onto my threads without touching the Herdr server I use for other work.
+    15a. As a developer, I want `kk attach [<thread>]` to open the [kiki client](appendix-a-glossary.md#kiki-client) on kiki's [dedicated terminal server](appendix-a-glossary.md#dedicated-rex-server), so that any terminal can become a view onto my threads without touching a Rex server I use for other work.
+    - The kiki client is a full-screen view that `kk` draws in my own terminal. It works over SSH and needs no [Rex app](appendix-a-glossary.md#rex-app).
     - It asks kkd to make sure the server is running.
-    - It then connects to kiki's named session with kiki's generated configuration.
+    - It then connects to the dedicated server and shows the thread's panes.
     - It never starts a server itself.
 
     15b. As a developer with several clients attached, I want `kk switch` to move only the client that invoked it, so that nobody's view moves unless they or I asked for exactly that.
     - Examples of several clients: two monitors, or a second person looking on.
-    - When the terminal server cannot target one client, `kk switch` refuses and names the missing required [`client_targeted_focus`](appendix-a-glossary.md#client-targeted-focus) extension.
+    - Each kiki client keeps its own view, so this needs no feature from the terminal server.
+    - When kiki cannot tie the command to exactly one attached client, `kk switch` moves no one and reports [`NoCallerClient`](appendix-a-glossary.md#nocallerclient).
     - `kk switch --all-clients` is offered as a separately named operation.
 
     15c. As a developer, I want a `kk switch` that has no identifiable viewer to move no one and say so, so that automation cannot yank my view.
     - Examples: a `kk switch` run by an agent, a script, or a pane nobody is looking at.
 
-16. As a developer, I want a Herdr keybinding that opens the kk [overlay](appendix-a-glossary.md#overlay-tui) as a popup, so that I never have to leave my current view. (v1.x, with the overlay.)
-    - Kiki generates the keybinding in its own Herdr configuration.
+16. As a developer, I want a prefix key in the kiki client that opens the kk [overlay](appendix-a-glossary.md#overlay-tui) inside the client, so that I never have to leave my current view. (v1.x, with the overlay.)
+    - The key is `[ui] prefix_key`, and its default is `ctrl+g`.
+    - Kiki defines no key bindings in its generated Rex configuration.
     - The overlay is for fast switching and spawning.
 17. As a developer, I want `kk` with no arguments to open the interactive [TUI](https://en.wikipedia.org/wiki/Text-based_user_interface) (text-based user interface), so that I can browse and act on threads visually. (v1.x.)
     - Until the overlay ships, and whenever no overlay is available, bare `kk` prints the `kk ls` listing.
@@ -84,17 +87,17 @@ Each story is one short sentence. The bullets under a story are part of that sto
     - Each row carries a [lifecycle](appendix-a-glossary.md#thread-lifecycle-states) label.
     - The labels remain distinct without color.
 19. As a developer, I want `kk ls --all` to include closed threads, so that I can find archived work.
-20. As a developer, I want Herdr's native sidebar to list every thread's [terminal group](appendix-a-glossary.md#terminal-group) across my registered repos, so that I have ambient peripheral awareness while heads-down.
-    - Kiki labels each entry with the repo, the thread, and a short tag.
-    - In v1.x, each entry also carries lifecycle, cascade, agent, and follows tokens that are distinguishable without color.
-    - I understand that the sidebar is Herdr's and I can hide it.
-    - I understand that its entries are a one-way [projection](appendix-a-glossary.md#herdr-sidebar-projection) that kiki republishes and never reads back.
-    - `kk ls` is the truthful list.
-21. As a developer, I want `kk` invocations inside a thread's terminal group to know which thread I am in, so that thread-acting commands work without specifying a target and a pane on some other Herdr server is never mistaken for a thread.
+20. As a developer, I want the kiki client's [thread sidebar](appendix-a-glossary.md#thread-sidebar) to list every thread across my registered repos, so that I have ambient peripheral awareness while heads-down.
+    - Each entry names the repo and the thread.
+    - In v1.x, each entry also carries lifecycle, cascade, agent, and follows glyphs that are distinguishable without color.
+    - I understand that the sidebar is kiki's own and I can hide it with `[ui] sidebar = false`.
+    - Kiki also publishes a [runtime label](appendix-a-glossary.md#runtime-label) on each thread's Rex session, for people who look at the server with a Rex app. That label is one-way: kiki republishes it and never reads it back.
+    - `kk ls` is the same list as a command.
+21. As a developer, I want `kk` invocations inside a thread's terminal group to know which thread I am in, so that thread-acting commands work without specifying a target and a pane on some other Rex server is never mistaken for a thread.
     - Kiki looks in this order:
       1. an explicit target for the command (skip this step when selecting the caller’s credential);
       2. then `KIKI_THREAD_ID` on the panes kiki provisions;
-      3. then the Herdr pane identity of a pane I split myself;
+      3. then the Rex block identity (`REX_BLOCK`) of a pane I added myself, which kkd verifies;
       4. then cwd (the [working directory](https://en.wikipedia.org/wiki/Working_directory)).
 22. As a developer, I want `kk` invocations outside any registered repo to show threads across all registered repos, so that I get the full picture from anywhere.
 
@@ -253,7 +256,7 @@ Publishing means opening a [pull request](https://docs.github.com/en/pull-reques
 
 63. As a developer, I want `kk close` to refuse while my agent is working and otherwise to close in checked steps, so that a failed or drifted close never leaves a dead thread labeled Active or reuses stale approval.
     - The steps, in order:
-      1. Freeze and prove quiescent every process in the thread's [terminal group](appendix-a-glossary.md#terminal-group): the agent, the shell, and any panes or tabs I added.
+      1. Freeze and prove quiescent every process in the thread's [terminal group](appendix-a-glossary.md#terminal-group): the agent, the shell, and any panes or windows I added.
       2. Rerun loss-prevention and [operation-frontier](appendix-a-glossary.md#operation-frontier) checks against the exact approved plan.
       3. If safety or the approval fingerprint changed, resume the original process states.
       4. Otherwise, checkpoint the exact head and reconcile/detach children.
@@ -270,11 +273,13 @@ Publishing means opening a [pull request](https://docs.github.com/en/pull-reques
 64. As a developer, I want a close to leave each client's view in the right place, so that I keep working without manual switching and nobody else's view is moved on my behalf.
     - A `kk close` run from outside the closed thread moves my own client to the parent thread, when that thread is active with a bound terminal group.
     - A `kk close` typed inside the thread ends with it and leaves the result in `kk ls`.
-    - Otherwise, Herdr places any client that was showing the closed terminal group.
+    - Every other kiki client that was showing the closed terminal group stays on that thread, with an empty terminal view that says the thread was closed, until its user moves. Kiki never moves a Rex app.
 65. As a developer, I want `kk reopen <thread>` to restore an archived thread through a restart-recoverable [journal](appendix-a-glossary.md#lifecycle-journal), so that a crash during workspace, credential, terminal-group, or harness recreation leaves a recorded state that supports repair.
     - The launcher must report ready before the thread becomes Active.
 
-    65a. As a developer whose machine rebooted or whose terminal server restarted, I want the layouts Herdr restores to be treated as [remnant containers](appendix-a-glossary.md#remnant-container), so that a pane that merely reappeared is never mistaken for a managed agent.
+    65a. As a developer whose machine rebooted or whose terminal server restarted, I want a restarted server to be reconciled and never trusted, so that a pane that merely reappeared is never mistaken for a managed agent.
+    - Kiki's dedicated server runs with restore turned off, so it comes back empty. Each thread then reads `TerminalMissing` until I repair it.
+    - Layouts found on a server that ran with restore on are [remnant containers](appendix-a-glossary.md#remnant-container). `kkd` never starts such a server.
     - No agent is resumed by the terminal runtime.
     - No thread is reported Active.
     - No restored container is ever reused.
@@ -313,7 +318,7 @@ Publishing means opening a [pull request](https://docs.github.com/en/pull-reques
 71. As a developer, I want [acceptance-slice](appendix-a-glossary.md#acceptance-slice) attention notifications for the events the coordination core can raise by itself, so that unavailable remote polling is not implied by the core coordinator.
     - The events are: a blocked or crashed agent, a conflicted cascade, an exhausted delivery, a followed parent abandoned, a failed lifecycle operation, and a [projection issue](appendix-a-glossary.md#projection-issue). This is the list in [Orientation](01-orientation.md).
     - A permission prompt is one way an agent becomes blocked. Detecting it depends on the harness adapter's `attention_events` proof. For a harness without that proof, permission-prompt detection is v1.x; a crash still shows as blocked.
-    - An agent reporting its goal complete is also in the acceptance slice, and it is quieter: by default (`soft`) it is a status mark plus an overlay toast, with no OS notification.
+    - An agent reporting its goal complete is also in the acceptance slice, and it is quieter: by default (`soft`) it is a status mark plus a toast in each attached kiki client, with no OS notification.
     - Merge and PR-check notifications are added by the v1.x GitHub integration.
 72. As a developer, I want notifications to be configurable per-event-type, so that I can tune signal vs. noise.
     - Each event has a level: `loud`, `soft`, or `silent`. [Configuration](11-configuration.md) lists the event keys and their defaults.
@@ -446,7 +451,7 @@ The [thread transcript](appendix-a-glossary.md#thread-transcript) is kiki's stor
      - Collapse logic is disabled.
 115. As a developer, I want `kk log -r` combined with `--no-stack`/`--all`/`--wide` to error rather than silently ignore the conflicting flag, so that the override semantics stay unambiguous.
 116. As a developer, I want `kk log` to still render something useful when no thread can be resolved, so that the command is always useful from anywhere in a registered repo.
-     - "No thread can be resolved" means none is found from an explicit target, the environment, Herdr pane identity, or cwd.
+     - "No thread can be resolved" means none is found from an explicit target, the environment, Rex block identity, or cwd.
      - In that case `kk log` renders the trunk in detail with all repo threads as collapsed lines.
      - It adds a header announcing the degraded state.
 117. As a developer, I want `kk log` invoked outside any registered repo to error with a pointer to `kk ls` (the cross-repo view), so that `kk log` and `kk ls` stay distinct concepts.
@@ -481,39 +486,40 @@ The [overlay](appendix-a-glossary.md#overlay-tui) is kiki's interactive screen. 
      - The verbs are `n` spawn, `N` spawn-as-child-of-cursored, `p` publish, `x` close, `i` interrupt, and `r` reopen.
      - `n` follows the thread the overlay runs in by default, the same as `kk new` typed there.
      - `a` shows or hides closed rows, so that `r` can reach a closed thread.
-     - They are not available in the UI pane or Herdr's sidebar.
+     - They are not available in the UI pane or the thread sidebar.
      - (`c` is reserved for the PR-comments preview in story 125; close binds to `x` to avoid the collision.)
 127. As a developer, I want consequential overlay verbs (`x`, `i`) to open a daemon-issued approval card rather than firing immediately, so that fat-fingering does not cost me work and the confirmation is bound to the exact plan. (v1.x.)
      - The card is drawn only by kiki's own foreground [presenter](appendix-a-glossary.md#approvalpresenter).
-     - It is never drawn by a Herdr toast, plugin, keybinding, or sidebar row.
+     - Inside the kiki client, that is the client's own `kk` process, in the terminal it owns.
+     - It is never drawn by a Rex notice, a Rex app, or a Rex key binding.
 128. As a developer, I want `t` and `T` to be two depths of the same transcript view, so that the cheap glance and the deep drill-down sit on the same letter at two different intensities. (v1.x.)
      - Lowercase `t` in the overlay surfaces a transcript-tail preview in the right pane, alongside `d` diff and `c` PR comments.
      - Shift-`T` escalates to a full-screen `kk thread transcript` reader for the cursored thread.
 129. As a developer, I want `?` to toggle the [chord ribbon](appendix-a-glossary.md#chord-ribbon) listing the keys active for the current selection, so that the action set is discoverable rather than memorized. (v1.x.)
 
-## Herdr sidebar and UI pane (opt-in)
+## Thread sidebar and UI pane (opt-in)
 
-[Herdr](appendix-a-glossary.md#herdr) is the terminal multiplexer kiki uses; its sidebar lists every thread's [terminal group](appendix-a-glossary.md#terminal-group). The UI pane is kiki's own optional [`ui` role pane](appendix-a-glossary.md#ui-role-pane). Stories 130 to 137 are all v1.x. The acceptance slice provisions the agent pane only, and it publishes only the thread's label to Herdr's sidebar.
+The [thread sidebar](appendix-a-glossary.md#thread-sidebar) is the part of the [kiki client](appendix-a-glossary.md#kiki-client) that lists every thread. The UI pane is kiki's own optional [`ui` role pane](appendix-a-glossary.md#ui-role-pane). Stories 130 to 137 are all v1.x. The acceptance slice provisions the agent pane only, and its thread sidebar shows only the list of thread names.
 
-130. As a developer, I want to opt into a UI pane in every thread's terminal group via `[ui] ui_pane = true` in my user-global config, so that I have the Stack tree permanently visible without invoking the overlay, alongside the list Herdr's sidebar gives me. (v1.x.)
+130. As a developer, I want to opt into a UI pane in every thread's terminal group via `[ui] ui_pane = true` in my user-global config, so that I have the Stack tree permanently visible without invoking the overlay, alongside the list the thread sidebar gives me. (v1.x.)
      - The UI pane sits left of the agent and is `[ui] ui_pane_width` columns wide.
 131. As a developer, I want `kk new <name> --ui-pane` / `--no-ui-pane` to override my UI-pane default per thread, so that one-off threads can opt in or out without changing global config. (v1.x.)
-132. As a developer, I want each view to show one consistent thing, so that there is one mental model for each view regardless of where it lives and kiki does not rebuild what Herdr already draws. (v1.x.)
+132. As a developer, I want each view to show one consistent thing, so that there is one mental model for each view regardless of where it lives and kiki does not draw the same thing in two places. (v1.x.)
      - The UI pane renders the same Stack tree and inlined status the overlay does.
-     - Herdr's sidebar carries the cross-repo list and attention state.
+     - The thread sidebar carries the cross-repo list and attention state.
 133. As a developer, I want the UI pane restricted to navigation-only keys, so that accidental focus on the UI pane cannot mutate state. (v1.x.)
      - The keys are j/k/arrows/enter/?, plus mouse click-to-focus and scroll.
      - Destructive/creative verbs are not bound.
 134. As a developer, I want the [role panes](appendix-a-glossary.md#role-pane) (agent, shell, and UI) to be provisioned with the terminal group during `kk new`'s recoverable creation [saga](appendix-a-glossary.md#saga), so that the panes are reliably present. (v1.x.)
      - The saga does not assume that a database transaction can include terminal-runtime operations.
      - Navigation does not mutate my layout.
-     - Each pane is launched by direct argv with an explicit working directory and environment.
+     - Each pane is launched by direct argv with an explicit working directory. Its launcher sets the thread's context variables.
      - The panes are ensured again only at `kk reopen` and at a `kk repair` terminal restart.
      - They are never ensured at `kk switch`.
 135. As a developer, I want kk to NOT put back a shell or UI pane I deliberately closed until the thread is reopened or its terminal is restarted, so that my layout choices are honored. (v1.x.)
-     - If I want another shell, I split one natively in Herdr.
+     - If I want another shell, I add one with the kiki client's split keys. Kiki treats it as a [`user` pane](appendix-a-glossary.md#user-pane).
 136. As a developer, I want role panes provisioned whether or not any client is attached and whatever its size, so that thread creation never depends on which window I happened to run it from. (v1.x.)
-     - Herdr's own resize and zoom handle a narrow terminal.
+     - With no viewer, a Rex terminal is 80 columns by 24 rows. A pane takes the size of the kiki client that shows it.
 137. As a developer, I want toggling `[ui] ui_pane` after threads exist to take effect the next time a terminal group is provisioned, so that I'm not surprised when an existing thread stays unchanged. (v1.x.)
      - A terminal group is provisioned at `kk new`, `kk reopen`, or a terminal restart.
      - The toggle does not retroactively reshape live terminal groups.
@@ -525,7 +531,7 @@ Stories 137a and 137b are v1.x: the `shell` role pane is v1.x polish. In the acc
 
 137a. As a developer, I want every thread's terminal group to come up with a [shell pane](appendix-a-glossary.md#shell-pane) by default, so that direct `jj` / `gh` / test invocations live alongside the agent. (v1.x.)
 
-- The shell pane sits alongside the agent pane in the same tab.
+- The shell pane sits alongside the agent pane in the same Rex window.
 - Without it, I would have to spawn a separate terminal and `cd` into the workspace each time.
 - The pane is positioned below the agent in the default layout, or to the right via `[ui] shell_pane_position`.
 - Its cwd is set to the jj workspace.
@@ -536,14 +542,14 @@ Stories 137a and 137b are v1.x: the `shell` role pane is v1.x polish. In the acc
 
 137b. As a developer, I want the shell pane to end with the terminal group at `kk close`, so that the close blast radius is unambiguous. (v1.x.)
 
-- The agent ends with it, and so do any other panes or tabs I added.
+- The agent ends with it, and so do any other panes or windows I added.
 - The processes found in them are listed in the close plan, frozen, terminated by kiki, and verified gone.
 - This teaches me not to leave long-running jobs in the thread's panes expecting them to survive.
 
 ## Stated non-goals
 
 138. As a developer, I do NOT want kk to manage or cap my agent's resource consumption (CPU, RAM, tokens), so that those decisions stay in my hands.
-139. As a developer, I do NOT want kk to refuse `jj`, `gh`, or native Herdr operations I run directly, so that kk remains additive infrastructure.
+139. As a developer, I do NOT want kk to refuse `jj`, `gh`, or native Rex operations I run directly (the `rex` command and the Rex app on kiki's dedicated server), so that kk remains additive infrastructure.
 140. As a developer, I do NOT want kk to surface CPU/RSS for agent processes.
      - That is what Activity Monitor and htop are for.
      - Duplicating them poorly clutters kk.
@@ -556,7 +562,7 @@ Stories 137a and 137b are v1.x: the `shell` role pane is v1.x polish. In the acc
 
 kiki must be fully operable [headless](appendix-a-glossary.md#headless). That word covers two things:
 
-- **No UI.** Nothing needs an attached [Herdr client](appendix-a-glossary.md#herdr-client), the overlay, a popup, the UI pane, or a desktop session.
+- **No UI.** Nothing needs an attached [kiki client](appendix-a-glossary.md#kiki-client), a [Rex app](appendix-a-glossary.md#rex-app), the overlay, the UI pane, or a desktop session.
 - **No human.** An activated [automation policy](appendix-a-glossary.md#automation-policy) can stand in for the person who would confirm an approval.
 
 The operator in these stories runs kiki on a machine like a build server, a container, or a cloud host reached over SSH. Stories 142 to 154 and 156 to 158 are in the [acceptance slice](appendix-a-glossary.md#acceptance-slice). Stories 142 to 152 and 156 to 158 are built in Stage 1 of the [build sequence](15-build-sequencing.md), because kiki's own end-to-end tests need them. Stories 153 and 154 are built in Stage 2. Story 155 is v1.x. Running with no UI is a v1 [invariant](02-invariants.md).
@@ -564,7 +570,7 @@ The operator in these stories runs kiki on a machine like a build server, a cont
 142. As an operator, I want every kiki command, lifecycle step, and safety proof to work with no UI attached, so that kiki runs the same on a server as on my laptop.
      - The terminal server runs with zero clients attached.
      - A thread is created, reconciled, repaired, and closed the same way whether or not anyone is watching.
-     - The overlay, the UI pane, and Herdr's sidebar are views. Anything they show, I can also get from a command with `--json`.
+     - The kiki client, its overlay and thread sidebar, and the UI pane are views. Anything they show, I can also get from a command with `--json`.
 143. As an operator, I want `kk daemon install` to install and start `kkd` without asking me anything, so that a setup script can bring up a new machine.
      - A first install needs no credential. It creates the Admin bootstrap credential and prints the path of its file.
      - A later run that changes an existing installation needs my confirmation at a foreground terminal, or `--admin-credential-file <path>`.

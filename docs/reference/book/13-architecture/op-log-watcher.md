@@ -497,7 +497,7 @@ An unrecorded same-UID [holder](../appendix-a-glossary.md#holder) of the workspa
 - It is not a standing issue and never blocks an `Active` thread's boundaries.
 - It matters only to an operation that deletes the workspace. There, it makes the result `Unknown` unless the approved plan names that exact holder identity as accepted.
 
-A restored Herdr workspace or pane is never evidence that either issue is resolved. [Terminal runtime](terminal-runtime.md#runtime-changes-are-reconciliation) defines the cases.
+A Rex session or pane that exists, or that a server restored, is never evidence that either issue is resolved. [Terminal runtime](terminal-runtime.md#runtime-changes-are-reconciliation) defines the cases.
 
 ### Detection and repair
 
