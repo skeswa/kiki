@@ -23,6 +23,7 @@ The owner later chose Herdr as the terminal runtime; see [D-0004](../decisions/0
 | 2026-10-30 | Which Herdr foundations can kiki reuse, and how does jj fit?                       | [Herdr foundations and jj integration](../../docs/research/herdr-jj.md) |
 | 2026-10-30 | Can Herdr replace tmux's terminal-hosting role?                                    | [Herdr terminal runtime](../../docs/research/herdr-terminal-runtime.md) |
 | 2026-11-16 | Do those findings hold for the Herdr revision and jj version the redesign targets? | [Herdr and jj revalidation](2026/2026-11-16-herdr-jj-revalidation.md)   |
+| 2026-11-27 | Could kiki use Rex instead of Herdr as its terminal runtime?                       | [Rex terminal runtime](2026/2026-11-27-rex-terminal-runtime.md)         |
 
 Current behavior and scope remain in the [reference book](../../docs/reference/README.md).
 
