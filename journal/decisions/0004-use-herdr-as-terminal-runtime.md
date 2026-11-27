@@ -4,13 +4,13 @@
 - Decided by: owner, 2026-11-16, for the direction and topology; source: the redesign instruction, "The chosen direction is to use Herdr as kiki’s terminal foundation, replacing tmux, while retaining jj as the VCS." The agent carrying out that instruction chose to keep `kk switch` caller-local through an upstream extension and to keep the pane launcher alive as the agent pane's direct child; the instruction asked for those points to be resolved explicitly.
 - Topic: Terminal runtime ownership and topology
 - Supersedes: the tmux commitments in [Thread head and lifecycle sagas](../../docs/reference/book/17-decisions/thread-head-and-sagas.md) and the tmux-shaped daemon anchor formerly in the Daemon chapter
-- Superseded by: —
+- Superseded by: [D-0018](0018-use-rex-as-terminal-runtime.md)
 
 ## Decision
 
 [Herdr](https://github.com/herdrdev/herdr) is kiki's terminal runtime: the
 [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) that runs and keeps alive the terminals kiki
-uses. Kiki runs one [dedicated](../../docs/reference/book/appendix-a-glossary.md#dedicated-herdr-server), named Herdr server
+uses. Kiki runs one dedicated, named Herdr server
 per user. It is separate from the user's default Herdr server in process,
 socket, saved session, and configuration file. [`kkd`](../../docs/reference/book/appendix-a-glossary.md#kkd), kiki's
 background [daemon](<https://en.wikipedia.org/wiki/Daemon_(computing)>), alone starts it, under the user's service

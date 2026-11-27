@@ -17,6 +17,7 @@ the records in both directions while preserving the earlier finding.
 The 2026-10-30 investigations predate the journal and retain their published paths.
 Their findings remain limited to the versions and environments they examined.
 The owner later chose Herdr as the terminal runtime; see [D-0004](../decisions/0004-use-herdr-as-terminal-runtime.md).
+On 2026-11-27 the owner replaced Herdr with Rex; see [D-0018](../decisions/0018-use-rex-as-terminal-runtime.md).
 
 | Date       | Question                                                                           | Investigation                                                           |
 | ---------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |

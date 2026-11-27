@@ -3,7 +3,7 @@
 - Date: 2026-11-27, UTC-05:00
 - Type: Investigation
 - Topic: Terminal runtime
-- Related plan or decision: [D-0004](../../decisions/0004-use-herdr-as-terminal-runtime.md) chose Herdr. This record recommends; it does not change that decision.
+- Related plan or decision: [D-0004](../../decisions/0004-use-herdr-as-terminal-runtime.md) chose Herdr. After this record, the owner chose Rex; see [D-0018](../../decisions/0018-use-rex-as-terminal-runtime.md).
 
 ## Summary
 
