@@ -88,7 +88,7 @@ The developer returns to `kestrel-mobile` and types bare `kk`. The repo is regis
 
 The first [thread](../appendix-a-glossary.md#thread) will scaffold Android navigation: the gradle module, a top-level `NavHost`, and a Material 3 theme that mirrors the iOS app's tab structure.
 
-Kiki runs its terminals in [Herdr](../appendix-a-glossary.md#herdr), a terminal multiplexer. Herdr's sidebar already gives a list of threads. With only one thread, the sidebar is enough, so the developer leaves the optional UI pane off for now (see [Interface · spec](spec.md#ui-pane)).
+Kiki runs its terminals in [Rex](../appendix-a-glossary.md#rex), a terminal multiplexer, and shows them in its own [kiki client](../appendix-a-glossary.md#kiki-client). The client's [thread sidebar](../appendix-a-glossary.md#thread-sidebar) already gives a list of threads. With only one thread, the sidebar is enough, so the developer leaves the optional UI pane off for now (see [Interface · spec](spec.md#ui-pane)).
 
 ```console
 $ kk new android-skel -m "Scaffold Android navigation: gradle module,
@@ -119,11 +119,11 @@ After approval, `kk new` runs a durable creation [saga](../appendix-a-glossary.m
 - isolated [harness](../appendix-a-glossary.md#harness) settings (the harness is the agent program);
 - the [terminal group](../appendix-a-glossary.md#terminal-group).
 
-The terminal group is one Herdr workspace on the [dedicated server](../appendix-a-glossary.md#dedicated-herdr-server). It has an agent pane and a shell pane in its first tab. Each pane's direct child is the kiki [pane launcher](../appendix-a-glossary.md#pane-launcher). The harness launches last, after its [safe boundary](../appendix-a-glossary.md#safe-boundary) exists. The terminal group exists on the server whether or not anyone is looking at it.
+The terminal group is one Rex session on the [dedicated server](../appendix-a-glossary.md#dedicated-rex-server). It has an agent pane and a shell pane in its first tab. Each pane's direct child is the kiki [pane launcher](../appendix-a-glossary.md#pane-launcher). The harness launches last, after its [safe boundary](../appendix-a-glossary.md#safe-boundary) exists. The terminal group exists on the server whether or not anyone is looking at it.
 
-The developer ran `kk new` in an ordinary terminal that is not a [Herdr client](../appendix-a-glossary.md#herdr-client). So there is no caller client to move. `kk new` succeeds, moves nobody's view, and prints how to reach the thread.
+The developer ran `kk new` in an ordinary terminal that is not a pane of a [kiki client](../appendix-a-glossary.md#kiki-client). So there is no caller client to move. `kk new` succeeds, moves nobody's view, and prints how to reach the thread.
 
-Moving no attached client's view while provisioning is kiki's contract. Whether Herdr's create and layout calls honor it with clients attached is still an unproven [acceptance gate](../appendix-a-glossary.md#acceptance-gate) (see [Commands · `kk new`](../09-commands.md#kk-new)).
+Moving no attached client's view while provisioning is kiki's contract. Each kiki client keeps its own view, and kiki never asks Rex to change what a Rex session treats as focused. That the contract holds with clients attached is still an unproven [acceptance gate](../appendix-a-glossary.md#acceptance-gate) (see [Commands · `kk new`](../09-commands.md#kk-new)).
 
 The developer opens a view:
 
@@ -131,44 +131,43 @@ The developer opens a view:
 $ kk attach android-skel
 ```
 
-`kk attach` works in two steps (see [Commands · `kk attach`](../09-commands.md#kk-attach)):
+`kk attach` opens the kiki client, a full-screen view that `kk` draws in this terminal. It works in two steps (see [Commands · `kk attach`](../09-commands.md#kk-attach)):
 
-1. It asks `kkd` to ensure the dedicated server is running.
-2. It then runs Herdr's connect-only client for kiki's named session, with kiki's generated configuration file.
+1. It asks `kkd` to ensure the dedicated server is running. `kk attach` never starts a Rex server itself.
+2. It then connects to that server as a Rex client, and it registers with `kkd` so that a later `kk switch` can find it.
 
-So this client can only land on kiki's server, never on a Herdr server the developer uses for other work.
+So this client can only show kiki's server, never a Rex server the developer uses for other work.
 
-This is the developer's terminal for the rest of the week. Herdr's sidebar is on the left with one entry: the label on its first row, kiki's tokens on its second. The agent pane is on top and the shell pane below it.
+This is the developer's terminal for the rest of the week. The thread sidebar is on the left, with one row under the repo's name. The agent pane is on top and the shell pane below it. The bottom line is the [client bar](../appendix-a-glossary.md#client-bar), which names the thread on screen and its state (see [Interface · spec](spec.md#kiki-client)).
 
 ```text
- ╭─ kiki ───────────────────────────────╮ ╭─ agent · android-skel ───────────────────────────╮
- │                                      │ │                                                  │
- │ ▸ kestrel-mobile android-skel a41c   │ │ > human                                          │
- │     ── in sync  ● working            │ │   Scaffold Android navigation: gradle module,    │
- │                                      │ │   NavHost, Material 3 theme. Match the iOS app's │
- │                                      │ │   tab structure but use a NavigationBar rather   │
- │                                      │ │   than UITabBarController.                       │
- │                                      │ │                                                  │
- │                                      │ │ ● working   4s   esc to interrupt                │
- │                                      │ │                                                  │
- │                                      │ │   reading app/src/main/AndroidManifest.xml ...   │
- │                                      │ │                                                  │
- │                                      │ ╰──────────────────────────────────────────────────╯
- │                                      │ ╭─ shell ──────────────────────────────────────────╮
- │                                      │ │ android-skel $ _                                 │
- │                                      │ │                                                  │
- │                                      │ │                                                  │
- │                                      │ │                                                  │
- ╰──────────────────────────────────────╯ ╰──────────────────────────────────────────────────╯
+ kestrel-mobile                     │ agent · android-skel
+ ▸ android-skel    ── ●             │
+                                    │ > human
+                                    │   Scaffold Android navigation: gradle module,
+                                    │   NavHost, Material 3 theme. Match the iOS app's
+                                    │   tab structure but use a NavigationBar rather
+                                    │   than UITabBarController.
+                                    │
+                                    │ ● working   4s   esc to interrupt
+                                    │
+                                    │   reading app/src/main/AndroidManifest.xml ...
+                                    │
+                                    │─ shell ──────────────────────────────────────────
+                                    │ android-skel $ _
+                                    │
+                                    │
+ ──────────────────────────────────────────────────────────────────────────────────────
+ kestrel-mobile/android-skel  ── in sync  ● working                          ctrl+g ?
 ```
 
-The sidebar is Herdr's. Kiki publishes the thread's label and tokens into it and never reads them back. No kiki verb is bound there, so nothing done in the sidebar can spawn, publish, close, or interrupt. Consequential verbs use daemon-issued foreground approval cards in the overlay (see [Interface · spec](spec.md#herdr-sidebar-projection)).
+The sidebar is kiki's own drawing. Its rows come from `kkd`'s summary of the threads, not from Rex. It is navigation only: `enter` or a click on a row switches this client to that thread, and no other kiki verb is bound there. So nothing done in the sidebar can spawn, publish, close, or interrupt. Consequential verbs use daemon-issued foreground approval cards in the overlay (see [Interface · spec](spec.md#thread-sidebar)).
 
 > kkd: each creation step and compensation is journaled. A crash leaves `Creating` or `CreateFailed` for restart recovery. Kiki does not rely on a cross-system transaction.
 >
 > Kiki opens the agent launcher's [gate](../appendix-a-glossary.md#launch-gate) only after all of these are ready: the workspace, live head, checkpoint bookmark, credential, isolated hook settings, and terminal group. Only that [incarnation](../appendix-a-glossary.md#incarnation)'s settings-bound [ready handshake](../appendix-a-glossary.md#ready-handshake) activates the thread.
 >
-> Herdr's reply to the create call, the pane appearing, and Herdr's own agent detection are not evidence of any of it (see [Terminal runtime · provisioning](../13-architecture/terminal-runtime.md#provisioning)).
+> Rex's reply to the create call, the pane appearing, and any program status Rex reports are not evidence of any of it (see [Terminal runtime · provisioning](../13-architecture/terminal-runtime.md#provisioning)).
 
 ## Act 3: Branching off for auth
 
@@ -189,9 +188,9 @@ $ kk new auth --follows android-skel -m "Implement password login against the
 
 After approval (the same card as in Act 2, this time naming `android-skel` on its `follows` line), `--follows` records a live edge from `auth` to `android-skel`.
 
-With a second thread the stack has a shape. So between threads the developer added `[ui] ui_pane = true` to user config. `auth`'s tab comes up with a narrow UI pane showing the Stack tree beside the agent (see [Configuration](../11-configuration.md)). `android-skel`'s live [terminal group](../appendix-a-glossary.md#terminal-group) is not reshaped. Herdr's sidebar now has two entries, and `auth`'s entry carries the follows token `←● android-skel`.
+With a second thread the stack has a shape. So between threads the developer added `[ui] ui_pane = true` to user config. `auth`'s tab comes up with a narrow UI pane showing the Stack tree beside the agent (see [Configuration](../11-configuration.md)). `android-skel`'s live [terminal group](../appendix-a-glossary.md#terminal-group) is not reshaped. The thread sidebar now has two rows, and `auth`'s row carries the follows arrow `←● android-skel`.
 
-A bare `kk` in either thread now opens the [overlay](../appendix-a-glossary.md#overlay-tui) with both threads in the Stack tree. The follows arrow `←●` marks the auth thread as a child of `android-skel`. `▸` marks whichever thread the cursor is on.
+The client's prefix key and then `k` now opens the [overlay](../appendix-a-glossary.md#overlay-tui) with both threads in the Stack tree. So does a bare `kk` typed in either thread's shell pane (see [Interface · spec](spec.md#overlay)). The follows arrow `←●` marks the auth thread as a child of `android-skel`. `▸` marks whichever thread the cursor is on.
 
 ```text
  kiki · NAVIGATE · kestrel-mobile/auth                                         ?  esc
@@ -214,7 +213,7 @@ A bare `kk` in either thread now opens the [overlay](../appendix-a-glossary.md#o
  kestrel-mobile  auth  ── in sync  claude-opus-4-7  ctx ●●●○○ 41%  last op 12s
 ```
 
-Both threads are working concurrently. The Stack section orders them by `kk log` (parent above child). The Activity section orders the same threads flat by most-recent agent event. `tab` jumps the cursor between the two sections. `enter` switches the developer's own [Herdr client](../appendix-a-glossary.md#herdr-client) to whichever thread the cursor is on (see [Interface · keymap](spec.md#keymap)).
+Both threads are working concurrently. The Stack section orders them by `kk log` (parent above child). The Activity section orders the same threads flat by most-recent agent event. `tab` jumps the cursor between the two sections. `enter` switches the developer's own [kiki client](../appendix-a-glossary.md#kiki-client) to whichever thread the cursor is on (see [Interface · keymap](spec.md#keymap)).
 
 The follows [DAG](https://en.wikipedia.org/wiki/Directed_acyclic_graph) (a graph with no loops) is, for now, two hops deep: `main → android-skel → auth`. Each active thread follows its parent's persisted workspace head. It does not assume that jj automatically advances bookmarks. jj may evolve several descendant commits in one operation. Kiki still materializes and explains each affected workspace independently.
 
@@ -231,7 +230,7 @@ $ cd ~/code/kestrel-mobile-kiki-android-skel
 $ jj describe -r @- -m "Scaffold Android navigation: NavHost + Material 3 + bottom NavigationBar (Library, Discover, Profile)"
 ```
 
-They run `jj` directly. Kiki does not refuse direct `jj` or `gh` operations, or native Herdr use. It watches the op log ([jj's operation log](https://docs.jj-vcs.dev/latest/operation-log/)) and reacts to whatever it sees (see [Invariants](../02-invariants.md)).
+They run `jj` directly. Kiki does not refuse direct `jj` or `gh` operations, or direct Rex use. It watches the op log ([jj's operation log](https://docs.jj-vcs.dev/latest/operation-log/)) and reacts to whatever it sees (see [Invariants](../02-invariants.md)).
 
 jj evolves `auth`'s descendant commit in shared repository state as part of the ancestor rewrite. But `auth`'s on-disk files remain at their previously materialized state.
 
@@ -246,7 +245,7 @@ A few seconds later, the auth agent finishes the function it was writing and pre
 5. `PostToolBatch` closes the soft-delivery barrier.
 6. Only a later [model turn](../appendix-a-glossary.md#model-turn) may acknowledge the intent.
 
-The glyph shows in two places: the overlay's Stack row, and the cascade token on `auth`'s row in Herdr's sidebar. In both, it briefly flips through `↻` (pending) and back to `──` (in sync) once the agent acknowledges.
+The glyph shows in two places: the overlay's Stack row, and the cascade glyph on `auth`'s row in the thread sidebar. In both, it briefly flips through `↻` (pending) and back to `──` (in sync) once the agent acknowledges.
 
 No toast fires for this cascade. The toast trigger for coalesced child materialization only fires when at least two child reconciliations [coalesce](../appendix-a-glossary.md#coalescing) (see [Interface · toasts](spec.md#toasts)), and `auth` is the only affected thread.
 
@@ -265,9 +264,9 @@ $ kk new copyright-2026 -m "Bump copyright year in the footer to 2026.
   only, do not touch any other footer copy."
 ```
 
-After approval, the thread is created. The new thread has no [follows](../appendix-a-glossary.md#follows) link. `kestrel-www` has no other kiki threads, and no parent makes sense. That window is not a [Herdr client](../appendix-a-glossary.md#herdr-client), so again nobody's view moves.
+After approval, the thread is created. The new thread has no [follows](../appendix-a-glossary.md#follows) link. `kestrel-www` has no other kiki threads, and no parent makes sense. That window is not a pane of a [kiki client](../appendix-a-glossary.md#kiki-client), so again nobody's view moves.
 
-The new thread gets its own [terminal group](../appendix-a-glossary.md#terminal-group) on the same server. Herdr's sidebar in the developer's client now lists three entries from two repos in one list. The developer selects the new entry there, Herdr's own navigation, and works from that thread's shell pane.
+The new thread gets its own [terminal group](../appendix-a-glossary.md#terminal-group) on the same server. The thread sidebar in the developer's client now lists three threads under two repo names. The developer moves the cursor to the new row there and presses `enter`. That moves this client only. Then they work from that thread's shell pane.
 
 The agent edits one line. A minute later, the developer reviews the diff in the overlay's [preview pane](../appendix-a-glossary.md#preview-pane) (`d`), is satisfied, and publishes:
 
@@ -302,11 +301,11 @@ $ kk close
 4. It repeats its loss check (the [post-freeze recheck](../appendix-a-glossary.md#post-freeze-recheck)) and scans for [holders](../appendix-a-glossary.md#holder) of the workspace outside the frozen set.
 5. It checkpoints the [bookmark](../appendix-a-glossary.md#bookmark), does each child step (there are none here), and runs its [final proof](../appendix-a-glossary.md#final-proof).
 6. Kiki then terminates the frozen processes itself and verifies each exit by OS process identity.
-7. Only after that does it ask Herdr to close the terminal group, recheck the filesystem, forget the jj workspace, delete the materialized directory, and mark the thread `Closed`.
+7. Only after that does it ask Rex to close the terminal group, recheck the filesystem, forget the jj workspace, delete the materialized directory, and mark the thread `Closed`.
 
-Herdr's reply to the close request is cleanup, not proof. The [verified exit](../appendix-a-glossary.md#verified-exit) is the proof. If a check had failed before the termination, the same processes would resume. The thread would not become a dead `Active` row.
+Rex's reply to the close request is cleanup, not proof. The [verified exit](../appendix-a-glossary.md#verified-exit) is the proof. If a check had failed before the termination, the same processes would resume. The thread would not become a dead `Active` row.
 
-The developer typed `kk close` in the thread's own shell pane, so that `kk` process ends with the group. `kk ls` carries the result. The thread's entry leaves Herdr's sidebar, and Herdr places the developer's client on one of the remaining terminal groups.
+The developer typed `kk close` in the thread's own shell pane, so that `kk` process ends with the group. `kk ls` carries the result. Kiki does not move the developer's client. It stays where it was and shows that the thread's terminal is gone, until the developer picks another row in the thread sidebar (see [Interface · spec](spec.md#each-client-has-its-own-view)).
 
 Total wall time on the copyright bump: about twelve minutes. Nothing in `kestrel-mobile` was perturbed. The two `kestrel-mobile` threads remain active. `kestrel-www` now has one closed thread.
 
@@ -332,11 +331,11 @@ From any registered repo, `kk ls --all-repos` now lists every active thread acro
 - The listing the developer sees contains `kestrel-mobile/android-skel`, `kestrel-mobile/auth` (with its follows arrow back to `android-skel`), and `kestrel-docs/android-docs`.
 - `--all` would include closed threads, like `copyright-2026`. It is independent of `--all-repos` and is not passed here.
 
-The developer keeps moving between threads with `kk switch`, and sometimes by selecting a row in Herdr's sidebar. `kk switch` moves the client that ran it and no other. It does not mutate daemon focus state (see [Commands · `kk switch`](../09-commands.md#kk-switch)). This is [caller-local focus](../appendix-a-glossary.md#caller-local-focus).
+The developer keeps moving between threads with `kk switch`, and sometimes by selecting a row in the thread sidebar. `kk switch` moves the client that ran it and no other. It does not mutate daemon focus state (see [Commands · `kk switch`](../09-commands.md#kk-switch)). This is [caller-local focus](../appendix-a-glossary.md#caller-local-focus).
 
 Later that morning the developer runs `kk attach android-docs` in a second terminal window on another monitor, to keep the docs agent in view. Both clients are now attached to the same server. A `kk switch auth` typed in the first window moves the first window only. The docs view stays where it is.
 
-That depends on the Herdr capability [`client_targeted_focus`](../appendix-a-glossary.md#client-targeted-focus). On a server without it, `kk switch` would refuse and name the capability rather than move both windows. The daemon is not "in" any thread; it is watching all of them.
+That needs nothing from Rex. Each client keeps its own view. `kkd` passes the request to the one client that is focused on the pane where the command was typed, and that client moves itself. Had no single client been focused on that pane, `kk switch` would have moved no one and named `kk attach` (see [`NoCallerClient`](../appendix-a-glossary.md#nocallerclient)). The daemon is not "in" any thread; it is watching all of them.
 
 ## Act 7: Product changes their mind (big)
 
@@ -401,7 +400,7 @@ The new parent tip is not yet in `auth-biometric`'s ancestry, so the watcher cla
 
 The reconciliation's result contains [jj conflicts](https://docs.jj-vcs.dev/latest/conflicts/). So `auth-biometric`'s cascade status reads `conflicted`, and it stays `conflicted` for as long as the result does. Kiki tells the agent about the reconciliation through the delivery protocol, as [Cascade · conflicts and escalation](../05-cascade.md#conflicts-and-escalation) defines.
 
-A loud notification fires. The cascade token on `auth-biometric`'s row in Herdr's sidebar changes to `✗ conflicted` in both of the developer's attached clients.
+A loud notification fires. The cascade glyph on `auth-biometric`'s row in the thread sidebar changes to `✗` in both of the developer's attached clients. The second window has no overlay open, so it also shows the event as a one-line toast on its client bar (see [Interface · spec](spec.md#notifications-outside-the-client)).
 
 The developer happens to have the overlay focused on `android-skel`. From that vantage, `auth-biometric` is a non-current thread, so the conflict surfaces as a toast. [Toasts](../appendix-a-glossary.md#toast) for cascade conflicts only fire on non-current threads (see [Interface · toasts](spec.md#toasts)). The conflicted thread's row also turns red:
 
@@ -482,36 +481,39 @@ The `auth-biometric` row in the Stack updates after the parent-merge transition.
 
 ### Fri 09:00, across repos
 
-The laptop installed an update and rebooted overnight. No process survives a reboot: the Herdr server, every agent, and every shell are gone.
+The laptop installed an update and rebooted overnight. No process survives a reboot: the Rex server, every agent, and every shell are gone.
 
-[`kkd`](../appendix-a-glossary.md#kkd) comes back through its user service. It runs as a [launchd](https://en.wikipedia.org/wiki/Launchd) user agent, not as a child of any terminal. The Herdr server is its own service-manager unit, which `kkd` starts on demand and which outlives `kkd`. The developer opens a terminal and runs `kk attach`, which asks `kkd` to ensure the dedicated server is running; `kkd` starts it again.
+[`kkd`](../appendix-a-glossary.md#kkd) comes back through its user service. It runs as a [launchd](https://en.wikipedia.org/wiki/Launchd) user agent, not as a child of any terminal. The Rex server is its own service-manager unit, which `kkd` starts on demand and which outlives `kkd`. The developer opens a terminal and runs `kk attach android-skel`, which asks `kkd` to ensure the dedicated server is running; `kkd` starts it again.
 
-Herdr restores the layout it saved: three Herdr workspaces with their labels and working directories. It starts a plain shell in each pane. Each label still reads repo, thread, provisioning tag.
+`kkd` always starts the server with Rex's session restore turned off. So the new server is empty. No terminal comes back, and no program is started again.
+
+The client still opens. It reports that `android-skel` has no terminal and points to `kk repair`. The thread sidebar lists the three threads, because its rows come from kiki's state and not from Rex. Each row shows `!` and its lifecycle label where the cascade and agent glyphs were (see [Interface · spec](spec.md#degradation)).
 
 ```text
- ╭─ kiki ───────────────────────────────╮
- │                                      │
- │   kestrel-mobile android-skel a41c   │
- │   kestrel-mobile auth-biometric e90b │
- │   kestrel-docs android-docs 5c12     │
- │                                      │
- ╰──────────────────────────────────────╯
+ kestrel-mobile                        │
+ ▸ android-skel    ! ProjectionDiverged│
+   auth-biometric  ! ProjectionDiverged│   no terminal: TerminalMissing
+ kestrel-docs                          │   run `kk repair android-skel`
+   android-docs    ! ProjectionDiverged│
+                                       │
+ ──────────────────────────────────────────────────────────────────────────────────────
+ kestrel-mobile/android-skel  ── in sync  ! ProjectionDiverged               ctrl+g ?
 ```
 
-The rows look like Thursday's, minus kiki's tokens. They are not [threads](../appendix-a-glossary.md#thread) coming back:
+The rows name Thursday's threads. They do not show running agents, and nothing came back by itself:
 
-- Kiki disabled Herdr's agent auto-resume in the configuration it generated, so no harness was restarted.
-- A restored pane has no launcher, no credential, no launch settings, and no [ready handshake](../appendix-a-glossary.md#ready-handshake).
+- The server restores nothing, and the Rex configuration kiki generates holds no rule that lets Rex start a program again. So no harness was restarted.
+- There is no pane, no launcher, no credential, no launch settings, and no [ready handshake](../appendix-a-glossary.md#ready-handshake).
 
-`kk ls --all-repos` says what is true. `android-skel`, `auth-biometric`, and `android-docs` are each listed as `ProjectionDiverged` with the reason [`TerminalMissing`](../appendix-a-glossary.md#terminalmissing). None is `Active`. (`ProjectionDiverged` is the [lifecycle state](../appendix-a-glossary.md#thread-lifecycle-states) for a thread whose outside pieces no longer match kiki's records.)
+`kk ls --all-repos` says the same thing. `android-skel`, `auth-biometric`, and `android-docs` are each listed as `ProjectionDiverged` with the reason [`TerminalMissing`](../appendix-a-glossary.md#terminalmissing). None is `Active`. (`ProjectionDiverged` is the [lifecycle state](../appendix-a-glossary.md#thread-lifecycle-states) for a thread whose outside pieces no longer match kiki's records.)
 
 > kkd: the server it now talks to has a different `server_instance_id`. Every [binding](../appendix-a-glossary.md#terminal-binding) from the old instance is ended, and every incarnation is retired without acknowledgement.
 >
-> The [orphan](../appendix-a-glossary.md#orphan) scan finds none of the recorded process identities alive (a reboot leaves nothing) and no stray holder of any workspace. It does find the restored shells, whose working directories are inside the jj workspaces. Those are [remnant panes](../appendix-a-glossary.md#remnant-pane). The current snapshot names each one's pane and root process, so they are accounted terminal members, not orphans.
+> The [orphan](../appendix-a-glossary.md#orphan) scan finds none of the recorded process identities alive (a reboot leaves nothing) and no stray holder of any workspace. The new server is empty, so there is no leftover terminal container to account for either.
 >
 > No [`OrphanedProcess`](../appendix-a-glossary.md#orphanedprocess) issue is raised. Each thread gets `TerminalMissing` (see [Terminal runtime · runtime changes are reconciliation](../13-architecture/terminal-runtime.md#runtime-changes-are-reconciliation)).
 
-The mobile work has merged, and the docs draft is committed and waiting on product. So the developer does not restart agents just to stop them. `kk repair` diagnoses a thread and names its plans: [`restart-terminal`](../appendix-a-glossary.md#restart-terminal), which restarts the terminal and the agent, or [`close-without-terminal`](../appendix-a-glossary.md#close-without-terminal) (see [Commands · `kk repair`](../09-commands.md#kk-repair)). The developer takes the second.
+The mobile work has merged, and the docs draft is committed and waiting on product. So the developer does not restart agents just to stop them. `kk repair` diagnoses a thread and names its plans: [`restart-terminal`](../appendix-a-glossary.md#restart-terminal), which restarts the terminal and the agent, or [`close-without-terminal`](../appendix-a-glossary.md#close-without-terminal) (see [Commands · `kk repair`](../09-commands.md#kk-repair)). The developer takes the second, from a second terminal window.
 
 ```console
 $ kk repair auth-biometric                  # read-only: prints the diagnosis and plan ids
@@ -522,15 +524,14 @@ $ cd ~/code/kestrel-docs && kk repair android-docs --apply <repair-id>
 
 Each apply shows its approval card first:
 
-- The card lists the [remnant containers](../appendix-a-glossary.md#remnant-container) whose shells hold that thread's jj workspace, with those processes.
+- The card lists the terminal containers the plan covers, with the processes in each. Here it lists none: the reboot ended every process, and the new server is empty.
 - The card says the approval covers every process in the listed containers at freeze time.
-- Kiki matched the containers to the thread by that OS evidence, not by the labels in the sidebar.
-- The developer does not have to close the restored shells by hand.
+- Kiki would tie a leftover container to the thread only by its own record of an ended binding or by OS evidence, never by a label or an id.
 - The [loss inventory](../appendix-a-glossary.md#loss-inventory) already ran in preflight, before the card.
 
 On approval the plan runs in this order (see [Threads · projection divergence and repair](../03-threads.md#projection-divergence-and-repair)):
 
-1. It [freezes](../appendix-a-glossary.md#freeze) the processes in each listed container. Nothing is terminated yet.
+1. It [freezes](../appendix-a-glossary.md#freeze) the processes in each listed container. Nothing is terminated yet. With no container listed, as here, there is nothing to freeze.
 2. It repeats the loss check (the post-freeze recheck), scans for [holders](../appendix-a-glossary.md#holder) of the workspace outside the listed containers, checkpoints exactly as an ordinary close does, and does each child step.
 3. It runs the [final proof](../appendix-a-glossary.md#final-proof): each listed container still holds exactly the processes recorded at the freeze.
 4. Only then does it terminate those processes itself with [verified exit](../appendix-a-glossary.md#verified-exit) and send the close request for each listed container.
@@ -543,7 +544,7 @@ Merged revisions live on `main`. The docs thread's revisions stay under its chec
 
 Had a thread still been in flight, the developer would have applied the `restart-terminal` plan instead. Under its own approval, that plan does the following:
 
-- It closes the listed remnant containers the same way. Kiki never reuses one.
+- It disposes of any listed leftover containers the same way. Kiki never reuses one.
 - It provisions a fresh terminal group with role panes.
 - It starts a new incarnation with a fresh credential, [launch gate](../appendix-a-glossary.md#launch-gate), and ready handshake.
 - Only that handshake makes the thread `Active` again.
@@ -577,8 +578,8 @@ The patterns this storyboard demonstrates and the chapters that authorize them:
   - Act 8 shows an explicit parent advance with conflict and human resolution.
   - Both show kiki responding to direct `jj` operations without blocking them.
 - **Terminal runtime as projection**: acts 2, 6, and 10 (see [Commands · `kk attach`](../09-commands.md#kk-attach), [Terminal runtime](../13-architecture/terminal-runtime.md), [Invariants](../02-invariants.md#the-terminal-runtime-is-a-projection-not-an-authority)).
-  - Acts 2 and 6: `kk attach` opens a view; `kk switch` moves only the caller's client.
-  - Act 10: a reboot restores remnant Herdr containers. No thread is `Active` until `kk repair`'s `restart-terminal` plan restarts it. No workspace is deleted until every process holding it is closed with verified exit.
+  - Acts 2 and 6: `kk attach` opens the kiki client; `kk switch` moves only the caller's client.
+  - Act 10: after a reboot the Rex server starts empty, and nothing is restored. No thread is `Active` until `kk repair`'s `restart-terminal` plan restarts it. No workspace is deleted until the close proofs have run.
 - **Stacked publish**: act 9 (see [Commands · `kk publish`](../09-commands.md#kk-publish), [Cascade · parent merged](../05-cascade.md#parent-merged)).
   - `kk publish --downstack` publishes ancestors first.
   - A parent merge then reconciles descendants locally onto the repo default branch.
