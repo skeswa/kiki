@@ -1,0 +1,200 @@
+{
+  "command": "rex_runtime_probe.py --rex <rex> --out results.json",
+  "platform": "Darwin 25.5.0 arm64",
+  "recorded_at": "2026-11-27T19:34:59Z",
+  "results": {
+    "bad_inputs": {
+      "bad_cwd_accepted": true,
+      "bad_cwd_started_in_home": true,
+      "missing_program_error": "rminal: posix_spawn /no/such/program: no such file or directory (status=500 code=internal)",
+      "missing_program_left_a_session": false
+    },
+    "close": {
+      "block_close_reply": {
+        "block_id": "block:01a21e81-487c-7ee0-9cc0-c552c6c88cdb",
+        "revision": 2
+      },
+      "destroyed_session_still_listed": false,
+      "hup_ignoring_program_alive_after_destroy": false,
+      "process_in_its_own_os_session_alive_after_destroy": true,
+      "seconds_until_that_program_was_gone": 1.0,
+      "session_destroy_reply": {},
+      "signal_logging_program_alive_after_close": false,
+      "signals_received": [
+        "HUP"
+      ]
+    },
+    "default_login_launch": {
+      "child_name": "login",
+      "child_pid_is_fixture": false,
+      "fixture_ppid_is_child": true,
+      "foreground_name": "login"
+    },
+    "default_server_after": {
+      "instance_id": "5011b035-1fa4-4614-b07b-b6c4c1ea6ca1",
+      "pid": 31165,
+      "session_count": 1
+    },
+    "default_server_before": {
+      "instance_id": "5011b035-1fa4-4614-b07b-b6c4c1ea6ca1",
+      "pid": 31165,
+      "session_count": 1
+    },
+    "default_server_untouched": true,
+    "direct_launch": {
+      "argv_exact": true,
+      "child_pid_is_fixture": true,
+      "cwd_exact": true,
+      "fixture_ppid_is_server": true,
+      "inherits_server_env": true,
+      "path_head": true,
+      "process_reports_argv": false,
+      "rex_block_matches": true,
+      "rex_env_names": [
+        "REX_BIN_DIR",
+        "REX_BLOCK"
+      ],
+      "size_without_owner": {
+        "cell_height_px": 16,
+        "cell_width_px": 8,
+        "columns": 80,
+        "desired": [],
+        "owner": null,
+        "rows": 24
+      },
+      "term": "xterm-256color"
+    },
+    "drift": {
+      "detached_block_changed_revision": false,
+      "detached_block_in_list_blocks": true,
+      "detached_block_in_view": false,
+      "fixture_survived_transfer": true,
+      "revision_after_split": 3,
+      "revision_before_split": 1,
+      "source_blocks_after_transfer": [
+        "detached"
+      ],
+      "split_error": null,
+      "transfer_error": null,
+      "transferred_block_keeps_id": true
+    },
+    "exit_clean_after_2s": {
+      "blocks_left": 0,
+      "last_exit": null,
+      "session_still_listed": true,
+      "windows_left": 0
+    },
+    "exit_clean_event_order": [
+      "block_event:process_changed",
+      "block_event:process_changed",
+      "block_event:child_exited",
+      "window_closed",
+      "active_window_changed",
+      "session_view_changed",
+      "block_closed"
+    ],
+    "exit_failure_after_2s": {
+      "blocks_left": 0,
+      "last_exit": null,
+      "session_still_listed": true,
+      "windows_left": 0
+    },
+    "exit_failure_at_once": {
+      "blocks_left": 1,
+      "last_exit": {
+        "error": "exit status 3",
+        "exit_code": 3
+      },
+      "session_still_listed": true,
+      "windows_left": 1
+    },
+    "exit_with_on_completion_false": {
+      "blocks_left": 1,
+      "last_exit": {
+        "exit_code": 0
+      },
+      "session_still_listed": true,
+      "windows_left": 1
+    },
+    "long_socket_path": {
+      "error_tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/s.sock: bind: invalid argument",
+      "exit_code": 1,
+      "path_bytes": 126
+    },
+    "presentation": {
+      "desktop_notification_events": 1,
+      "duplicate_labels_allowed": true,
+      "label_now": "kiki \u00b7 renamed",
+      "program_status_records": [
+        {
+          "app": "probe",
+          "effective_app": "probe",
+          "kind": "permission",
+          "owner": {
+            "name": "bash",
+            "pid": 40179
+          },
+          "state": "blocked",
+          "updated_at": "2026-11-27T14:35:17.58804-05:00"
+        }
+      ],
+      "set_label_error": null,
+      "status_event_seen": true
+    },
+    "request_keys": {
+      "same_key_returned_same_session": false,
+      "schema_forbids_extra": true,
+      "schema_parameters": [
+        "initial_windows",
+        "label"
+      ],
+      "sessions_added_by_two_calls": 2,
+      "unknown_parameter_accepted": true
+    },
+    "restart_restore_false": {
+      "instance_id_changed": true,
+      "sessions_after_restart": 0
+    },
+    "restart_restore_true": {
+      "block_restored_with_same_id": true,
+      "first_program_alive": false,
+      "fixture_launch_count": 1,
+      "instance_id_changed": true,
+      "restored_child_is_new_process": true,
+      "restored_child_name": "fish",
+      "session_restored_with_same_id": true
+    },
+    "server": {
+      "exit_empty": false,
+      "instance_id": "1f4733e0-de12-45e5-be76-61d84d1fe957",
+      "pid": 39913,
+      "pid_matches_child": true,
+      "started_at": "2026-11-27T19:35:00.017522Z"
+    },
+    "server_sigkill": {
+      "hup_ignoring_program_alive": true,
+      "hup_ignoring_program_parent_pid": "1",
+      "plain_program_alive": false,
+      "socket_file_left": true
+    },
+    "server_stop": {
+      "hup_ignoring_program_alive": false,
+      "plain_program_alive": false,
+      "snapshot_files_with_restore_false": []
+    },
+    "version": {
+      "api_revision": 24,
+      "built_at": "2026-11-25T21:59:11Z",
+      "commit": "b070aae645f5cbfac65d65d031a8b712b2ebca36",
+      "dirty": false,
+      "platform": "darwin_arm64",
+      "rex_version": "0.1.0-preview.25"
+    }
+  },
+  "rex_version": [
+    "rex 0.1.0-preview.25",
+    "commit: b070aae645f5cbfac65d65d031a8b712b2ebca36",
+    "built: 2026-11-25T21:59:11Z",
+    "api: revision 24 (supports 0 to 24)"
+  ]
+}

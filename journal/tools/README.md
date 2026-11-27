@@ -27,3 +27,13 @@ output in temporary directories. The terminal probes stop their own servers
 and fixture processes. Pass an explicit executable with `--herdr` where
 required; consult the reports for complete commands. Recorded results are
 indexed under [evidence](../evidence/README.md).
+
+## Tools
+
+| Tool                                                  | Purpose                                                                                             | Inputs and environment                                                                         | Investigation                                                                     |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| [Rex runtime probe](rex-runtime/rex_runtime_probe.py) | Measure launch, identity, exit, close, restart, and presentation behavior of an isolated Rex server | `--rex <path>` and `--out <file>`; Python 3 and `perl`; run on macOS with Rex 0.1.0-preview.25 | [Rex terminal runtime](../investigations/2026/2026-11-27-rex-terminal-runtime.md) |
+
+The Rex probe starts its own servers under a new `/tmp/rexp.*` directory and
+removes them when it ends. It reads the status of the user's default Rex
+server but sends it nothing else.

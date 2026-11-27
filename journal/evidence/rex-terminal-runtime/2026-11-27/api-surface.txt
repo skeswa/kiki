@@ -1,0 +1,172 @@
+# Rex control API surface, from an isolated server's GET /api/help
+# rex 0.1.0-preview.25 commit: b070aae645f5cbfac65d65d031a8b712b2ebca36 built: 2026-11-25T21:59:11Z api: revision 24 (supports 0 to 24) 
+# sha256 llms.txt  a0953db7b42c54ad09572e8c0b7eb863f3d4a15c573e9c7bb6f77ab7ab59300e  bytes 364104
+# sha256 api/help  267e764b6b98b99e17e93fcfed2370f4491f128be6cf177dd38077f2503060d8  bytes 343142
+
+[methods]
+block.close
+block.event
+block.method
+block_creator.list
+client.action
+client.inspect
+client.key
+client.keymap
+client.list
+client.perform
+client.reply
+client.set_label
+client.set_script
+client.undo_close
+data.connect
+focus_history.reverse
+help.all
+hosts.list
+hosts.put
+hosts.remove
+server.apple.grant_file_access  (local socket only)
+server.apple.privacy_status  (local socket only)
+server.config_reload  (local socket only)
+server.status
+server.stop  (local socket only)
+server.tailscale.disable  (local socket only)
+server.tailscale.enable  (local socket only)
+server.tailscale.login  (local socket only)
+server.tailscale.logout  (local socket only)
+server.tailscale.rename  (local socket only)
+server.version
+server.whoami
+session.attach
+session.attach_all
+session.bootstrap
+session.close_layer
+session.close_window
+session.create
+session.describe_block
+session.destroy
+session.detach
+session.detach_block
+session.disown_block
+session.float_block
+session.focus_block
+session.focus_direction
+session.focus_next_pane
+session.focus_next_window
+session.focus_previous_pane
+session.focus_previous_window
+session.focus_window
+session.help
+session.list
+session.list_blocks
+session.list_clients
+session.lower_layer
+session.move
+session.move_block
+session.move_window
+session.new_block
+session.new_layer
+session.new_split
+session.new_window
+session.own_block
+session.raise_layer
+session.resize_layer
+session.resize_pane
+session.set_block_label
+session.set_label
+session.set_layer_state
+session.set_window_label
+session.swap_blocks
+session.transfer_window
+session.view
+session.zoom_block
+target.complete
+target.resolve
+
+[block methods]
+com.superlogical.fs.download_begin
+com.superlogical.fs.upload_begin
+com.superlogical.onboarding.set_step
+com.superlogical.onboarding.state
+com.superlogical.terminal.blob_read
+com.superlogical.terminal.clear
+com.superlogical.terminal.clipboard_read
+com.superlogical.terminal.download_begin
+com.superlogical.terminal.format
+com.superlogical.terminal.input_mode
+com.superlogical.terminal.list_dir
+com.superlogical.terminal.modes
+com.superlogical.terminal.ports
+com.superlogical.terminal.process
+com.superlogical.terminal.program_resume_records
+com.superlogical.terminal.program_status
+com.superlogical.terminal.pwd
+com.superlogical.terminal.reset
+com.superlogical.terminal.resize
+com.superlogical.terminal.set_theme
+com.superlogical.terminal.size
+com.superlogical.terminal.title
+com.superlogical.terminal.upload_begin
+com.superlogical.terminal.write
+com.superlogical.tunnel.info
+
+[events]
+client_call_requested
+client_changed
+client_joined
+client_left
+client_perform_requested
+client_performed
+client_prompt_ended
+client_prompt_requested
+client_script_events_dropped
+event_dropped
+hosts_changed
+keymap_changed
+session_created
+session_destroyed
+session_moved
+tailscale_status_changed
+active_window_changed
+block_closed
+block_created
+block_event
+block_owner_changed
+client_connected
+client_connection_changed
+client_disconnected
+creator_changed
+session_label_changed
+session_view_changed
+window_closed
+window_created
+window_label_changed
+
+[terminal block events]
+bell
+child_exited
+clipboard_written
+desktop_notification
+ports_changed
+process_changed
+program_resume_changed
+program_status_changed
+program_status_removed
+progress_report
+pwd_changed
+selection_copied
+size_changed
+title_changed
+url_clicked
+
+[terminal shell options]
+args
+command
+cwd
+exit
+initial_input
+interactive
+login
+path_prepend
+shell
+size
+theme
