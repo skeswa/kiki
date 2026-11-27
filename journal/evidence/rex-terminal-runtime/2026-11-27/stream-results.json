@@ -1,0 +1,71 @@
+{
+  "command": "rex_stream_probe.py --rex <rex> --out stream-results.json",
+  "platform": "Darwin 25.5.0 arm64",
+  "recorded_at": "2026-11-27T20:13:54Z",
+  "results": {
+    "clients": {
+      "attached_count": 1,
+      "first_client_kind_and_name": [
+        null
+      ],
+      "observer_is_listed": false
+    },
+    "data_stream": {
+      "bytes_before_first_rex_message": 1232,
+      "close_after_block_closed": "4000 block closed",
+      "first_read_bytes": 1351,
+      "handshake_bytes": 32,
+      "handshake_kind": "0x81",
+      "own_block_owner_is_us": true,
+      "resize_message_on_stream": true,
+      "resize_reply": {},
+      "rex_messages_in_first_read": [
+        "resize"
+      ],
+      "size_after_resize": {
+        "columns": 132,
+        "owner": "client:01a21ea4-a0a3-7683-8c5a-43cdb2b491b6",
+        "rows": 43
+      },
+      "snapshot_contains_screen_text": false,
+      "stream_start_printable": "GHOSTSNP\\x01\\x00\\x01\\x00\\x9c\\x03\\x00\\x00\\xc6\\xf0bLd\\x00\\x1e\\x00 \\x03\\x00\\x00\\xe0\\x01\\x00\\x00\\x00\\x00\\x1d\\x00\\x00\\x00c\\x00\\x00\\x00\\x00\\x01\\x00n\\x00\\x00\\x00\\x01\\x01\\x01\\x01\\x00\\x00\\x00\\x00\\x08\\x00\\x04\"\\x00d@\\x00\\x00\\x00\\x04\"\\x00d\\x00\\x00\\x00\\x00\\x04\"\\x00d@\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x04\\x00\\x00\\x00\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\x01\\x01\\x01\\x01\\x01\\x01\\x01\\x01\\x01\\x01\\x01\\x01\\x1d\\x1f!\\xccff\\xb5\\xbdh\\xf0\\xc6t\\x81\\xa2\\xbe\\xb2\\x94\\xbb\\x8a\\xbe\\xb7\\xc5\\xc8\\xc6fff\\xd5NS\\xb9\\xcaJ\\xe7\\xc5Gz\\xa6\\xda\\xc3\\x97\\xd8p\\xc0\\xb1\\xea\\xea\\xea\\x00\\x00\\x00\\x00\\x00_\\x00\\x00\\x87\\x00\\x00\\xaf\\x00\\x00\\xd7\\x00\\x00\\xff\\x00_\\x00\\x00__\\x00_\\x87\\x00_\\xaf\\x00_\\xd7\\x00_\\xff\\x00\\x87\\x00\\x00\\x87_\\x00\\x87\\x87\\x00\\x87\\xaf\\x00\\x87\\xd7\\x00\\x87\\xff\\x00\\xaf\\x00\\x00\\xaf_\\x00\\xaf\\x87\\x00\\xaf\\xaf\\x00\\xaf\\xd7\\x00\\xaf\\xff\\x00\\xd7\\x00\\x00\\xd7_\\x00\\xd7\\x87\\x00\\xd7\\xaf\\x00\\xd7\\xd7\\x00\\xd7\\xff\\x00\\xff\\x00\\x00\\xff_\\x00\\xff\\x87\\x00\\xff\\xaf\\x00\\xff\\xd7\\x00\\xff\\xff_\\x00\\x00_\\x00__\\x00\\x87_\\x00\\xaf_\\x00\\xd7_\\x00\\xff__\\x00_____\\x87__\\xaf__\\xd7__\\xff_\\x87\\x00_\\x87__\\x87\\x87_\\x87\\xaf_\\x87\\xd7_\\x87\\xff_\\xaf\\x00_\\xaf__\\xaf\\x87_\\xaf\\xaf_\\xaf\\xd7_\\xaf\\xff_\\xd7\\x00_\\xd7__\\xd7\\x87_\\xd7\\xaf_\\xd7\\xd7_\\xd7\\xff_\\xff\\x00_\\xff__\\xff\\x87_\\xff\\xaf_\\xff\\xd7_\\xff\\xff",
+      "ticket_expires_in_ms": 60000,
+      "typed_text_echoed_on_stream": true,
+      "typing_reply_ok": true
+    },
+    "events": {
+      "attach_client_id_matches_welcome": true,
+      "attach_response_seq": 1,
+      "bootstrap_ok": true,
+      "count": 4,
+      "first_seq": 1,
+      "gapless": true
+    },
+    "reconnect": {
+      "client_listed_while_dropped": [
+        "lost"
+      ],
+      "first_event_seq_after_resume": 1,
+      "new_token_issued": true,
+      "resumed": true,
+      "same_client_id": true,
+      "still_attached_without_reattach_error": true,
+      "still_owner": true
+    },
+    "welcome": {
+      "api_revision": 24,
+      "features": null,
+      "has_client_id": true,
+      "has_reconnect_token": true,
+      "max_message_bytes": 1048576,
+      "protocol": "rex.control.v1",
+      "type": "welcome"
+    }
+  },
+  "rex_version": [
+    "rex 0.1.0-preview.25",
+    "commit: b070aae645f5cbfac65d65d031a8b712b2ebca36",
+    "built: 2026-11-25T21:59:11Z",
+    "api: revision 24 (supports 0 to 24)"
+  ]
+}

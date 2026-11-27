@@ -168,6 +168,39 @@ Each finding is marked by how we know it:
   `desktop_notification` event.
 - With no viewer, a terminal was 80 columns by 24 rows and had no owner.
 
+### What a terminal client would use
+
+A second probe spoke the server's WebSocket protocol directly, as a `kk`
+terminal client would. All of this is measured.
+
+- **Handshake.** The server answered a hello with a welcome that named the
+  protocol, API revision 24, a 1 MiB message limit, a client id, and a
+  reconnect token.
+- **Event numbers.** Events on one connection were numbered from 1 with no
+  gaps. Each response carried the number of the last event it included.
+- **Reconnect.** After the connection was dropped without a close message,
+  the server listed the client as `lost`. A new connection that sent the
+  token resumed the same client id, stayed attached to its session, and still
+  owned its block. Event numbers started again at 1.
+- **Typing.** A paste event sent on the control connection reached the
+  program, and its echo arrived on the data stream.
+- **Size.** After the client claimed the block and asked for 132 by 43, the
+  terminal took that size, and the stream carried a resize message.
+- **The stream's first bytes.** The stream began with 1,232 bytes of a binary
+  snapshot that starts with `GHOSTSNP`. It did not hold the screen text in a
+  readable form. The first resize message followed it. Rex's document says
+  this format is for terminal emulators built on Ghostty. A client that
+  cannot read it can find the end of the snapshot by looking for the first
+  Rex message, which carries a random number from the handshake.
+- **A readable first screen.** `format` with `vt` returned plain escape
+  sequences that redraw the screen. Any terminal emulator can apply them.
+- **End of stream.** Closing the block closed the stream with status 4000
+  and the reason `block closed`.
+
+So a terminal client is possible without the Rex app. One part is unproven:
+painting the first screen from `format` and then following the stream, with
+no output lost or drawn twice in between.
+
 ### What the manual adds
 
 These points come from the manual and were not measured.

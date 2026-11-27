@@ -49,3 +49,25 @@ serves them again at those two paths.
 - The wire sequence numbers and reconnect token of the control connection.
   The probe used the `rex` command line, which hides them.
 - Linux, and real Claude Code or Codex sessions.
+
+## Stream probe, same day
+
+A second probe ran later on 2026-11-27 with the same executable. It speaks
+the server's WebSocket protocol directly, so it covers the control handshake,
+event sequence numbers, the reconnect token, and the terminal data stream.
+These were listed as not measured above.
+
+```sh
+python3 journal/tools/rex-runtime/rex_stream_probe.py \
+  --rex "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex" \
+  --out journal/evidence/rex-terminal-runtime/2026-11-27/stream-results.json
+```
+
+| File | SHA-256 | Contents |
+| --- | --- | --- |
+| [stream-results.json](stream-results.json) | `708d05c973a7869dd64309d1a2fa493dee18600ada75bd937fc2184ce73cf315` | Stream probe output |
+
+Probe: [rex_stream_probe.py](../../../tools/rex-runtime/rex_stream_probe.py),
+SHA-256 `bf58f9db084284cdf408dc26c4a94b9ead32fa517b2c8a4ffcbc0b4fa6fa668a`. It started its own server under a new `/tmp/rexs.*`
+directory, contacted no other server, and removed the directory when it ended.
+An earlier run gave the same results apart from ids and timestamps.
