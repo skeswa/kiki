@@ -3,6 +3,7 @@
 - Recorded: 2026-11-18
 - Decided by: project owner, who accepted the recommendations from the reference book review on 2026-11-18
 - Topic: Reference book review
+- Superseded by: [D-0021](0021-follow-finished-revisions.md) and [D-0026](0026-close-through-gates-and-trash.md)
 
 ## Decision
 

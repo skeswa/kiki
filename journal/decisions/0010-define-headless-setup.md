@@ -4,7 +4,7 @@
 - Decided by: agent, in response to the owner’s request to address the open headless questions
 - Topic: Headless operation
 - Supersedes: —
-- Superseded by: —
+- Superseded by: [D-0020](0020-build-v1-for-one-developer.md) for v1
 
 ## Decision
 

@@ -4,7 +4,7 @@
 - Decided by: agent, 2026-11-16, under the owner's instruction to resolve the checkpoint inconsistency explicitly without redefining the checkpoint bookmark as the live head; source: the 2026-10-30 jj experiments and the 2026-11-16 rerun on jj 0.46.0
 - Topic: Checkpoint bookmark and projection audit
 - Supersedes: the "kiki moves the bookmark only at explicit checkpoints" and fixed expected-target wording in [Thread head and lifecycle sagas](../../docs/reference/book/17-decisions/thread-head-and-sagas.md)
-- Superseded by: —
+- Superseded by: [D-0021](0021-follow-finished-revisions.md), which simplifies tracking
 
 ## Decision
 

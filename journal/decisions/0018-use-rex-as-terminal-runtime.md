@@ -4,7 +4,7 @@
 - Decided by: owner, 2026-11-27, for the runtime and for a terminal client; source: the instructions "Instead of herdr, we can use Rex by superlogical as our multiplexer" and, after the investigation, "Please update the docs with the Rex approach and then redesign the client accordingly (should still be a tui)". The agent carrying out those instructions chose the details listed under "Agent choices" below.
 - Topic: Terminal runtime ownership and topology
 - Supersedes: [D-0004](0004-use-herdr-as-terminal-runtime.md)
-- Superseded by: —
+- Superseded by: [D-0023](0023-let-rex-app-draw-terminals.md) for the terminal client in v1
 
 ## Decision
 

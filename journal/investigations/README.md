@@ -36,6 +36,7 @@ Current behavior and scope remain in the [reference book](../../docs/reference/R
 | 2026-11-18 | Can a script complete the [headless](../../docs/reference/book/appendix-a-glossary.md#headless) workflow? | [Headless contract review](2026/2026-11-18-headless-contract-review.md)         |
 | 2026-11-18 | Which failure cases does the book leave unresolved?                                                       | [Reference book failure cases](2026/2026-11-18-reference-book-failure-cases.md) |
 | 2026-11-30 | Can a high-school reader follow every section?                                                            | [Reading level and links](2026/2026-11-30-documentation-reading-level.md)       |
+| 2026-11-30 | What should the first version of kiki be?                                                                 | [Design interview](2026/2026-11-30-design-interview.md)                         |
 
 ## Remote access
 

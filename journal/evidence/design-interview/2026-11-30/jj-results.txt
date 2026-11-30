@@ -1,0 +1,24 @@
+jj 0.46.0-7d382314f9420b4b8d932245b49c99492c812b9f
+== 1. A child on the parent's @ goes stale when the parent's files are saved
+child stale: YES
+update-stale exit: 0; unsaved file still on disk: NO
+== 2. A child on the parent's finished revision does not
+child stale: no
+== 3. In a chain A, B, C, moving B makes C stale
+C stale after A finishes a revision: no
+C stale after B moves: YES
+== 4. Getting C's unsaved edits back
+on disk after update-stale: NO
+edited files restored byte for byte
+== 5. Telling whether a thread's work is in a squash commit
+its own squash: 0 files differ, clean
+an unrelated trunk commit: 2 files differ, clean
+a later trunk commit that edits the same line: 1 files differ, conflict
+a squash with a reviewer's edit in another file: 0 files differ, clean
+a squash where the reviewer changed the same line: 1 files differ, conflict
+the parent's squash, checked for the child: 1 files differ, clean
+rebasing each revision instead:
+  r2
+  r1 conflict
+moving only the child: clean
+folders left in: <temporary folder>

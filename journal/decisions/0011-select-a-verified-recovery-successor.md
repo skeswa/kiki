@@ -4,7 +4,7 @@
 - Decided by: agent, in response to the owner’s request to address the open headless questions
 - Topic: Headless operation
 - Supersedes: —
-- Superseded by: —
+- Superseded by: [D-0026](0026-close-through-gates-and-trash.md), which simplifies recovery
 
 ## Decision
 

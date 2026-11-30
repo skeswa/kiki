@@ -4,7 +4,7 @@
 - Decided by: agent, in response to the owner’s request to address the open headless questions
 - Topic: Headless operation
 - Supersedes: —
-- Superseded by: —
+- Superseded by: [D-0027](0027-start-turns-through-the-harness.md), which keeps the rule against typing
 
 ## Decision
 

@@ -3,6 +3,7 @@
 - Recorded: 2026-11-18
 - Decided by: project owner, who accepted the recommendations from the reference book review on 2026-11-18
 - Topic: Reference book review
+- Superseded by: [D-0025](0025-replace-the-daemon-with-a-watcher.md)
 
 ## Decision
 
