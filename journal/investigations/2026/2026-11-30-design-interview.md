@@ -85,6 +85,19 @@ more choices:
 - a thread sent back by a failed check may push a repo over the agent cap;
 - the read-only `gh` lookup is on by default.
 
+### The owner's answers, 2026-11-30
+
+The owner then answered six questions about these choices:
+
+1. A parent may be woken a second time, when no helper is running or proposed: yes.
+2. A hook may refuse one prompt while files are being moved: yes.
+3. Closing a root thread runs the trunk checks, unless `--keep` is given: yes.
+4. An agent may close a helper that the owner stacked a thread on: no.
+5. The read-only `gh` lookup may stay on by default: yes.
+6. Spending limits, a repo folder that moves, and reboots: "out of scope for now".
+
+The owner also asked for the probe to be run.
+
 ## What is still unknown
 
 The [build sequence](../../../docs/reference/book/15-build-sequencing.md) lists ten
@@ -95,9 +108,9 @@ observations with pass marks. The most important ones are:
 - whether a reviewed Codex agent can finish revisions;
 - whether the owner prefers this to rebasing by hand.
 
-Questions that were not reached:
+Questions that were not reached. The owner put the first three out of scope for now:
 
 - limits on spending;
-- more than one repo in one tree of threads;
-- how the watcher should behave after a reboot;
-- a repo folder that moves.
+- how the watcher should behave after a reboot, beyond what the book says;
+- a repo folder that moves;
+- more than one repo in one tree of threads.

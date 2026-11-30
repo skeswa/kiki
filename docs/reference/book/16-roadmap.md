@@ -16,11 +16,9 @@ These build directly on v1. The order is a guess, and real use should change it.
 
 ### Open questions
 
-The [design interview](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-11-30-design-interview.md) did not reach these. Each needs an answer from the [owner](appendix-a-glossary.md#owner):
+The [design interview](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-11-30-design-interview.md) did not reach these. Each needs an answer from the [owner](appendix-a-glossary.md#owner). The owner put spending limits, reboots, and a repo folder that moves out of scope for now.
 
-- Should kiki limit spending?
 - Can one tree of [threads](appendix-a-glossary.md#thread) span more than one [repo](appendix-a-glossary.md#ext-repository)?
-- How should the [watcher](appendix-a-glossary.md#watcher) behave after a reboot?
 - What else should kiki do about a thread that nobody has touched? v1 lists it as [`stale`](03-threads.md#conditions) after 21 days, set by [`[cleanup] stale_after`](11-configuration.md#cleanup).
 
 ## Later

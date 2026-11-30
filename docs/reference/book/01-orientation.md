@@ -159,7 +159,7 @@ Kiki does not plan to do these:
 - **Merging, or showing [CI](appendix-a-glossary.md#ext-ci) results** (the checks a server runs). GitHub does both.
 - **Chat between [agents](appendix-a-glossary.md#ext-agent).** A parent gets its child's [result](03-threads.md#finishing-work), and may [prompt](09-commands.md#kk-prompt) it.
 
-Limits on spending were not discussed and are [an open question](16-roadmap.md#next).
+Limits on spending, reboots beyond [`kk restart --all`](09-commands.md#kk-restart), and a repo folder that moves are also out of scope for now.
 
 ## What is not proven yet
 
