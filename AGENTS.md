@@ -19,16 +19,31 @@ If something in the code disagrees with the spec or architecture, that is a find
 ## Documentation language
 
 Write **all documentation in clear, high-school-level English**. This applies
-to contributor guides, README files, reference chapters, architecture notes,
-decision records, investigations, plans, tutorials, and documentation in code.
-Technical topics follow the same rule.
+to every kind of document here, including guides, README files, reference
+chapters, decision records, and plans. It also applies to comments and other
+documentation in code. Technical topics follow the same rule.
 
-Use familiar words, direct sentences, and short paragraphs. Explain unfamiliar
-terms and spell out acronyms on first use. Give enough context for a reader
+Use familiar words, direct sentences, and short paragraphs. Aim for 20 words or
+fewer in a sentence and stop at 30. Explain unfamiliar terms and spell out
+acronyms on first use. Give enough context for a reader
 who is new to the project, and use concrete examples when they help. Avoid
 unnecessary jargon and complicated wording. Keep technical names and details
 precise; make the explanation easier to read without weakening the contract.
 Review new and edited documentation for this reading level before handoff.
+
+Link every term, phrase, or idea that needs earlier knowledge to a page that
+explains it. Readers often jump straight to one section, so link the first use
+in **each section**, not only the first use in the document. Be generous.
+
+- Link kiki's own terms and common industry terms to the
+  [glossary](docs/reference/book/appendix-a-glossary.md). If a term has no entry,
+  add one. Industry terms go under "Outside terms", with an `ext-` anchor and a
+  link to an outside page that you have opened and checked.
+- Link an idea that another chapter owns to that chapter's section. Link a
+  decision id, such as D-0018, to its record.
+- Give a short meaning, about 3 to 8 words, where a page first uses a term.
+- Do not put links in headings, code blocks, or quotations. The agent guides
+  (this file and `CLAUDE.md`) link only to pages an agent should open.
 
 ## What kiki coordinates
 
@@ -51,9 +66,15 @@ version's single-call batch. Only a later model turn can acknowledge delivery.
 Users can still run `jj`, `gh`, and native Rex operations directly. Ambiguous
 external changes to thread projections require repair.
 
-The planned Cargo workspace has four crates: `kiki-core` (shared types,
-traits, protocol definitions, and migrations, with no I/O), `kkd` (the daemon),
-`kk` (the CLI and TUI), and `kk-hook` (the harness hook sidecar). Local clients
+The planned Cargo workspace has four crates:
+
+- `kiki-core`: shared types, traits, protocol definitions, and migrations, with
+  no input or output of its own;
+- `kkd`: the daemon;
+- `kk`: the command line and the terminal UI; and
+- `kk-hook`: the small program that harness hooks run.
+
+Local clients
 call `kkd` through gRPC over `~/.config/kiki/kkd.sock`. State lives in
 `~/.config/kiki/state.db` for the cross-repo registry and
 `~/.config/kiki/repos/<repo_id>/state.db` for each repo's runtime. Remote
@@ -197,9 +218,9 @@ Use `mise run fmt:check` for a check without writes; CI runs it through `check`.
 
 Run formatting before handing off handwritten edits. Update formatter pins
 deliberately, then reformat and validate. Exclusions live in
-[.prettierignore](.prettierignore) and [.taplo.toml](.taplo.toml): generated
-output, dependency files, fixtures, retained evidence, published probes, and
-dated research reports keep their bytes. The formatters do not own lockfiles.
+[.prettierignore](.prettierignore) and [.taplo.toml](.taplo.toml). Generated
+output, dependency files, and fixtures keep their bytes. So do retained evidence,
+published probes, and dated research reports. The formatters do not own lockfiles.
 Add new captured paths to the exclusions instead of reformatting them.
 
 ## Codex stop-time review gate

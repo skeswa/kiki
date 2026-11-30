@@ -7,10 +7,11 @@ It owns the repository context, reference-book reading order, and the
 Swingset-derived practices used by all agents:
 
 - **Documentation language:** write **all documentation in clear,
-  high-school-level English**, including technical references, architecture
-  notes, decisions, investigations, and documentation in code. Use familiar
-  words, direct sentences, and short paragraphs; explain unfamiliar terms and
-  acronyms while preserving technical precision. Follow the shared
+  high-school-level English**. That covers every document and all documentation
+  in code. Use familiar words, direct sentences, and short paragraphs. Explain
+  unfamiliar terms and acronyms, and keep technical details precise. Link every
+  term that needs earlier knowledge, at its first use in each section, to the
+  glossary or to the page that explains it. Follow the shared
   [documentation language rule](AGENTS.md#documentation-language).
 - **Journal and decisions:** follow the [journal workflow](AGENTS.md#keep-the-project-journal-current).
   Record consequential choices, identify the actual decider, link reversals,
