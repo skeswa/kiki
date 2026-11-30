@@ -7,11 +7,12 @@ const base = process.env.VITEPRESS_BASE ?? "/kiki/";
 const siteUrl = process.env.VITEPRESS_SITE_URL ?? "https://skeswa.github.io/kiki/";
 
 /**
- * The 2026-07 book restructure (glossary and user stories became
- * appendices; chapters renumbered) changed every chapter's URL. These
- * are the pre-restructure paths, kept alive as generated redirect stubs
- * so published links keep working. Keys and values are book-relative
- * slugs; a trailing slash marks a directory index.
+ * In July 2026 the book was reorganized, which changed every chapter's
+ * URL: the glossary and user stories became appendices, and the chapters
+ * got new numbers. Each key is an old path, and each value is its new
+ * path. The build writes a small page at each old path that sends the
+ * reader on, so published links keep working. All paths are relative to
+ * the book. A trailing slash marks the index page of a directory.
  */
 const bookRedirects: Record<string, string> = {
   "02-glossary": "appendix-a-glossary",
@@ -54,7 +55,7 @@ export default defineConfig({
   title: "kiki",
   titleTemplate: ":title · kiki",
   description:
-    "Give every coding agent its own thread with kiki, a daemon-backed coordinator for jj, Rex, agent harnesses, and GitHub.",
+    "Give every coding agent its own thread with kiki, a background program that coordinates jj, Rex, agent harnesses, and GitHub.",
   base,
   cleanUrls: true,
   rewrites: {
@@ -67,8 +68,9 @@ export default defineConfig({
   appearance: "force-dark",
   markdown: {
     config(md) {
-      // Render ```mermaid fences as client-side <Mermaid> components instead
-      // of highlighted code blocks.
+      // Mermaid (https://mermaid.js.org/) draws diagrams from text. Turn each
+      // ```mermaid block into a <Mermaid> component, which draws in the
+      // reader's browser, instead of showing the block as highlighted code.
       const fence = md.renderer.rules.fence!;
       md.renderer.rules.fence = (tokens, idx, options, env, self) => {
         const token = tokens[idx]!;
@@ -89,9 +91,13 @@ export default defineConfig({
     ["link", { rel: "icon", type: "image/png", sizes: "128x128", href: `${base}favicon.png` }],
   ],
   async buildEnd(siteConfig) {
-    // GitHub Pages is static, so old chapter URLs survive as stub pages
-    // that meta-refresh (and JS-replace) to the new location. cleanUrls
-    // serving resolves the extensionless old path to `<old>.html`.
+    // GitHub Pages only serves files, so it cannot redirect an old chapter
+    // URL by itself. Instead, each stub page sends the reader on twice over:
+    // with a "refresh" tag [1] and with a line of JavaScript. Clean URLs [2]
+    // let a request for `<old>` find the file `<old>.html`.
+    //
+    // [1] https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/meta/http-equiv
+    // [2] https://vitepress.dev/guide/routing#generating-clean-urls
     for (const [from, to] of Object.entries(bookRedirects)) {
       const target = `${base}reference/book/${to}`;
       const canonical = new URL(`reference/book/${to}`, siteUrl).toString();

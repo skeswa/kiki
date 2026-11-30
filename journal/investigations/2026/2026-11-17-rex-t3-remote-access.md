@@ -92,14 +92,20 @@ powers. [Peer links][t3-architecture]
    URL, or a familiar profile name cannot redirect a thread. Start with one
    [SSH](../../../docs/reference/book/appendix-a-glossary.md#ext-ssh) route. When a second route ships, require the same profile grant and
    recheck the authenticated peer before sending private data.
-2. **Bind both login and history at creation.** Record the environment,
-   portable profile ID, host-local [harness](../../../docs/reference/book/appendix-a-glossary.md#harness) configuration ID, expected provider account where verifiable, and
-   which session store the [adapter](../../../docs/reference/book/appendix-a-glossary.md#ext-adapter) may resume from. Check them again on
+2. **Bind both login and history at creation.** Record all of these:
+   - the environment;
+   - the portable profile ID;
+   - the host-local [harness](../../../docs/reference/book/appendix-a-glossary.md#harness) configuration ID;
+   - the expected provider account, where it can be verified; and
+   - which session store the [adapter](../../../docs/reference/book/appendix-a-glossary.md#ext-adapter) may resume from.
+
+   Check them again on
    reopen. Keep each user-defined profile’s history separate by default. If
    the provider reports a different login after reauthentication, pause
    before giving it the prompt. A shared-history feature would need its own
    explicit disclosure. Keep kiki's launch-specific [hooks](../../../docs/reference/book/appendix-a-glossary.md#ext-hook) and settings
    under the existing [harness contract](../../../docs/reference/book/13-architecture/harness-adapter.md).
+
 3. **Make sharing say what the recipient gets.** “View status for this
    repo” and “use terminals as this OS user” describe very different
    grants. Use the first for a friend's status view. Give interactive

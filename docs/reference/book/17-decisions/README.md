@@ -10,7 +10,7 @@ The notes in this chapter are older than that log:
 - They are indexed in the decision log without invented dates or deciders.
 - A later record can supersede (replace) a note or a specific part of it, while updating the affected contract chapters.
 
-These notes are part of the book, but they are not a higher authority than the behavioral chapters. If a decision note and a normative chapter (a chapter that sets rules) appear to disagree, use the authority order in [the book index](../../).
+These notes are part of the book, but they are not a higher authority than the [behavioral chapters](../02-invariants.md). If a decision note and a normative chapter (a chapter that sets rules) appear to disagree, use the authority order in [the book index](../../).
 
 Read:
 

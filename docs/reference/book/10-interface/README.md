@@ -2,7 +2,7 @@
 
 This chapter covers what a person sees and touches when using kiki.
 
-Kiki's [threads](../appendix-a-glossary.md#thread) run in kiki's [dedicated Rex server](../appendix-a-glossary.md#dedicated-rex-server). [Rex](../appendix-a-glossary.md#rex) is the [terminal multiplexer](../appendix-a-glossary.md#ext-terminal-multiplexer) kiki uses: the program that runs the terminals and keeps them alive. People view the threads through the [kiki client](../appendix-a-glossary.md#kiki-client), a full-screen text interface that `kk attach` opens in any terminal. The work is split in two:
+Kiki's [threads](../appendix-a-glossary.md#thread) run in kiki's [dedicated Rex server](../appendix-a-glossary.md#dedicated-rex-server). [Rex](../appendix-a-glossary.md#rex) is the [terminal multiplexer](../appendix-a-glossary.md#ext-terminal-multiplexer) kiki uses: the program that runs the terminals and keeps them alive. People view the threads through the [kiki client](../appendix-a-glossary.md#kiki-client), a full-screen text interface that [`kk attach`](../09-commands.md#kk-attach) opens in any terminal. The work is split in two:
 
 - Rex runs the terminals and holds their screen state, [scrollback](../appendix-a-glossary.md#ext-scrollback), and layout.
 - Kiki draws everything a person sees: the [panes](../appendix-a-glossary.md#ext-pane) and [tabs](../appendix-a-glossary.md#ext-tab) of a thread, the [thread sidebar](../appendix-a-glossary.md#thread-sidebar), the [overlay](../appendix-a-glossary.md#overlay-tui), approval cards, and an optional Stack pane (the [`ui` role pane](../appendix-a-glossary.md#ui-role-pane)).

@@ -8,11 +8,11 @@
 
 ## Decision
 
-First run consists of installing the [daemon](../../docs/reference/book/appendix-a-glossary.md#ext-daemon), optionally enrolling a presenter, and approving repo registration. Only a change to an existing service definition goes through the daemon’s installation-change method. It records the exact change before restarting. An operator can also supply [Codex](../../docs/reference/book/appendix-a-glossary.md#ext-codex)’s permission arguments in kiki’s user config for every launch of a [thread](../../docs/reference/book/appendix-a-glossary.md#thread).
+First run consists of installing the [daemon](../../docs/reference/book/appendix-a-glossary.md#ext-daemon), optionally enrolling a [presenter](../../docs/reference/book/appendix-a-glossary.md#approvalpresenter) (a program allowed to ask a person for approval), and approving repo registration. Only a change to an existing [service definition](../../docs/reference/book/appendix-a-glossary.md#ext-service-manager) (the file that tells the operating system how to run the daemon) goes through the daemon’s installation-change method. It records the exact change before restarting. An operator can also supply [Codex](../../docs/reference/book/appendix-a-glossary.md#ext-codex)’s permission arguments in kiki’s user config for every launch of a [thread](../../docs/reference/book/appendix-a-glossary.md#thread).
 
 ## Why
 
-A first install has no [daemon](../../docs/reference/book/appendix-a-glossary.md#ext-daemon) to issue a challenge. Once installed, a stopped or unreachable daemon must not turn an upgrade into a fresh bootstrap. Recording the change lets a restarted daemon finish it. Supplying [Codex](../../docs/reference/book/appendix-a-glossary.md#ext-codex) arguments at launch works with an empty workspace and preserves the generated home that isolates kiki’s [hooks](../../docs/reference/book/appendix-a-glossary.md#ext-hook).
+A first install has no [daemon](../../docs/reference/book/appendix-a-glossary.md#ext-daemon) to issue a challenge. Once installed, a stopped or unreachable daemon must not turn an upgrade into a fresh bootstrap (a first-time setup). Recording the change lets a restarted daemon finish it. Supplying [Codex](../../docs/reference/book/appendix-a-glossary.md#ext-codex) arguments at launch works with an empty workspace and preserves the generated home that isolates kiki’s [hooks](../../docs/reference/book/appendix-a-glossary.md#ext-hook).
 
 The foreground-supervisor and SSH-only macOS modes remain unverified. Each requires a real survival test in its own environment before support can be claimed.
 

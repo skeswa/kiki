@@ -57,7 +57,7 @@ reversed.
 11. New named plans: [`terminate-orphans`](../../docs/reference/book/appendix-a-glossary.md#terminate-orphans), [`replace-terminal-server`](../../docs/reference/book/appendix-a-glossary.md#replace-terminal-server),
     [`cleanup-failed-restart`](../../docs/reference/book/appendix-a-glossary.md#cleanup-failed-restart), [`retry-close`](../../docs/reference/book/appendix-a-glossary.md#retry-close), [`retry-destroy`](../../docs/reference/book/appendix-a-glossary.md#retry-destroy),
     [`recreate-workspace`](../../docs/reference/book/appendix-a-glossary.md#recreate-workspace), [`reattach-workspace`](../../docs/reference/book/appendix-a-glossary.md#reattach-workspace), and [`repoint-workspace`](../../docs/reference/book/appendix-a-glossary.md#repoint-workspace).
-12. [`kkd`](../../docs/reference/book/appendix-a-glossary.md#kkd) starts the [Herdr](../../docs/reference/book/appendix-a-glossary.md#ext-herdr) server as its own service-manager unit, so a `kkd`
+12. [`kkd`](../../docs/reference/book/appendix-a-glossary.md#kkd) starts the [Herdr](../../docs/reference/book/appendix-a-glossary.md#ext-herdr) server as its own [service-manager](../../docs/reference/book/appendix-a-glossary.md#ext-service-manager) unit, so a `kkd`
     crash or upgrade does not stop the server or the [agents](../../docs/reference/book/appendix-a-glossary.md#ext-agent). This is a proof
     gate, not yet a measured fact.
 13. Each bound and deadline has a name and a default in a `[timeouts]`
@@ -104,7 +104,7 @@ whoever writes the code, and a wrong guess in several of them is unsafe.
 
 ## Alternatives and consequences
 
-- **Add a plan that places the [bookmark](../../docs/reference/book/appendix-a-glossary.md#bookmark) off the owned chain.** Rejected for
+- **Add a plan that places the [bookmark](../../docs/reference/book/appendix-a-glossary.md#bookmark) off the [owned chain](../../docs/reference/book/appendix-a-glossary.md#owned-chain).** Rejected for
   v1. The human can reshape history with [jj](../../docs/reference/book/appendix-a-glossary.md#ext-jj) and then adopt.
 - **Bind the close approval to the exact process list.** Rejected. A busy
   terminal group changes its [processes](../../docs/reference/book/appendix-a-glossary.md#ext-process) all the time, so close might never
@@ -115,7 +115,7 @@ whoever writes the code, and a wrong guess in several of them is unsafe.
   ends the bindings and restarts the terminal.
 
 The new plans add options to `kk repair`, and the `[timeouts]` table adds
-configuration settings. The [timeout](../../docs/reference/book/appendix-a-glossary.md#ext-timeout) defaults, the service-manager unit shape, and the
+configuration settings. The [timeout](../../docs/reference/book/appendix-a-glossary.md#ext-timeout) defaults, the [service-manager](../../docs/reference/book/appendix-a-glossary.md#ext-service-manager) unit shape, and the
 fallbacks for failed proofs are untested and may change once measured.
 
 ## Links

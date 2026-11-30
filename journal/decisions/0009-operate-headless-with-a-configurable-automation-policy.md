@@ -80,7 +80,7 @@ Consequences and limits:
 - A wildcard policy hands every approval to every local caller. The book
   says so plainly.
 - Two platform modes are unproven and are gates: the [daemon](../../docs/reference/book/appendix-a-glossary.md#ext-daemon) on a host with
-  no service manager, and macOS reached over [SSH](../../docs/reference/book/appendix-a-glossary.md#ext-ssh) with no desktop login.
+  no [service manager](../../docs/reference/book/appendix-a-glossary.md#ext-service-manager), and macOS reached over [SSH](../../docs/reference/book/appendix-a-glossary.md#ext-ssh) with no desktop login.
 - kiki still never answers a [harness](../../docs/reference/book/appendix-a-glossary.md#harness)'s own permission prompt. On a [headless](../../docs/reference/book/appendix-a-glossary.md#headless)
   host the operator sets the harness's permissions.
 - Open question for the owner: there is no [`kk`](../../docs/reference/book/appendix-a-glossary.md#kk) command to send a later

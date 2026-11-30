@@ -10,6 +10,6 @@ Use the repo summary stream for ordinary events, even with a [thread](../../docs
 
 ## Why
 
-The same integer can name different events on the two streams. A script should be able to move between directories and resume without silent data loss or a change in what it can read.
+A [cursor](../../docs/reference/book/appendix-a-glossary.md#ext-cursor) marks a place in a [stream](../../docs/reference/book/appendix-a-glossary.md#ext-event-stream). The same integer can name different events on the two streams. A script should be able to move between directories and resume without silent data loss or a change in what it can read.
 
 [Owning chapter](../../docs/reference/book/09-commands.md#kk-events) · [Review cases](../investigations/2026/2026-11-18-reference-book-failure-cases.md)

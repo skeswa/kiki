@@ -13,7 +13,7 @@ profile a stable ID and a directory a user can bring to another device.
 Each host pairs with devices and checks what each may do. The [thread](../../docs/reference/book/appendix-a-glossary.md#thread)
 stays on the host that runs it. That host records which account runs the
 [agent](../../docs/reference/book/appendix-a-glossary.md#ext-agent) and which conversation history it may open. Start with repo summaries
-over a Secure [Shell](../../docs/reference/book/appendix-a-glossary.md#ext-shell) ([SSH](../../docs/reference/book/appendix-a-glossary.md#ext-ssh)) connection restricted to a kiki command.
+over a Secure Shell ([SSH](../../docs/reference/book/appendix-a-glossary.md#ext-ssh)) connection restricted to a kiki command.
 
 ## Why
 

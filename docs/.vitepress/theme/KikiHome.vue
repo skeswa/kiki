@@ -22,7 +22,7 @@ const states: ThreadState[] = [
   },
   {
     command: "kk new bug-investigation",
-    note: "parallel lines of inquiry, isolated on disk",
+    note: "a second line of work, with its own files",
     payment: "● working",
     tests: "queued",
     bug: "● working",
@@ -30,7 +30,7 @@ const states: ThreadState[] = [
   },
   {
     command: "kk new add-tests --follows payment-refactor",
-    note: "follow edge recorded between the threads",
+    note: "kiki records that one thread follows the other",
     payment: "● working",
     tests: "● working",
     bug: "● working",
@@ -50,7 +50,7 @@ const principles = [
   [
     "01",
     "keep using your tools",
-    "Keep using jj, gh, and Rex as you always have. kiki reacts; it does not intercept or wrap.",
+    "Keep using jj, gh, and Rex as you always have. kiki reacts; it does not intercept or wrap them.",
   ],
   [
     "02",
@@ -60,7 +60,7 @@ const principles = [
   [
     "03",
     "one stable contract; many UIs",
-    "The CLI and TUI use the same gRPC service and follow the same access rules.",
+    "The command line (CLI) and the text interface (TUI) use the same gRPC service and follow the same access rules.",
   ],
   [
     "04",
@@ -75,7 +75,7 @@ const principles = [
   [
     "06",
     "explicit egress",
-    "Local transcripts never become PR copy. Sending text to a provider requires purpose-specific consent.",
+    "Local transcripts never become pull request text. Sending text to a model provider requires your consent for that exact purpose.",
   ],
 ];
 
@@ -83,7 +83,7 @@ const roadmap = [
   [
     "v1",
     "the acceptance slice",
-    "Create and recover threads, coordinate updates along linear revision chains, deliver context safely, and repair mismatches.",
+    "Create and recover threads, coordinate updates along straight chains of revisions, tell agents about them safely, and repair mismatches.",
   ],
   [
     "v1.x",
@@ -98,7 +98,7 @@ const roadmap = [
   [
     "v3+",
     "further out",
-    "jj-lib embedded in kkd, a web dashboard, and cross-repository coordination.",
+    "jj's own library (jj-lib) inside the daemon (kkd), a web dashboard, and cross-repository coordination.",
   ],
 ];
 
@@ -118,7 +118,7 @@ onBeforeUnmount(() => clearInterval(timer));
 <template>
   <main class="kiki-home">
     <section class="home-hero" aria-labelledby="hero-title">
-      <p class="eyebrow">// a daemon-backed coordinator</p>
+      <p class="eyebrow">// a background coordinator</p>
       <h1 id="hero-title">
         Multi-threaded coding<br />with AI agents,<br />
         <SlotCycle
@@ -133,8 +133,9 @@ onBeforeUnmount(() => clearInterval(timer));
       <p class="hero-deck">
         One workflow for several pieces of code and several agents at once. kiki ties
         <a href="https://github.com/jj-vcs/jj">jujutsu (jj)</a>,
-        <a href="https://www.superlogical.com/rex/docs/installation">Rex</a>, agent harnesses, and
-        the GitHub CLI behind a single command: <strong>kk</strong>.
+        <a href="https://www.superlogical.com/rex/docs/installation">Rex</a>, agent harnesses (the
+        programs that run coding agents), and the GitHub CLI together behind a single command:
+        <strong>kk</strong>.
       </p>
       <div class="hero-actions">
         <a class="button primary" :href="withBase('/reference/')">read the reference →</a>
@@ -189,8 +190,9 @@ onBeforeUnmount(() => clearInterval(timer));
       <header>
         <p id="thread-title" class="eyebrow">02 / the thread</p>
         <p>
-          A named line of work with a live jj head, a workspace, a terminal group, and an agent.
-          Each thread edits its own files and can follow related threads.
+          A named line of work with a live jj head (its newest commit), a workspace (its own files),
+          a terminal group (its own terminals), and an agent. Each thread edits its own files and
+          can follow related threads.
         </p>
       </header>
       <div class="thread-demo">
@@ -207,7 +209,7 @@ onBeforeUnmount(() => clearInterval(timer));
               </div>
               <small>agent A · jj workspace · terminal</small>
             </article>
-            <div class="follow-line"><span>follows · reconcile + inform on evolve</span></div>
+            <div class="follow-line"><span>follows · update files + tell the agent</span></div>
             <article
               class="test-card"
               :class="{
@@ -230,10 +232,10 @@ onBeforeUnmount(() => clearInterval(timer));
         </div>
         <p class="demo-note">// {{ states[step].note }}</p>
         <p class="thread-explainer">
-          When an ancestor is amended, jj evolves descendants in repository state. kiki waits for a
-          <strong>safe boundary</strong> before materializing that state in the thread’s files and
-          telling the agent. It does not change files mid-edit. If the revision relationships are
-          ambiguous, kiki stops for a human decision.
+          When an earlier revision is changed, jj rewrites the later revisions built on it, in the
+          repository. kiki waits for a <strong>safe boundary</strong> before it updates the thread’s
+          files to match and tells the agent. It does not change files mid-edit. If it is unclear
+          how the revisions relate, kiki stops for a human decision.
         </p>
       </div>
     </section>

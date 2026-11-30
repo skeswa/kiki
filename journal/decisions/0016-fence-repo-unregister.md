@@ -6,7 +6,7 @@
 
 ## Decision
 
-Both modes of unregister stop admission, drain earlier work, and refuse to remove the records of a live [thread](../../docs/reference/book/appendix-a-glossary.md#thread) or unfinished operation. A user-level journal owns the fence and verifies deletion or retention of the exact old directory before completing.
+Both modes of unregister stop admission (they accept no new work) and drain earlier work (they wait for it to finish). Both refuse to remove the records of a live [thread](../../docs/reference/book/appendix-a-glossary.md#thread) or unfinished operation. A user-level journal owns the fence (the block on new work) and verifies deletion or retention of the exact old directory before completing.
 
 ## Why
 

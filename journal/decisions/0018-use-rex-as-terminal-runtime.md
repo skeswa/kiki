@@ -11,7 +11,7 @@
 [Rex](https://www.superlogical.com/rex/docs/installation) is kiki's terminal runtime: the program that runs the
 terminals and keeps them alive. [`kkd`](../../docs/reference/book/appendix-a-glossary.md#kkd) starts one [dedicated Rex server](../../docs/reference/book/appendix-a-glossary.md#dedicated-rex-server) per
 user, with its own [socket](../../docs/reference/book/appendix-a-glossary.md#ext-unix-socket), state directory, and configuration file. Each
-[thread](../../docs/reference/book/appendix-a-glossary.md#thread) gets one Rex session, called a [terminal group](../../docs/reference/book/appendix-a-glossary.md#terminal-group), with [role panes](../../docs/reference/book/appendix-a-glossary.md#role-pane) for the
+[thread](../../docs/reference/book/appendix-a-glossary.md#thread) gets one [Rex session](../../docs/reference/book/appendix-a-glossary.md#rex-session), called a [terminal group](../../docs/reference/book/appendix-a-glossary.md#terminal-group), with [role panes](../../docs/reference/book/appendix-a-glossary.md#role-pane) for the
 [agent](../../docs/reference/book/appendix-a-glossary.md#ext-agent), the [shell](../../docs/reference/book/appendix-a-glossary.md#ext-shell), and an optional kiki UI.
 
 People look at threads through the **[kiki client](../../docs/reference/book/appendix-a-glossary.md#kiki-client)**: a full-screen terminal
@@ -33,14 +33,14 @@ no Rex code.
   per-terminal environment option.
 - Keep `kk switch` caller-local by making each [kiki client](../../docs/reference/book/appendix-a-glossary.md#kiki-client) hold its own view
   and by relaying focus requests through [`kkd`](../../docs/reference/book/appendix-a-glossary.md#kkd). No upstream change is needed.
-- Treat a role pane moved to another Rex session as drift ([`TerminalMoved`](../../docs/reference/book/appendix-a-glossary.md#terminalmoved)).
+- Treat a role pane moved to another [Rex session](../../docs/reference/book/appendix-a-glossary.md#rex-session) as drift ([`TerminalMoved`](../../docs/reference/book/appendix-a-glossary.md#terminalmoved)).
 
 ## Why
 
 The owner prefers [Rex](../../docs/reference/book/appendix-a-glossary.md#rex)'s multiplexing model and remote support. The
 2026-11-27 investigation measured Rex 0.1.0-preview.25 and found that it
-closes gaps [Herdr](../../docs/reference/book/appendix-a-glossary.md#ext-herdr) left to kiki: a server identity, a movable state directory,
-one-call provisioning, and a way to turn restore off. A second probe showed
+closes gaps [Herdr](../../docs/reference/book/appendix-a-glossary.md#ext-herdr) left to kiki. Rex has a server identity, a movable state
+directory, one-call provisioning, and a way to turn restore off. A second probe showed
 that a terminal client can type, resize, reconnect, and follow a terminal's
 output through Rex's [API](../../docs/reference/book/appendix-a-glossary.md#ext-api) without the [Rex app](../../docs/reference/book/appendix-a-glossary.md#rex-app).
 

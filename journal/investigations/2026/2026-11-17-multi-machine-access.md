@@ -79,9 +79,9 @@ and authorizes them for a profile. New-thread creation shows the resolved
 profile, host, harness, and account label before launch. The same binding
 applies on restart and reopen. Switching viewers changes none of those facts.
 
-Each harness configuration covers everything the adapter can use to recover an
-identity or a conversation, including its [credential](../../../docs/reference/book/appendix-a-glossary.md#ext-credential) store, environment,
-configuration, and session history. The current [Codex](../../../docs/reference/book/appendix-a-glossary.md#ext-codex) design already requires
+Each harness configuration covers everything the [adapter](../../../docs/reference/book/appendix-a-glossary.md#ext-adapter) can use to find
+an identity or a conversation again. That includes its [credential](../../../docs/reference/book/appendix-a-glossary.md#ext-credential) store,
+environment, configuration, and session history. The current [Codex](../../../docs/reference/book/appendix-a-glossary.md#ext-codex) design already requires
 credentials in the launch-scoped home. [Claude Code](../../../docs/reference/book/appendix-a-glossary.md#ext-claude-code) needs its own verified
 path. Test each supported adapter with two accounts signed in on the same
 host. If the adapter cannot verify an account, distinguish a user-assigned
@@ -137,12 +137,12 @@ enrollment and grants. Offer narrow summary sharing first. A thread-only
 terminal grant needs evidence that the viewer, input, and accessible
 [processes](../../../docs/reference/book/appendix-a-glossary.md#ext-process) really are confined to that scope.
 
-Consequential actions still need the host's exact plan and a one-use
+[Consequential actions](../../../docs/reference/book/appendix-a-glossary.md#consequential-operation) still need the host's exact plan and a one-use
 approval. Start with confirmation by an enrolled presenter on the host. To
 approve from the couch, separately enroll a presenter on the viewing device.
-It must display the host-issued plan with the profile, host, and account,
-prove a fresh human confirmation outside [agent](../../../docs/reference/book/appendix-a-glossary.md#ext-agent) control, and bind it to the
-requesting identity, target, [plan digest](../../../docs/reference/book/appendix-a-glossary.md#close-plan-fingerprint), and expiry. A remote terminal by
+It must display the host-issued plan with the profile, host, and account. It
+must prove a fresh human confirmation outside [agent](../../../docs/reference/book/appendix-a-glossary.md#ext-agent) control. And it must
+bind that confirmation to the requesting identity, target, [plan digest](../../../docs/reference/book/appendix-a-glossary.md#close-plan-fingerprint), and expiry. A remote terminal by
 itself cannot supply the local foreground and process ancestry checks. Gate
 remote confirmation on a reviewed proof for the supported client platform.
 [Authority](../../../docs/reference/book/04-authority.md)
@@ -175,9 +175,9 @@ cannot be recalled.
    caller, profile, target, method, and arguments before [side effects](../../../docs/reference/book/appendix-a-glossary.md#ext-side-effect). A
    retry returns the existing operation, and changed arguments are rejected.
    Refresh from host state after an event gap. Disable offline mutations.
-4. **Broaden access after the proofs pass.** Verify remote confirmation,
-   revocation, and profile isolation before allowing sensitive actions from
-   another device. Test with a friend's read grant on a host also serving
+4. **Broaden access after the proofs pass.** Before allowing sensitive actions from
+   another device, check three things: remote confirmation, taking access away
+   (revocation), and keeping profiles apart. Test with a friend's read grant on a host also serving
    Work. Attempts to enumerate Work, attach, confirm, or read [transcripts](../../../docs/reference/book/appendix-a-glossary.md#thread-transcript)
    must fail at the host, including direct protocol calls.
 

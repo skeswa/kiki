@@ -130,7 +130,7 @@ Each finding is marked by how we know it:
 
 **Closing and stopping.**
 
-- `block.close` sent a hang-up signal (`HUP`). The program was gone about one
+- `block.close` sent a [hang-up](../../../docs/reference/book/appendix-a-glossary.md#ext-hangup) signal (`HUP`). The program was gone about one
   second later, though it had caught that signal. The reply said only that
   the block closed.
 - `session.destroy` and `server.stop` also ended a program that ignores
@@ -231,7 +231,7 @@ This section is interpretation.
 | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | Dedicated [Herdr](../../../docs/reference/book/appendix-a-glossary.md#ext-herdr) server, by name                                                        | Dedicated Rex server, by [socket](../../../docs/reference/book/appendix-a-glossary.md#ext-unix-socket) path and state directory |
 | [Terminal group](../../../docs/reference/book/appendix-a-glossary.md#terminal-group) = Herdr workspace                                                  | Terminal group = [Rex](../../../docs/reference/book/appendix-a-glossary.md#rex) session                                         |
-| [Role pane](../../../docs/reference/book/appendix-a-glossary.md#role-pane) = Herdr [pane](../../../docs/reference/book/appendix-a-glossary.md#ext-pane) | Role pane = Rex block                                                                                                           |
+| [Role pane](../../../docs/reference/book/appendix-a-glossary.md#role-pane) = Herdr [pane](../../../docs/reference/book/appendix-a-glossary.md#ext-pane) | Role pane = [Rex block](../../../docs/reference/book/appendix-a-glossary.md#rex-session)                                        |
 | Create, then apply a layout                                                                                                                             | One `session.create` call                                                                                                       |
 | Server identity = socket peer                                                                                                                           | `instance_id`, still checked against the socket peer                                                                            |
 | `HERDR_*` variables for context                                                                                                                         | `REX_BLOCK`, checked the same way                                                                                               |
@@ -243,21 +243,21 @@ This section is interpretation.
 
 The book's capability table would change like this:
 
-| Capability                                                                                      | Rex compared with Herdr                                                                                                                                             |
-| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Dedicated server                                                                                | Better. State can be moved, so kiki need not share a directory with the user's own use.                                                                             |
-| Direct launch                                                                                   | Works with `login: false`. No environment option, so the launch [nonce](../../../docs/reference/book/appendix-a-glossary.md#ext-nonce) needs another channel.       |
-| Exactly-once provisioning                                                                       | Better in part. Creation is one [atomic](../../../docs/reference/book/appendix-a-glossary.md#ext-atomic) call. There is still no request key in the tested build.   |
-| [Server instance](../../../docs/reference/book/appendix-a-glossary.md#server-instance) identity | Better. Rex reports one.                                                                                                                                            |
-| [Durable](../../../docs/reference/book/appendix-a-glossary.md#ext-durable) bindings             | Same. Labels are hints, and bindings stay in kiki's database.                                                                                                       |
-| Events and resync                                                                               | Better. Events are numbered. They remain hints.                                                                                                                     |
-| Restore policy                                                                                  | Better. `--restore=false` removes the restored-container cases.                                                                                                     |
-| Verified process exit                                                                           | Same. Rex's orderly close is stronger than a hang-up, but it gives no proof, and [daemons](../../../docs/reference/book/appendix-a-glossary.md#ext-daemon) survive. |
-| Layout change during a close                                                                    | Slightly better. The view revision shows changes, but not blocks outside a window.                                                                                  |
-| [Caller-local focus](../../../docs/reference/book/appendix-a-glossary.md#caller-local-focus)    | Possibly solved without an upstream change. Not measured.                                                                                                           |
-| Sidebar, toasts, popups                                                                         | Different. Needs a new design.                                                                                                                                      |
-| Attaching from a terminal                                                                       | Missing. Rex has no terminal client.                                                                                                                                |
-| Zero attached clients                                                                           | Same. The server ran every probe step with no viewer.                                                                                                               |
+| Capability                                                                                      | Rex compared with Herdr                                                                                                                                                                                                               |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dedicated server                                                                                | Better. State can be moved, so kiki need not share a directory with the user's own use.                                                                                                                                               |
+| Direct launch                                                                                   | Works with `login: false`. No environment option, so the launch [nonce](../../../docs/reference/book/appendix-a-glossary.md#ext-nonce) needs another channel.                                                                         |
+| Exactly-once provisioning                                                                       | Better in part. Creation is one [atomic](../../../docs/reference/book/appendix-a-glossary.md#ext-atomic) call. There is still no request key in the tested build.                                                                     |
+| [Server instance](../../../docs/reference/book/appendix-a-glossary.md#server-instance) identity | Better. Rex reports one.                                                                                                                                                                                                              |
+| [Durable](../../../docs/reference/book/appendix-a-glossary.md#ext-durable) bindings             | Same. Labels are hints, and bindings stay in kiki's database.                                                                                                                                                                         |
+| Events and resync                                                                               | Better. Events are numbered. They remain hints.                                                                                                                                                                                       |
+| Restore policy                                                                                  | Better. `--restore=false` removes the restored-container cases.                                                                                                                                                                       |
+| Verified process exit                                                                           | Same. Rex's orderly close is stronger than a [hang-up](../../../docs/reference/book/appendix-a-glossary.md#ext-hangup), but it gives no proof, and [daemons](../../../docs/reference/book/appendix-a-glossary.md#ext-daemon) survive. |
+| Layout change during a close                                                                    | Slightly better. The view revision shows changes, but not blocks outside a window.                                                                                                                                                    |
+| [Caller-local focus](../../../docs/reference/book/appendix-a-glossary.md#caller-local-focus)    | Possibly solved without an upstream change. Not measured.                                                                                                                                                                             |
+| Sidebar, toasts, popups                                                                         | Different. Needs a new design.                                                                                                                                                                                                        |
+| Attaching from a terminal                                                                       | Missing. Rex has no terminal client.                                                                                                                                                                                                  |
+| Zero attached clients                                                                           | Same. The server ran every probe step with no viewer.                                                                                                                                                                                 |
 
 Rex changes four of kiki's current rules:
 
@@ -318,14 +318,16 @@ Other gates to measure before the book relies on them:
 - real [Claude Code](../../../docs/reference/book/appendix-a-glossary.md#ext-claude-code) and [Codex](../../../docs/reference/book/appendix-a-glossary.md#ext-codex) sessions behind the [launcher](../../../docs/reference/book/appendix-a-glossary.md#pane-launcher);
 - Linux;
 - the wire sequence numbers and the reconnect token;
-- the server running under the user's service manager, and surviving the Rex
+- the server running under the user's [service manager](../../../docs/reference/book/appendix-a-glossary.md#ext-service-manager), and surviving the Rex
   app quitting or updating;
 - whether a newer build has request keys.
 
-If the owner confirms the switch, the next steps are a new decision record
-that supersedes D-0004, a rewrite of the terminal runtime chapter and its
-neighbors, and a new design for `kk attach`, `kk switch`, the sidebar, and
-the [overlay](../../../docs/reference/book/appendix-a-glossary.md#overlay-tui).
+If the owner confirms the switch, there are three next steps:
+
+- a new decision record that supersedes D-0004;
+- a rewrite of the terminal runtime chapter and its neighbors; and
+- a new design for `kk attach`, `kk switch`, the sidebar, and the
+  [overlay](../../../docs/reference/book/appendix-a-glossary.md#overlay-tui).
 
 ## Evidence and reproduction
 

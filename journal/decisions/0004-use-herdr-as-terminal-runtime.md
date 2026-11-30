@@ -27,7 +27,7 @@ managed [agent](../../docs/reference/book/appendix-a-glossary.md#ext-agent), the
 - Herdr owns [PTYs](https://en.wikipedia.org/wiki/Pseudoterminal), layout, input, rendering, and its native sidebar.
 
 Kiki integrates through Herdr's executable, [JSON](../../docs/reference/book/appendix-a-glossary.md#ext-json) socket [API](../../docs/reference/book/appendix-a-glossary.md#ext-api), configuration,
-and plugin facilities. It does not fork Herdr, and it never uses Herdr's
+and plugin support. It does not fork Herdr, and it never uses Herdr's
 [Git worktree](https://git-scm.com/docs/git-worktree) methods.
 
 `kk switch` stays [caller-local](../../docs/reference/book/appendix-a-glossary.md#caller-local-focus): it moves only the
@@ -41,9 +41,16 @@ workspace through its plain workspace and layout methods. It can launch a
 direct [argv](../../docs/reference/book/appendix-a-glossary.md#ext-argv) command with explicit [cwd](../../docs/reference/book/appendix-a-glossary.md#ext-working-directory) and env. It survives client detach. Its
 integrated [agent](../../docs/reference/book/appendix-a-glossary.md#ext-agent) workspace UI is the product reason to adopt it.
 
-The same evidence showed what it does not provide: [idempotent](https://en.wikipedia.org/wiki/Idempotence)
-provisioning, a public server identity, caller-targeted focus, [durable](../../docs/reference/book/appendix-a-glossary.md#ext-durable)
-metadata, a managed restore, or proof that [processes](../../docs/reference/book/appendix-a-glossary.md#ext-process) exited. [Tmux](https://github.com/tmux/tmux)
+The same evidence showed what it does not provide:
+
+- [idempotent](https://en.wikipedia.org/wiki/Idempotence) provisioning (setup that is safe to repeat);
+- a public server identity;
+- caller-targeted focus (moving only the viewer that asked);
+- [durable](../../docs/reference/book/appendix-a-glossary.md#ext-durable) metadata;
+- a managed restore; or
+- proof that [processes](../../docs/reference/book/appendix-a-glossary.md#ext-process) exited.
+
+[Tmux](https://github.com/tmux/tmux)
 provides none of those proofs either, and the orphan-writer behavior was
 reproduced under both. Those gaps are therefore kiki [adapter](../../docs/reference/book/appendix-a-glossary.md#ext-adapter) contracts, not
 reasons to keep tmux. The 2026-11-16 revalidation against Herdr commit
@@ -56,7 +63,7 @@ client-targeted focus.
 Two adversarial reviews on 2026-11-16 corrected earlier wording:
 
 - Herdr's macOS terminal-quit fix covers only servers Herdr [spawns](../../docs/reference/book/appendix-a-glossary.md#ext-fork) itself. So
-  kiki places [`kkd`](../../docs/reference/book/appendix-a-glossary.md#kkd) and the server under the service manager instead of
+  kiki places [`kkd`](../../docs/reference/book/appendix-a-glossary.md#kkd) and the server under the [service manager](../../docs/reference/book/appendix-a-glossary.md#ext-service-manager) instead of
   requiring a Herdr release.
 - Herdr cannot relocate its state without leaking
   [environment](https://en.wikipedia.org/wiki/Environment_variable) into [panes](../../docs/reference/book/appendix-a-glossary.md#ext-pane). So isolation is by session name and

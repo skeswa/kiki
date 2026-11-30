@@ -34,7 +34,7 @@ Precedence is the order in which layers win. From lowest to highest:
 
 Some keys count only when they are in the user config file. There are two groups.
 
-- **Keys that are structural to the [daemon](appendix-a-glossary.md#ext-daemon):** every key in `[terminal]`, and `[paths] rex_dir`. They shape the one terminal server that [`kkd`](appendix-a-glossary.md#kkd) runs for the user, and `kkd` does not run inside anyone's terminal.
+- **Keys that are [structural](#structural-keys) to the [daemon](appendix-a-glossary.md#ext-daemon):** every key in `[terminal]`, and [`[paths] rex_dir`](#path-keys). They shape the one [terminal server](appendix-a-glossary.md#dedicated-rex-server) that [`kkd`](appendix-a-glossary.md#kkd) runs for the user, and `kkd` does not run inside anyone's terminal.
 - **Keys that grant authority or run a program:** the whole `[automation]` section, and `[notifications] command`.
   - `[automation]` holds the rules that let kiki approve an operation with no human present. See [Automation keys](#automation-keys).
   - `[notifications] command` names a program that `kkd` runs. See [The `command` provider](#the-command-provider).
@@ -47,7 +47,7 @@ Being in the user config file is not enough for `[automation]`. The section does
 Those five layers are the acceptance-slice precedence. v1.x ([later polish](appendix-a-glossary.md#v1-x-polish)) inserts two more layers:
 
 - repo-shared committed config (`<repo>/.kiki.toml`), below user config;
-- per-thread [SQLite](https://www.sqlite.org/) config, above repo-local config.
+- [per-thread](13-architecture/schema.md#publishing-config-credentials-and-approvals) [SQLite](https://www.sqlite.org/) config, above repo-local config.
 
 Adding those layers must not change the relative order of the acceptance layers.
 
@@ -58,31 +58,31 @@ The [acceptance slice](appendix-a-glossary.md#acceptance-slice) supports:
 - `get`
 - `show`
 
-`kk config get <key>` reports both the effective value and the layer it came from.
+[`kk config get <key>`](09-commands.md#kk-config) reports both the effective value and the layer it came from.
 
 `kk config show` prints the whole merged configuration. Beside each value it names the layer the value came from.
 
 `set`, `unset`, and `edit` ship with the [v1.x](appendix-a-glossary.md#v1-x-polish) full-layering surface. Until then, users edit the user or repo-local [TOML](appendix-a-glossary.md#ext-toml) file directly and use `show` to verify the result.
 
-Unknown keys warn, not error.
+An unknown key causes a warning, not an error. The `[automation]` section is stricter; see [Rule keys](#rule-keys).
 
 ## Structural keys
 
 A changed setting does not always apply right away. This section says when each kind of key takes effect.
 
-- **Structural keys** require a [daemon](appendix-a-glossary.md#ext-daemon) restart. Examples are the daemon [socket](appendix-a-glossary.md#ext-unix-socket) and the state-database paths.
+- **Structural keys** require a [daemon](appendix-a-glossary.md#ext-daemon) restart. Examples are the daemon [socket](appendix-a-glossary.md#ext-unix-socket) and the [state-database paths](#path-keys).
 - **Terminal-server keys** are structural too, but a daemon restart is not enough to apply them. They are `[terminal] rex_bin` and `[paths] rex_dir`. If one changes while a [server instance](appendix-a-glossary.md#server-instance) is open, [`kkd`](appendix-a-glossary.md#kkd) does not start a second server. It keeps the old one, reports that a change is pending, and requires the approved [`replace-terminal-server`](appendix-a-glossary.md#replace-terminal-server) plan (`kk repair --server`). See [Terminal keys](#terminal-keys).
-- **The default [harness](appendix-a-glossary.md#harness)** takes effect at the next `kk new`. It does not restart live [threads](appendix-a-glossary.md#thread).
+- **The default [harness](appendix-a-glossary.md#harness)** takes effect at the next [`kk new`](09-commands.md#kk-new). It does not restart live [threads](appendix-a-glossary.md#thread).
 - **`workspaces_root`** applies to the next `kk new`. Existing [workspaces](appendix-a-glossary.md#workspace) stay where they are.
 - **`[timeouts]` keys and `[cascade] delivery_attempts`** reload live. A new value applies to the next wait that starts.
-- **`[automation]`** never reloads. Not even a daemon restart applies an edit. A changed section takes effect only when `kk automation apply` activates it. See [Automation keys](#automation-keys).
+- **`[automation]`** never reloads. Not even a daemon restart applies an edit. A changed section takes effect only when [`kk automation apply`](09-commands.md#kk-automation-apply) activates it. See [Automation keys](#automation-keys).
 - **Cosmetic keys** may hot-reload: the change applies immediately.
-- **Some keys** take effect at the next thread-lifecycle event (`kk new` or `kk reopen`) rather than hot-reloading or requiring a daemon restart.
+- **Some keys** take effect at the next thread-lifecycle event (`kk new` or [`kk reopen`](09-commands.md#kk-reopen)) rather than hot-reloading or requiring a daemon restart.
 - **Deferred UI keys** may instead take effect at the next [overlay](appendix-a-glossary.md#overlay-tui) open.
 
 Keys that wait for a lifecycle event or an overlay open are not reapplied retroactively to live [terminal groups](appendix-a-glossary.md#terminal-group) or [incarnations](appendix-a-glossary.md#incarnation). A terminal group is the set of terminals that belongs to one thread. An incarnation is one running lifetime of a thread's [agent](appendix-a-glossary.md#ext-agent).
 
-Configuration is deserialized (read from text) into strongly typed [Rust](https://www.rust-lang.org/) structs. Each field declares its reload behavior as `hot`, `lifecycle`, or `restart`. The daemon uses that metadata to decide what happens when a value changes:
+Configuration is deserialized (read from text) into strongly typed [Rust](https://www.rust-lang.org/) structs (records whose fields each have a fixed kind of value). Each field declares its reload behavior as `hot`, `lifecycle`, or `restart`. The daemon uses that metadata to decide what happens when a value changes:
 
 - apply it immediately;
 - wait for the next lifecycle event; or
@@ -91,7 +91,7 @@ Configuration is deserialized (read from text) into strongly typed [Rust](https:
 Values merge across layers in one of two ways:
 
 - Map-like config values merge by key across layers.
-- List-like values replace as a unit, unless a later chapter explicitly gives that key append semantics.
+- List-like values replace as a unit, unless a later chapter explicitly gives that key append semantics (new items are added to the old list).
 
 ## Sections
 
@@ -108,14 +108,14 @@ Acceptance-slice sections:
     codex = ["--ask-for-approval", "never", "--sandbox", "workspace-write"]
     ```
 
-    This asks Codex to return a failure when a command needs extra permission. Set the list before creating the [thread](appendix-a-glossary.md#thread). The creation plan displays the effective settings and binds the ordered list to its [digest](appendix-a-glossary.md#ext-hash). Kiki records those approved launch arguments with the thread and uses them on reopen and replacement. A repeated `--harness-arg` supplies a replacement list for that launch configuration. The [adapter](appendix-a-glossary.md#ext-adapter) refuses settings that defeat its [hook](appendix-a-glossary.md#ext-hook) isolation or conflict with enforced host restrictions before releasing the [launch gate](appendix-a-glossary.md#launch-gate).
+    This asks Codex to return a failure when a command needs extra permission. Set the list before creating the [thread](appendix-a-glossary.md#thread). The creation plan displays the effective settings, and its [digest](appendix-a-glossary.md#ext-hash) covers the ordered list. Kiki records those approved launch arguments with the thread and uses them on reopen and replacement. A repeated [`--harness-arg`](09-commands.md#kk-new) supplies a replacement list for that launch configuration. The [adapter](appendix-a-glossary.md#ext-adapter) refuses settings that defeat its [hook](appendix-a-glossary.md#ext-hook) [isolation](13-architecture/harness-adapter.md#exclusive-hook-boundary-and-settings-ownership) or conflict with enforced host restrictions before releasing the [launch gate](appendix-a-glossary.md#launch-gate).
 - `[notifications]`: per-event `loud | soft | silent` behavior for acceptance-slice [attention events](appendix-a-glossary.md#attention-event), plus `os_provider` (`auto | notify-rust | osascript | command | off`) and `command`.
   - Per-event keys hot-reload.
-  - `os_provider` and `command` resolve at the next dispatch.
+  - `os_provider` and `command` are worked out at the next notification kiki sends.
   - `command` is the program the `command` provider runs. Only the user config file can set it. The `command` provider ships in Stage 2 of the [build sequence](15-build-sequencing.md).
   - See [Notification keys](#notification-keys) and [Observability](12-observability.md).
 - `[automation]`: the rules of the [automation policy](appendix-a-glossary.md#automation-policy). An activated rule can approve an operation in place of a human. Only the user config file can set it, and it does nothing until it is activated. See [Automation keys](#automation-keys).
-- `[paths]`: overrides for state, [socket](appendix-a-glossary.md#ext-unix-socket), Rex-server-directory, and workspace-root paths.
+- `[paths]`: overrides for state, [socket](appendix-a-glossary.md#ext-unix-socket), Rex-server-directory, and [workspace-root paths](#path-keys).
 - `[terminal]`: where the [Rex](appendix-a-glossary.md#rex) executable is. Rex is the [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) that hosts kiki's terminals. See [Terminal keys](#terminal-keys).
 - `[timeouts]`: how long kiki waits at each step that has a time limit. See [Timeout keys](#timeout-keys).
 - `[cascade]`: `delivery_attempts`, the limit on delivery retries. See [Timeout keys](#timeout-keys).
@@ -123,17 +123,17 @@ Acceptance-slice sections:
 Deferred [v1.x](appendix-a-glossary.md#v1-x-polish) sections:
 
 - `[github]`: backend selection (initially `gh`, the [GitHub CLI](https://cli.github.com/)) and, once [polling](appendix-a-glossary.md#ext-polling) ships, poll cadence.
-- `[autorename]`: [auto-describe](appendix-a-glossary.md#auto-describe) and [auto-rename](appendix-a-glossary.md#auto-rename) triggers and cadence. The metadata ledger and execution loop ship together with that feature; they are not acceptance foundations.
+- `[autorename]`: [auto-describe](appendix-a-glossary.md#auto-describe) and [auto-rename](appendix-a-glossary.md#auto-rename) triggers and cadence. The [metadata ledger](08-metadata.md) and execution loop ship together with that feature; they are not foundations that the acceptance slice needs.
 - `[ui]`: personal-preference keys for the [kiki client](appendix-a-glossary.md#kiki-client), the [overlay TUI](appendix-a-glossary.md#overlay-tui), the optional [`ui` role pane](appendix-a-glossary.md#ui-role-pane), and the `shell` [role pane](appendix-a-glossary.md#role-pane). The few keys that the acceptance-slice kiki client reads ship with it; see [UI keys](#ui-keys).
-- `[reopen]`: `catchup_pairs` (default `10`) controls explicitly requested `kk reopen --catch-up` text.
-- `[ai]`: provider, model, and credential-source settings for provider-backed v1.x features.
+- `[reopen]`: `catchup_pairs` (default `10`) controls explicitly requested [`kk reopen --catch-up`](06-transcript.md#reopen-catch-up) text.
+- `[ai]`: [provider, model, and credential-source settings](08-metadata.md#provider) for provider-backed v1.x features.
 
 ### Consent is not configuration
 
-Transcript-egress consent is your permission to send [transcript](appendix-a-glossary.md#thread-transcript) content to an AI provider. Remembered transcript-egress consent is [durable](appendix-a-glossary.md#ext-durable) privacy state, not a configuration layer.
+[Transcript-egress consent](appendix-a-glossary.md#provider-egress-consent) is your permission to send [transcript](appendix-a-glossary.md#thread-transcript) content to an AI provider. Remembered transcript-egress consent is [durable](appendix-a-glossary.md#ext-durable) privacy state, not a configuration layer.
 
-- It is keyed in the registered repo's [SQLite](appendix-a-glossary.md#ext-sqlite) database by [thread](appendix-a-glossary.md#thread), normalized provider identity, purpose (`catch_up | transcript_mcp`), and disclosure version.
-- You can inspect it, grant it for [MCP](appendix-a-glossary.md#ext-mcp) (the [Model Context Protocol](https://modelcontextprotocol.io/)), and revoke it through `kk privacy consent`.
+- It is keyed in the registered repo's [SQLite](appendix-a-glossary.md#ext-sqlite) [database](13-architecture/schema.md#transcript) by [thread](appendix-a-glossary.md#thread), normalized provider identity, purpose (`catch_up | transcript_mcp`), and [disclosure version](06-transcript.md#provider-egress-consent).
+- You can inspect it, grant it for [MCP](appendix-a-glossary.md#ext-mcp) (the [Model Context Protocol](https://modelcontextprotocol.io/)), and revoke it through [`kk privacy consent`](09-commands.md#kk-privacy-consent).
 - No plain configuration key can grant it. That holds for every layer: the user config file, repo-local config, committed [TOML](appendix-a-glossary.md#ext-toml), the environment, and [CLI](appendix-a-glossary.md#ext-cli) flags. MCP cannot grant it, and neither can a generic operational approval.
 - A grant comes from one of two places:
   - the enrolled foreground presenter, after the provider-specific disclosure. (The presenter is the [`ApprovalPresenter`](appendix-a-glossary.md#approvalpresenter): the enrolled local program that shows a plan to a person at the keyboard and collects the answer.)
@@ -143,7 +143,7 @@ The second path exists so that a machine with no human can still use a provider-
 
 - The rule must list the operation as `consent:<purpose>`, for example `consent:catch_up`. A `*` in `operations` never matches a consent operation.
 - The rule must also carry `providers`, a list of normalized provider identities. A consent rule without `providers` is invalid. There is no `*` for providers.
-- The canonical rule shown at activation includes the current disclosure version. A disclosure change requires the operator to apply the rule again. Writing it in the file grants nothing. See [The file does nothing until it is activated](#the-file-does-nothing-until-it-is-activated).
+- The [canonical](appendix-a-glossary.md#ext-canonical) rule (the rule in one standard form) shown at activation includes the current disclosure version. A disclosure change requires the operator to apply the rule again. Writing it in the file grants nothing. See [The file does nothing until it is activated](#the-file-does-nothing-until-it-is-activated).
 - The rule stands in for the human's confirmation of that one grant. The grant is still recorded in the repo database under the same key, and `kk privacy consent` can still inspect and revoke it.
 
 Consent rules ship with the provider-backed features they gate, which are [v1.x](appendix-a-glossary.md#v1-x-polish). [Automation keys](#automation-keys) owns the rule [schema](appendix-a-glossary.md#ext-schema).
@@ -188,7 +188,7 @@ In this table, "`os_provider` is" means the value after `auto` has been resolved
 
 ### The `command` provider
 
-The `command` provider hands each `loud` event to a program you choose. It is how a host with no desktop and no attached client tells something outside kiki that a [thread](appendix-a-glossary.md#thread) needs attention: a chat webhook, a pager, or a log collector. It ships in Stage 2 of the [build sequence](15-build-sequencing.md).
+The `command` provider hands each `loud` event to a program you choose. It is how a host with no desktop and no attached client tells something outside kiki that a [thread](appendix-a-glossary.md#thread) needs attention. That could be a chat [webhook](appendix-a-glossary.md#ext-webhook) (a web address that accepts messages), a pager, or a log collector. It ships in Stage 2 of the [build sequence](15-build-sequencing.md).
 
 ```toml
 [notifications]
@@ -196,7 +196,7 @@ os_provider = "command"
 command     = ["/usr/local/bin/kiki-notify", "--channel", "builds"]
 ```
 
-- `command` is a list. The first item is the program and the rest are its arguments. Give the program's full path. [`kkd`](appendix-a-glossary.md#kkd) runs the program directly, not through a [shell](appendix-a-glossary.md#ext-shell).
+- `command` is a list. The first item is the program and the rest are its [arguments](appendix-a-glossary.md#ext-argv). Give the program's full path. [`kkd`](appendix-a-glossary.md#kkd) runs the program directly, not through a [shell](appendix-a-glossary.md#ext-shell).
 - `kkd` runs it once for each `loud` event. It writes the event to the program's [standard input](appendix-a-glossary.md#ext-standard-streams) as one [JSON](appendix-a-glossary.md#ext-json) object. This is the same object that [`kk events --json`](09-commands.md#kk-events) prints for that event.
 - `kkd` waits for the program for a short time, the [`notification_command`](#timeout-keys) [timeout](appendix-a-glossary.md#ext-timeout). A program still running then is stopped.
 - `kkd` never retries. A program that fails, or that is stopped at the timeout, loses that one notification. It does not lose the event: the status mark and the [event stream](appendix-a-glossary.md#ext-event-stream) still carry it.
@@ -219,15 +219,21 @@ command     = ["/usr/local/bin/kiki-notify", "--channel", "builds"]
 | `agent_silent`        | the agent has been silent past the silence threshold                                                                          | `silent` | [v1.x](appendix-a-glossary.md#v1-x-polish)                  |
 | `parent_merged`       | a follows parent's [pull request](appendix-a-glossary.md#ext-pull-request) merged                                             | `loud`   | v1.x                                                        |
 | `pr_check_failed`     | a pull-request check failed                                                                                                   | `loud`   | v1.x                                                        |
-| `external_force_push` | an external force-push of the thread's branch was seen                                                                        | `loud`   | v1.x                                                        |
+| `external_force_push` | an external [force-push](appendix-a-glossary.md#ext-force-push) of the thread's branch was seen                               | `loud`   | v1.x                                                        |
 | `metadata_written`    | an [auto-rename](appendix-a-glossary.md#auto-rename) or [auto-describe](appendix-a-glossary.md#auto-describe) write completed | `silent` | v1.x                                                        |
 
 Notes:
 
-- `agent_blocked` depends on the [harness adapter](appendix-a-glossary.md#ext-adapter) proving its permission-prompt signal. For a harness without that proof, permission-prompt detection is v1.x. A crashed agent still shows `blocked` through `agent_crashed`. See [Observability](12-observability.md#attention-events).
+- `agent_blocked` depends on the [harness adapter](appendix-a-glossary.md#ext-adapter) proving its [permission-prompt signal](13-architecture/harness-adapter.md#the-permission-prompt-signal). For a harness without that proof, permission-prompt detection is v1.x. A crashed agent still shows `blocked` through `agent_crashed`. See [Observability](12-observability.md#attention-events).
 - A closed thread's [`CheckpointAbandoned`](appendix-a-glossary.md#checkpointabandoned) issue does not fire `projection_issue`. It is reported on `kk ls --all` and `kk repair` only.
 - `goal_complete` at `soft` is a status mark plus a [toast](appendix-a-glossary.md#toast) in each attached [kiki client](appendix-a-glossary.md#kiki-client). With no client attached, only the status mark shows.
-- The acceptance-slice events are the ones in the scope ledger in [Orientation](01-orientation.md): a blocked or crashed agent, a [conflicted](appendix-a-glossary.md#ext-conflict) cascade, an exhausted delivery, a followed parent abandoned, a failed lifecycle operation, and a projection issue. `goal_complete` is also in the slice, as a `soft` status mark with a toast.
+- The acceptance-slice events are the ones in the scope ledger in [Orientation](01-orientation.md#v1-contract). `goal_complete` is also in the slice, as a `soft` status mark with a toast. The others are:
+  - a blocked or crashed agent;
+  - a [conflicted](appendix-a-glossary.md#ext-conflict) cascade;
+  - an exhausted delivery;
+  - a followed parent abandoned;
+  - a failed lifecycle operation;
+  - a projection issue.
 - v1.x keys are ignored with a warning until their feature ships. The state behind a v1.x event still shows in `kk ls` and `kk status` where the slice already tracks it.
 - The silence threshold for `agent_silent` is a separate deferred key.
 
@@ -242,27 +248,27 @@ This chapter owns the rule [schema](appendix-a-glossary.md#ext-schema): every ke
 Three facts frame everything below:
 
 - **The default is no policy.** With an empty or absent `[automation]` section, kiki asks a human for every approval, and a caller with no terminal is refused.
-- **A rule replaces only the human's confirmation.** Every safety check still runs: the plan, its [digest](appendix-a-glossary.md#ext-hash), the drift and expiry checks, the freeze, the [holder scan](appendix-a-glossary.md#holder), and the final proof. No rule can make kiki run a plan that those checks refuse.
+- **A rule replaces only the human's confirmation.** Every safety check still runs: the plan, its [digest](appendix-a-glossary.md#ext-hash), the [drift](appendix-a-glossary.md#approval-drift) and expiry checks, the [freeze](appendix-a-glossary.md#freeze), the [holder scan](appendix-a-glossary.md#holder), and the [final proof](appendix-a-glossary.md#final-proof). No rule can make kiki run a plan that those checks refuse.
 - **Only the user config file counts.** See [Keys that only the user config file can set](#keys-that-only-the-user-config-file-can-set).
 
-The policy engine and `kk automation` are in the [acceptance slice](appendix-a-glossary.md#acceptance-slice), in Stage 1 of the [build sequence](15-build-sequencing.md). kiki's own [end-to-end tests](appendix-a-glossary.md#ext-end-to-end) need unattended approvals.
+The policy engine and `kk automation` are in the [acceptance slice](appendix-a-glossary.md#acceptance-slice), in Stage 1 of the [build sequence](15-build-sequencing.md). kiki's own [end-to-end tests](appendix-a-glossary.md#ext-end-to-end) need [unattended approvals](04-authority.md#unattended-approval).
 
 ### The file does nothing until it is activated
 
 Editing `[automation]` changes nothing by itself. [`kkd`](appendix-a-glossary.md#kkd) never reads the section to decide an approval. It decides from a stored copy, and only one command writes that copy:
 
 1. You edit `[automation]` in `~/.config/kiki/config.toml`.
-2. You run `kk automation apply`. `kkd` reads the section, puts it in a canonical form, and computes a [digest](appendix-a-glossary.md#ext-hash) of it.
+2. You run [`kk automation apply`](09-commands.md#kk-automation-apply). `kkd` reads the section, puts it in a [canonical](appendix-a-glossary.md#ext-canonical) form (one standard way to write it), and computes a [digest](appendix-a-glossary.md#ext-hash) of it.
 3. The activation must be approved in one of two ways:
    - a person confirms it in a foreground terminal, where the enrolled [`ApprovalPresenter`](appendix-a-glossary.md#approvalpresenter) shows the full policy and how it differs from the active one; or
-   - the caller passes the Admin bootstrap [credential](appendix-a-glossary.md#ext-credential) with `--admin-credential-file <path>`. This is the path for a machine that never has a human.
+   - the caller passes the [Admin](appendix-a-glossary.md#bootstrap-admin-credential) bootstrap [credential](appendix-a-glossary.md#ext-credential) with `--admin-credential-file <path>`. This is the path for a machine that never has a human.
 4. `kkd` stores the activated policy. From then on it evaluates that stored copy and nothing else.
 
 A [`PolicyApproval`](appendix-a-glossary.md#policy-approval) can never approve an activation. A policy cannot widen itself.
 
-`kk automation status` shows the active policy and says whether the file now differs from it. `kk automation revoke` clears the active policy. Revoking only removes authority, so it needs no approval, and any credential of this user may run it.
+[`kk automation status`](09-commands.md#kk-automation-status) shows the active policy and says whether the file now differs from it. [`kk automation revoke`](09-commands.md#kk-automation-revoke) clears the active policy. Revoking only removes authority, so it needs no approval, and any credential of this user may run it.
 
-This step is why an [agent](appendix-a-glossary.md#ext-agent) cannot give itself authority by editing a config file. It is hygiene, not a security boundary: kiki's [processes](appendix-a-glossary.md#ext-process) and the agents all run as the same user, and kiki does not claim to stop a hostile process running as that user. [Authority](04-authority.md#activating-a-policy) owns the full activation contract.
+This step is why an [agent](appendix-a-glossary.md#ext-agent) cannot give itself authority by editing a config file. It is hygiene (a habit that prevents accidents), not a security boundary. Kiki's [processes](appendix-a-glossary.md#ext-process) and the agents all run as the same user. Kiki does not claim to stop a hostile process running as that user. [Authority](04-authority.md#activating-a-policy) owns the full activation contract.
 
 ### Rule keys
 
@@ -272,7 +278,7 @@ A policy is a list of rules. Each rule is one `[[automation.rule]]` table. The d
 | ------------ | --------------- | ------------------------------------------------------------------------------------ | ------------------------------------- |
 | `name`       | string          | any non-empty string, unique among the rules                                         | none; required                        |
 | `principals` | list of strings | see [`principals`](#principals)                                                      | none; required                        |
-| `repos`      | list of strings | repo ids, canonical repo paths, or `*`                                               | none; required                        |
+| `repos`      | list of strings | repo ids, [canonical](appendix-a-glossary.md#ext-canonical) repo paths, or `*`       | none; required                        |
 | `operations` | list of strings | see [`operations`](#operations)                                                      | none; required                        |
 | `accept`     | list of strings | [risk labels](appendix-a-glossary.md#risk-label), or `*`. Used by `allow` rules only | empty: the rule accepts no risk label |
 | `effect`     | string          | `allow` or [`require-human`](appendix-a-glossary.md#require-human)                   | none; required                        |
@@ -280,7 +286,7 @@ A policy is a list of rules. Each rule is one `[[automation.rule]]` table. The d
 
 `name` identifies the rule. It appears in every [audit row](appendix-a-glossary.md#ext-audit-log) the rule produces and in the message [`kk`](appendix-a-glossary.md#kk) prints when the rule approves or refuses a plan.
 
-`repos` says which registered repos the rule covers. A repo id is the [UUID](appendix-a-glossary.md#ext-uuid) that `kk init` assigned. A canonical repo path is the repo's real path with [symbolic links](appendix-a-glossary.md#ext-symlink) resolved. `kk init` matches its canonical path or `*` before registration. The user-wide [`replace-terminal-server`](appendix-a-glossary.md#replace-terminal-server) plan requires `repos = ["*"]` because it can stop [agents](appendix-a-glossary.md#ext-agent) across every repo.
+`repos` says which registered repos the rule covers. A repo id is the [UUID](appendix-a-glossary.md#ext-uuid) that [`kk init`](09-commands.md#kk-init) assigned. A canonical repo path is the repo's real path with [symbolic links](appendix-a-glossary.md#ext-symlink) resolved. `kk init` matches its canonical path or `*` before registration. The user-wide [`replace-terminal-server`](appendix-a-glossary.md#replace-terminal-server) plan requires `repos = ["*"]` because it can stop [agents](appendix-a-glossary.md#ext-agent) across every repo.
 
 `kk automation apply` checks the whole section before it activates anything. It refuses the policy if a rule lacks a required key, repeats a `name`, uses a value outside the allowed set, or has a key this table does not list. The active policy then stays as it was. This is stricter than the general rule that unknown keys only warn. A mistyped key in a rule about authority must not pass silently.
 
@@ -294,10 +300,10 @@ A [principal](appendix-a-glossary.md#ext-principal) is who is asking. A rule mat
 | `thread:self`       | a thread-scoped caller, such as a [thread](appendix-a-glossary.md#thread)'s [agent](appendix-a-glossary.md#ext-agent), acting on its own thread         |
 | `thread:descendant` | a thread-scoped caller acting on a thread that [follows](appendix-a-glossary.md#follows) its own thread, directly or indirectly                         |
 | `thread:any`        | a thread-scoped caller acting on any thread in its repo, or creating a thread there                                                                     |
-| `registration`      | a caller that holds only the repo's registration [credential](appendix-a-glossary.md#ext-credential)                                                    |
+| `registration`      | a caller that holds only the repo's [registration](appendix-a-glossary.md#registrationscoped) [credential](appendix-a-glossary.md#ext-credential)       |
 | `*`                 | any caller at all                                                                                                                                       |
 
-An automation credential is a named credential made for scripts. It is created with `kk automation credential create <name>` and kept in `~/.config/kiki/automation/<name>.cred`. kiki never gives it to an agent. An agent uses its thread credential. Rules can match it through a `thread:` principal or the wildcard `*`.
+An automation credential is a named credential made for scripts. It is created with [`kk automation credential create <name>`](09-commands.md#kk-automation-credential) and kept in `~/.config/kiki/automation/<name>.cred`. kiki never gives it to an agent. An agent uses its thread credential. Rules can match it through a `thread:` principal or the wildcard `*`.
 
 A `thread:` principal covers any holder of the thread's credential. That is the thread's agent, and it is also a person who runs [`kk`](appendix-a-glossary.md#kk) in that thread's [workspace](appendix-a-glossary.md#workspace). kiki cannot tell the two apart, so a `thread:` rule applies to both.
 
@@ -307,20 +313,20 @@ An operation is the kind of thing being approved. A rule matches a plan when the
 
 | Value                                           | Approves…                                                                                                                                                                    |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `init`                                          | registering a repo with `kk init`                                                                                                                                            |
-| `new`                                           | creating a [thread](appendix-a-glossary.md#thread) with `kk new`                                                                                                             |
-| `reopen`                                        | `kk reopen`                                                                                                                                                                  |
-| `close`                                         | `kk close`                                                                                                                                                                   |
-| `destroy`                                       | `kk thread destroy`                                                                                                                                                          |
-| `unregister`                                    | `kk repo unregister`                                                                                                                                                         |
-| `detach`                                        | `kk thread detach`, where it needs approval                                                                                                                                  |
-| `interrupt`                                     | `kk thread interrupt`                                                                                                                                                        |
-| `restart`                                       | `kk thread restart`, where it needs approval                                                                                                                                 |
-| `publish`                                       | `kk publish` ([v1.x](appendix-a-glossary.md#v1-x-polish))                                                                                                                    |
-| `audit-log`                                     | `kk audit log`                                                                                                                                                               |
+| `init`                                          | registering a repo with [`kk init`](09-commands.md#kk-init)                                                                                                                  |
+| `new`                                           | creating a [thread](appendix-a-glossary.md#thread) with [`kk new`](09-commands.md#kk-new)                                                                                    |
+| `reopen`                                        | [`kk reopen`](09-commands.md#kk-reopen)                                                                                                                                      |
+| `close`                                         | [`kk close`](09-commands.md#kk-close)                                                                                                                                        |
+| `destroy`                                       | [`kk thread destroy`](09-commands.md#kk-thread-destroy)                                                                                                                      |
+| `unregister`                                    | [`kk repo unregister`](09-commands.md#repo-registry)                                                                                                                         |
+| `detach`                                        | [`kk thread detach`](09-commands.md#kk-thread-detach), where it needs approval                                                                                               |
+| `interrupt`                                     | [`kk thread interrupt`](09-commands.md#kk-thread-interrupt)                                                                                                                  |
+| `restart`                                       | [`kk thread restart`](09-commands.md#kk-thread-restart), where it needs approval                                                                                             |
+| `publish`                                       | [`kk publish`](09-commands.md#kk-publish) ([v1.x](appendix-a-glossary.md#v1-x-polish))                                                                                       |
+| `audit-log`                                     | [`kk audit log`](09-commands.md#kk-audit)                                                                                                                                    |
 | `sensitive-read`                                | a read of another thread's [transcript](appendix-a-glossary.md#thread-transcript), diff, [PR](appendix-a-glossary.md#ext-pull-request) comments, or detailed audit arguments |
-| `snapshot`                                      | prepare one [workspace](appendix-a-glossary.md#workspace) by recording its fresh tracked edits in [jj](appendix-a-glossary.md#ext-jj)                                        |
-| `prompt`                                        | submit a later user turn to the target’s live [agent](appendix-a-glossary.md#ext-agent)                                                                                      |
+| `snapshot`                                      | prepare one [workspace](appendix-a-glossary.md#workspace) by [recording its fresh tracked edits](09-commands.md#kk-thread-snapshot) in [jj](appendix-a-glossary.md#ext-jj)   |
+| `prompt`                                        | [submit a later user turn](09-commands.md#kk-prompt) to the target’s live [agent](appendix-a-glossary.md#ext-agent)                                                          |
 | [`thread-op`](appendix-a-glossary.md#thread-op) | any ordinary change to a thread that needs approval only because the caller is not that thread                                                                               |
 | `repair:<plan-name>`                            | one named [repair plan](appendix-a-glossary.md#repair-plan), for example `repair:restart-terminal`                                                                           |
 | `repair:*`                                      | every repair plan that has a `repair:` name                                                                                                                                  |
@@ -329,15 +335,15 @@ An operation is the kind of thing being approved. A rule matches a plan when the
 
 `publish` and `consent:<purpose>` rules arrive with the features they gate. [Consent is not configuration](#consent-is-not-configuration) explains the consent rule.
 
-`thread-op` is one name for many small changes. A thread may checkpoint itself, describe itself, or restart its own [harness](appendix-a-glossary.md#harness) after the harness exited, all with no approval. The same change needs an approval when someone else makes it: a script holding an [automation credential](appendix-a-glossary.md#automation-credential), or another thread. `thread-op` is the operation for that case. For a thread-scoped caller the plan carries the `cross-thread` [risk label](appendix-a-glossary.md#risk-label). For an automation credential it carries no label.
+`thread-op` is one name for many small changes. A thread may [checkpoint](03-threads.md#the-bookmark-is-a-checkpoint) itself, describe itself, or restart its own [harness](appendix-a-glossary.md#harness) after the harness exited, all with no approval. The same change needs an approval when someone else makes it: a script holding an [automation credential](appendix-a-glossary.md#automation-credential), or another thread. `thread-op` is the operation for that case. For a thread-scoped caller the plan carries the `cross-thread` [risk label](appendix-a-glossary.md#risk-label). For an automation credential it carries no label.
 
 Repair plans follow the same split. `repair:<plan-name>` names a plan that needs an approval whoever applies it, such as [`restart-terminal`](appendix-a-glossary.md#restart-terminal) or [`terminate-orphans`](appendix-a-glossary.md#terminate-orphans). A plan that needs no approval in the thread's own context, such as [`restart-agent`](appendix-a-glossary.md#restart-agent) or [`restore-bookmark`](appendix-a-glossary.md#restore-bookmark), has no `repair:` name. When a caller that is not the thread applies it, the operation is `thread-op`. The [repair table](09-commands.md#every-issue-and-its-plan) in Commands shows which plans need which approval, and [Authority](04-authority.md#the-thread-op-operation) owns the rule.
 
-Policy activation, [credential](appendix-a-glossary.md#ext-credential) creation or rotation, and changes to an existing [daemon](appendix-a-glossary.md#ext-daemon) installation need Admin or the enrolled presenter. Only Admin can enroll or recover the presenter. None of these setup actions accepts a [policy approval](appendix-a-glossary.md#policy-approval).
+Policy activation, [credential](appendix-a-glossary.md#ext-credential) creation or rotation, and changes to an existing [daemon](appendix-a-glossary.md#ext-daemon) installation need [Admin](appendix-a-glossary.md#bootstrap-admin-credential) or the [enrolled presenter](appendix-a-glossary.md#approvalpresenter). Only Admin can enroll or recover the presenter. None of these setup actions accepts a [policy approval](appendix-a-glossary.md#policy-approval).
 
 #### `accept`
 
-Some plans carry risk. [`kkd`](appendix-a-glossary.md#kkd) works out the risk of each plan before it asks for approval and attaches a [risk label](appendix-a-glossary.md#risk-label) for each kind. For example, a close that would stop running [processes](appendix-a-glossary.md#ext-process) carries `live-processes`, and a plan that would lose uncommitted work carries `work-loss`. [Authority](04-authority.md#risk-labels) owns the closed list of labels and what each one means.
+Some plans carry risk. [`kkd`](appendix-a-glossary.md#kkd) works out the risk of each plan before it asks for approval and attaches a [risk label](appendix-a-glossary.md#risk-label) for each kind. For example, a close that would stop running [processes](appendix-a-glossary.md#ext-process) carries `live-processes`, and a plan that would lose [uncommitted](appendix-a-glossary.md#ext-commit) work carries `work-loss`. [Authority](04-authority.md#risk-labels) owns the closed list of labels and what each one means.
 
 `accept` lists the labels an `allow` rule is willing to take on. An `allow` rule matches a plan only if every label on the plan is in the rule's `accept` list. With `accept` left empty, the rule matches only plans that carry no label.
 
@@ -356,7 +362,7 @@ So a plan ends in one of three ways:
 
 | Result                                                                               | What `kk` does                                                                                                                                                                                                          |
 | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| allowed by a rule                                                                    | prints the plan and "approved by rule `<name>`", then runs it. No prompt. `--confirm` forces the human prompt anyway                                                                                                    |
+| allowed by a rule                                                                    | prints the plan and "approved by rule `<name>`", then runs it. No prompt. [`--confirm`](09-commands.md#the-policy-path) forces the human prompt anyway                                                                  |
 | a human is required, and [`kk`](appendix-a-glossary.md#kk) has a foreground terminal | shows the ordinary approval prompt                                                                                                                                                                                      |
 | a human is required, and `kk` has no terminal                                        | refuses with [exit code](09-commands.md#exit-codes) 3. The message names the operation, the plan's [risk labels](appendix-a-glossary.md#risk-label), and the reason: no rule matched, or rule `<name>` requires a human |
 
@@ -383,15 +389,15 @@ The first rule lets a script holding the `ci` [automation credential](appendix-a
 
 After `kk automation apply`, this is what a script holding the `ci` [credential](appendix-a-glossary.md#ext-credential) sees:
 
-| The script runs…                                                                                                                                  | Labels on the plan            | Result                                                                                                                                                                        |
-| ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kk new fix-login -m "…"`                                                                                                                         | none                          | approved by rule `ci-lifecycle`                                                                                                                                               |
-| `kk close fix-login`, with a [shell](appendix-a-glossary.md#ext-shell) still running                                                              | `live-processes`              | approved by rule `ci-lifecycle`; the [processes](appendix-a-glossary.md#ext-process) are frozen, terminated, and verified gone as in any close                                |
-| `kk close fix-login`, with work the close would lose                                                                                              | `live-processes`, `work-loss` | refused, [exit code](appendix-a-glossary.md#ext-exit-code) 3: no rule matched, because `ci-lifecycle` does not accept `work-loss`                                             |
-| `kk close fix-login`, and an editor outside the thread's terminals opens the [workspace](appendix-a-glossary.md#workspace) after the approval     | `live-processes`              | approved by the rule, then refused by the final [holder scan](appendix-a-glossary.md#holder) with exit code 4. The files are kept. A rule never overrides a safety proof      |
-| `kk thread destroy fix-login`                                                                                                                     | any                           | refused, exit code 3: rule `people-destroy-threads` requires a human                                                                                                          |
-| `kk repair`, applying the [`terminate-orphans`](appendix-a-glossary.md#terminate-orphans) plan                                                    | `live-processes`              | refused, exit code 3: no rule matched, because `ci-lifecycle` lists only `repair:restart-terminal`                                                                            |
-| `kk repair`, applying the [`restart-agent`](appendix-a-glossary.md#restart-agent) plan to a [harness](appendix-a-glossary.md#harness) that exited | none                          | refused, exit code 3: no rule matched. The script is not the thread, so the operation is [`thread-op`](appendix-a-glossary.md#thread-op), and `ci-lifecycle` does not list it |
+| The script runs…                                                                                                                                  | Labels on the plan            | Result                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kk new fix-login -m "…"`                                                                                                                         | none                          | approved by rule `ci-lifecycle`                                                                                                                                                 |
+| `kk close fix-login`, with a [shell](appendix-a-glossary.md#ext-shell) still running                                                              | `live-processes`              | approved by rule `ci-lifecycle`; the [processes](appendix-a-glossary.md#ext-process) are [frozen](appendix-a-glossary.md#freeze), terminated, and verified gone as in any close |
+| `kk close fix-login`, with work the close would lose                                                                                              | `live-processes`, `work-loss` | refused, [exit code](appendix-a-glossary.md#ext-exit-code) 3: no rule matched, because `ci-lifecycle` does not accept `work-loss`                                               |
+| `kk close fix-login`, and an editor outside the thread's terminals opens the [workspace](appendix-a-glossary.md#workspace) after the approval     | `live-processes`              | approved by the rule, then refused by the final [holder scan](appendix-a-glossary.md#holder) with exit code 4. The files are kept. A rule never overrides a safety proof        |
+| `kk thread destroy fix-login`                                                                                                                     | any                           | refused, exit code 3: rule `people-destroy-threads` requires a human                                                                                                            |
+| `kk repair`, applying the [`terminate-orphans`](appendix-a-glossary.md#terminate-orphans) plan                                                    | `live-processes`              | refused, exit code 3: no rule matched, because `ci-lifecycle` lists only `repair:restart-terminal`                                                                              |
+| `kk repair`, applying the [`restart-agent`](appendix-a-glossary.md#restart-agent) plan to a [harness](appendix-a-glossary.md#harness) that exited | none                          | refused, exit code 3: no rule matched. The script is not the thread, so the operation is [`thread-op`](appendix-a-glossary.md#thread-op), and `ci-lifecycle` does not list it   |
 
 An [agent](appendix-a-glossary.md#ext-agent) in a thread gets nothing from this policy. No rule names a `thread:` [principal](appendix-a-glossary.md#ext-principal), so every approval an agent asks for still needs a person.
 
@@ -409,7 +415,7 @@ accept     = ["*"]
 effect     = "allow"
 ```
 
-Once activated, this rule allows any matching local [credential](appendix-a-glossary.md#ext-credential) to approve policy-eligible plans except provider consent. Any process running as you can then close and destroy [threads](appendix-a-glossary.md#thread), lose uncommitted work, and stop the whole terminal server, with no person asked. That includes every [agent](appendix-a-glossary.md#ext-agent) and every script an agent starts. The safety proofs still run, and consent still needs its own rule. Nothing else stands in the way.
+Once activated, this rule lets any matching local [credential](appendix-a-glossary.md#ext-credential) approve every plan a policy may approve, except [provider consent](#consent-is-not-configuration). Any process running as you can then close and destroy [threads](appendix-a-glossary.md#thread), lose uncommitted work, and stop the whole terminal server, with no person asked. That includes every [agent](appendix-a-glossary.md#ext-agent) and every script an agent starts. The [safety proofs](04-authority.md#policy-replaces-confirmation-never-proof) still run, and consent still needs its own rule. Nothing else stands in the way.
 
 Each `*` gives away one thing:
 
@@ -424,17 +430,17 @@ Prefer a rule that names one credential, the operations a script really runs, an
 
 Many steps in kiki wait for something, and each wait has a limit. `[timeouts]` names every one of those limits. When another chapter says a step is "bounded" or has a "deadline", it names one of these keys.
 
-| Key                    | Default | Used for                                                                                                                                                  |
-| ---------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `launcher_report`      | `10s`   | waiting for role [launchers](appendix-a-glossary.md#pane-launcher) to report                                                                              |
-| `ready_handshake`      | `60s`   | launch until the [ready handshake](appendix-a-glossary.md#ready-handshake); expiry is `CreateFailed` (or the restart's failure)                           |
-| `freeze_stabilize`     | `5s`    | the [freeze](appendix-a-glossary.md#freeze) reaching a fixed point (two passes that find the same set of [processes](appendix-a-glossary.md#ext-process)) |
-| `frozen_step`          | `30s`   | any single step while processes are frozen                                                                                                                |
-| `verified_exit`        | `10s`   | waiting for a terminated process to be gone                                                                                                               |
-| `hook_connect`         | `1s`    | [`kk-hook`](appendix-a-glossary.md#kk-hook) connecting to [`kkd`](appendix-a-glossary.md#kkd) and being admitted                                          |
-| `slow_path`            | `30s`   | one reconciliation holding a [tool batch](appendix-a-glossary.md#tool-batch) (the [slow-path bound](appendix-a-glossary.md#slow-path-bound))              |
-| `frontier_retry`       | `2s`    | [frontier sampler](appendix-a-glossary.md#frontier-sampler) retries                                                                                       |
-| `notification_command` | `5s`    | one run of the [notification command](#the-command-provider); on expiry `kkd` stops the program and does not retry                                        |
+| Key                    | Default | Used for                                                                                                                                                                          |
+| ---------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `launcher_report`      | `10s`   | waiting for role [launchers](appendix-a-glossary.md#pane-launcher) to report                                                                                                      |
+| `ready_handshake`      | `60s`   | launch until the [ready handshake](appendix-a-glossary.md#ready-handshake); expiry is [`CreateFailed`](appendix-a-glossary.md#thread-lifecycle-states) (or the restart's failure) |
+| `freeze_stabilize`     | `5s`    | the [freeze](appendix-a-glossary.md#freeze) reaching a fixed point (two passes that find the same set of [processes](appendix-a-glossary.md#ext-process))                         |
+| `frozen_step`          | `30s`   | any single step while processes are frozen                                                                                                                                        |
+| `verified_exit`        | `10s`   | waiting for a terminated process to be gone                                                                                                                                       |
+| `hook_connect`         | `1s`    | [`kk-hook`](appendix-a-glossary.md#kk-hook) connecting to [`kkd`](appendix-a-glossary.md#kkd) and being admitted                                                                  |
+| `slow_path`            | `30s`   | one reconciliation holding a [tool batch](appendix-a-glossary.md#tool-batch) (the [slow-path bound](appendix-a-glossary.md#slow-path-bound))                                      |
+| `frontier_retry`       | `2s`    | [frontier sampler](appendix-a-glossary.md#frontier-sampler) retries                                                                                                               |
+| `notification_command` | `5s`    | one run of the [notification command](#the-command-provider); on expiry `kkd` stops the program and does not retry                                                                |
 
 One more limit lives in its own section:
 
@@ -470,8 +476,8 @@ Rules for these keys:
 
 There is no `audit_log` path key. The audit record lives in database tables, not in a file:
 
-- Unregister and attempts against a fenced registration write to `user_audit_log`. Other attempts resolved to a repo write to that repo database's [SQLite](appendix-a-glossary.md#ext-sqlite) `audit_log`.
-- Bootstrap, registry-wide, unknown-repo, and pre-resolution attempts write to the per-user database's SQLite `user_audit_log`.
+- [Unregister](09-commands.md#repo-registry) and attempts against a [fenced registration](appendix-a-glossary.md#registration-fence) (one that kiki is removing and has closed to new work) write to `user_audit_log`. Other attempts resolved to a repo write to that repo database's [SQLite](appendix-a-glossary.md#ext-sqlite) [`audit_log`](13-architecture/schema.md#publishing-config-credentials-and-approvals).
+- [Bootstrap](04-authority.md#admin), registry-wide, unknown-repo, and pre-resolution attempts (those made before kiki knows which repo is meant) write to the per-user database's SQLite [`user_audit_log`](13-architecture/schema.md#tables).
 - Each attempt has exactly one authoritative row; neither table is mirrored to a file.
 
 ### `workspaces_root`
@@ -482,16 +488,16 @@ For example, setting `workspaces_root = ~/work/kk-workspaces/` puts every thread
 
 ### `repo_state_dir`
 
-`repo_state_dir` defaults to a centralized location under `<user_state_dir>`, keyed by the repo's `<repo_id>`. The `<repo_id>` is a [UUID](https://en.wikipedia.org/wiki/Universally_unique_identifier) assigned at `kk init` and recorded in the per-user `repos` table.
+`repo_state_dir` defaults to a centralized location under `<user_state_dir>`, keyed by the repo's `<repo_id>`. The `<repo_id>` is a [UUID](https://en.wikipedia.org/wiki/Universally_unique_identifier) assigned at `kk init` and recorded in the per-user [`repos`](13-architecture/schema.md#tables) table.
 
 Per-repo state lives under that directory:
 
 - the per-repo `state.db` containing [audit rows](appendix-a-glossary.md#ext-audit-log);
 - the repo-local `config.toml`;
-- `errors/<thread_id>.log`;
-- `credentials/` (one file per [thread](appendix-a-glossary.md#thread) plus the repo's `registration` [credential](appendix-a-glossary.md#ext-credential));
-- `harness/<thread_id>/` (launch-scoped [harness](appendix-a-glossary.md#harness) settings);
-- `recovery/` (data kiki needs to restore files it changed).
+- [`errors/<thread_id>.log`](13-architecture/harness-adapter.md#the-error-log);
+- `credentials/` (one file per [thread](appendix-a-glossary.md#thread) plus the repo's [`registration`](appendix-a-glossary.md#registrationscoped) [credential](appendix-a-glossary.md#ext-credential));
+- `harness/<thread_id>/` ([launch-scoped](13-architecture/harness-adapter.md#exclusive-hook-boundary-and-settings-ownership) [harness](appendix-a-glossary.md#harness) settings);
+- [`recovery/`](appendix-a-glossary.md#recovery-bundle) (data kiki needs to restore files it changed).
 
 The source repo's own filesystem carries no kiki state. The one exception is the deferred optional `<repo>/.kiki.toml` committed config layer, which may live there when a team deliberately adds one.
 
@@ -535,28 +541,28 @@ A change to `rex_bin` or `[paths] rex_dir` cannot take effect immediately, becau
 `rex_bin` is the executable [`kkd`](appendix-a-glossary.md#kkd) uses to start the [dedicated server](appendix-a-glossary.md#dedicated-rex-server). That is its only use. Kiki runs the `rex` program for nothing else, and every `rex` call kiki makes passes `--autostart=false`.
 
 - `kk attach` does not run it. The [kiki client](appendix-a-glossary.md#kiki-client) talks to the server over its [socket](appendix-a-glossary.md#ext-unix-socket).
-- Kiki never uses [Rex](appendix-a-glossary.md#rex)'s autostart, `rex server start`, or `rex server install`. Those would start or register a server that `kkd` did not start.
+- Kiki never uses [Rex](appendix-a-glossary.md#rex)'s [autostart](13-architecture/terminal-runtime.md#starting-and-addressing-the-server), `rex server start`, or `rex server install`. Those would start or register a server that `kkd` did not start.
 
 ### Who starts the server
 
-Only [`kkd`](appendix-a-glossary.md#kkd) starts the server. But the server must outlive `kkd`, so `kkd` does not run it as a child inside its own service unit. It asks the service manager to run the server as a unit of its own:
+Only [`kkd`](appendix-a-glossary.md#kkd) starts the server. But the server must outlive `kkd`, so `kkd` does not run it as a child inside its own service unit. It asks the [service manager](appendix-a-glossary.md#ext-service-manager) to run the server as a unit of its own:
 
 - on macOS, a separate [launchd](https://en.wikipedia.org/wiki/Launchd) job;
 - on Linux, a separate transient [systemd](https://en.wikipedia.org/wiki/Systemd) user unit.
 
 launchd and systemd are the system services that keep background programs running. A "transient" unit is one created at run time by a command, with no unit file on disk.
 
-Some hosts have no user service manager. Many containers and [CI](appendix-a-glossary.md#ext-ci) runners are like this. There the operator runs `kkd --foreground` under a supervisor of their own choosing, and `kkd` starts the server as a detached process in its own session. ("Detached" means the process is not tied to `kkd`'s own lifetime or terminal.) On macOS reached over [SSH](appendix-a-glossary.md#ext-ssh) with no graphical login, `kkd` uses launchd's per-user domain, not the GUI one. Both modes are unproven and sit behind the same gate described next. A platform mode that fails it is unsupported. See [`kk daemon install`](09-commands.md#kk-daemon-install).
+Some hosts have no user service manager. Many containers and [CI](appendix-a-glossary.md#ext-ci) runners are like this. There the operator runs `kkd --foreground` under a supervisor of their own choosing, and `kkd` starts the server as a detached process in its own [session](appendix-a-glossary.md#ext-session). ("Detached" means the process is not tied to `kkd`'s own lifetime or terminal.) On macOS reached over [SSH](appendix-a-glossary.md#ext-ssh) with no graphical login, `kkd` uses launchd's per-user domain, not the [GUI](appendix-a-glossary.md#ext-gui) (graphical) one. Both modes are unproven and sit behind the same gate described next. A platform mode that fails it is unsupported. See [`kk daemon install`](09-commands.md#kk-daemon-install).
 
-A `kkd` crash, restart, or upgrade must not stop the server, because stopping the server ends every [thread](appendix-a-glossary.md#thread)'s [processes](appendix-a-glossary.md#ext-process). This is a proof gate, not an assumption: the test kills `kkd` under each real service manager, and in the `kkd --foreground` mode, and checks that the server and the [agents](appendix-a-glossary.md#ext-agent) keep running (see [Testing](14-testing.md)).
+A `kkd` crash, restart, or upgrade must not stop the server, because stopping the server ends every [thread](appendix-a-glossary.md#thread)'s [processes](appendix-a-glossary.md#ext-process). This is a proof gate, not an assumption. The test kills `kkd` under each real service manager, and in the `kkd --foreground` mode. It checks that the server and the [agents](appendix-a-glossary.md#ext-agent) keep running (see [Testing](14-testing.md)).
 
-`kkd` starts the server with a constructed environment: the user's login baseline of `HOME`, `USER`, `SHELL`, `PATH`, and locale. It never uses the environment of the terminal that invoked [`kk`](appendix-a-glossary.md#kk).
+`kkd` starts the server with a constructed environment: the user's login baseline of `HOME`, `USER`, `SHELL`, `PATH`, and locale (language and region settings). It never uses the environment of the terminal that invoked [`kk`](appendix-a-glossary.md#kk).
 
 - That environment holds no `REX_*` variable. Kiki does not redirect the [XDG](appendix-a-glossary.md#ext-xdg) variables (see [Path keys](#path-keys)).
 - Every [pane](appendix-a-glossary.md#ext-pane) inherits that environment. [Rex](appendix-a-glossary.md#rex) has no per-terminal environment option. Rex adds `REX_BLOCK`, which names the pane's block, and `REX_BIN_DIR`, and it puts its own directory first on `PATH` (measured).
-- A [role pane](appendix-a-glossary.md#role-pane)'s [launcher](appendix-a-glossary.md#pane-launcher) receives the thread's context variables, such as `KIKI_THREAD_ID`, through its gate, and sets them for the program it starts. For the `shell` and [`ui`](appendix-a-glossary.md#ui-role-pane) panes it also sets `REX_SERVER` to the [dedicated server](appendix-a-glossary.md#dedicated-rex-server)'s address, so a `rex` command typed there reaches kiki's server. For the [harness](appendix-a-glossary.md#harness), every `REX_*` variable is removed.
+- A [role pane](appendix-a-glossary.md#role-pane)'s [launcher](appendix-a-glossary.md#pane-launcher) receives the thread's context variables, such as `KIKI_THREAD_ID`, through its [gate](appendix-a-glossary.md#launch-gate), and sets them for the program it starts. For the `shell` and [`ui`](appendix-a-glossary.md#ui-role-pane) panes it also sets `REX_SERVER` to the [dedicated server](appendix-a-glossary.md#dedicated-rex-server)'s address, so a `rex` command typed there reaches kiki's server. For the [harness](appendix-a-glossary.md#harness), every `REX_*` variable is removed.
 - `kk attach` never starts a server.
-- `kkd` recognises a server it started by Rex's `instance_id` together with the peer identity on its `Open` `terminal_servers` row. A running server `kkd` did not start is unverified. `kkd` ends the old row, which ends its bindings and raises [`TerminalMissing`](appendix-a-glossary.md#terminalmissing), and records the new peer as `Unverified`. It provisions nothing on an unverified server. The fix is the [`replace-terminal-server`](appendix-a-glossary.md#replace-terminal-server) plan, and after it [`restart-terminal`](appendix-a-glossary.md#restart-terminal) for each thread.
+- `kkd` recognises a server it started by Rex's `instance_id` together with the peer identity (which process is at the other end of the socket) on its `Open` [`terminal_servers`](13-architecture/schema.md#tables) row. A running server `kkd` did not start is unverified. `kkd` ends the old row, which ends its bindings and raises [`TerminalMissing`](appendix-a-glossary.md#terminalmissing), and records the new peer as `Unverified`. It [provisions](13-architecture/terminal-runtime.md#provisioning) nothing on an unverified server. The fix is the [`replace-terminal-server`](appendix-a-glossary.md#replace-terminal-server) plan, and after it [`restart-terminal`](appendix-a-glossary.md#restart-terminal) for each thread.
 - An instance change where `kkd` itself started the new server, for example after a server crash, needs only `restart-terminal`. The new server starts empty, because restore is always off.
 
 ### Supported Rex versions
@@ -579,7 +585,7 @@ Rex is closed source and in preview, with no stable release. Kiki cannot fork it
 
 ### The generated Rex configuration file
 
-[Rex](appendix-a-glossary.md#rex) reads its configuration from a Lua file. Kiki generates the [dedicated server](appendix-a-glossary.md#dedicated-rex-server)'s file, `<rex_dir>/init.lua`, and owns it. [`kkd`](appendix-a-glossary.md#kkd) regenerates it immediately before every server start, so edits to it are overwritten at the next start.
+[Rex](appendix-a-glossary.md#rex) reads its configuration from a file written in Lua, a small programming language. Kiki generates the [dedicated server](appendix-a-glossary.md#dedicated-rex-server)'s file, `<rex_dir>/init.lua`, and owns it. [`kkd`](appendix-a-glossary.md#kkd) regenerates it immediately before every server start, so edits to it are overwritten at the next start.
 
 In v1 the file is empty apart from a comment. It defines:
 
@@ -601,7 +607,7 @@ rex --autostart=false server run \
 - `--autostart=false` keeps the `rex` program from starting or reaching any other server.
 - `--listen`, `--state-dir`, and `--config` keep the server's [socket](appendix-a-glossary.md#ext-unix-socket), state, and configuration inside `rex_dir`.
 - `--restore=false` turns session restore off. The server saves nothing and comes back empty after a restart (measured). Restore is turned off by this flag, not by the file, so a damaged or edited `init.lua` cannot turn it back on.
-- `--max-sessions 0` and `--max-blocks 0` remove Rex's default limits on sessions and blocks, so the number of [threads](appendix-a-glossary.md#thread) is not capped by them.
+- `--max-sessions 0` and `--max-blocks 0` remove Rex's default limits on [sessions and blocks](13-architecture/terminal-runtime.md#topology), so the number of [threads](appendix-a-glossary.md#thread) is not capped by them.
 
 Kiki never runs `rex skill setup`, Rex's installer for its own [agent](appendix-a-glossary.md#ext-agent) integration, against a managed [harness](appendix-a-glossary.md#harness)'s settings.
 
@@ -642,7 +648,7 @@ All `[ui]` keys are personal preference. They are valid in user and per-thread c
 
 ### `theme`
 
-`theme` selects the palette (the set of colors). The canonical alternates are `soft-dark` (default), `soft-light`, and `high-contrast`. Unknown theme values warn and fall back to `soft-dark`.
+`theme` selects the palette (the set of colors). The choices are `soft-dark` (default), `soft-light`, and `high-contrast`. Unknown theme values warn and fall back to `soft-dark`.
 
 ### `shell_pane_position`
 
@@ -651,7 +657,7 @@ All `[ui]` keys are personal preference. They are valid in user and per-thread c
 - `below` (horizontal split below the [agent](appendix-a-glossary.md#ext-agent) [pane](appendix-a-glossary.md#ext-pane), default); or
 - `right` (vertical split to the right of the agent pane).
 
-Unknown values warn and fall back to `below`. The `shell` [role pane](appendix-a-glossary.md#role-pane) (see [shell pane](appendix-a-glossary.md#shell-pane)) always lives in the same window (tab) as the `agent` pane; routing it to a separate window is intentionally omitted.
+Unknown values warn and fall back to `below`. The `shell` [role pane](appendix-a-glossary.md#role-pane) (see [shell pane](appendix-a-glossary.md#shell-pane)) always lives in the same [window (tab)](appendix-a-glossary.md#ext-tab) as the `agent` pane; on purpose, no setting moves it to a separate window.
 
 ### The `ui_pane*` keys
 
@@ -659,13 +665,13 @@ The `ui_pane*` keys replace the former persistent-sidebar keys. The [kiki client
 
 ### When role-pane keys apply
 
-Role-pane keys are `lifecycle` keys. They apply when kiki provisions a [terminal group](appendix-a-glossary.md#terminal-group):
+Role-pane keys are `lifecycle` keys. They apply when kiki [provisions](13-architecture/terminal-runtime.md#provisioning) a [terminal group](appendix-a-glossary.md#terminal-group):
 
 - at `kk new`;
 - at `kk reopen`;
 - when a `kk repair` plan restarts a [thread](appendix-a-glossary.md#thread)'s terminal after a terminal-runtime restart.
 
-`kk switch` performs no terminal mutation. So it never applies these keys and never re-creates a [pane](appendix-a-glossary.md#ext-pane) the user closed. A user who wants another [shell](appendix-a-glossary.md#ext-shell) opens a split, which is a [`user` pane](appendix-a-glossary.md#user-pane).
+[`kk switch`](09-commands.md#kk-switch) performs no terminal mutation. So it never applies these keys and never re-creates a [pane](appendix-a-glossary.md#ext-pane) the user closed. A user who wants another [shell](appendix-a-glossary.md#ext-shell) opens a split, which is a [`user` pane](appendix-a-glossary.md#user-pane).
 
 The full lifecycle, degradation, and authority semantics for the [shell pane](appendix-a-glossary.md#shell-pane) live in [Interface · Shell pane](10-interface/spec.md#shell-pane).
 

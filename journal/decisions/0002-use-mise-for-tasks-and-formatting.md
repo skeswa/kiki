@@ -19,8 +19,8 @@ without the documentation dependencies installed.
 
 ## Why
 
-Swingset gives contributors one command interface and reproducible formatting
-independent of the application environment. Kiki's previous Bun-only formatter
+Swingset gives contributors one set of commands. Its formatting gives the same
+result on every machine and does not depend on the application's own setup. Kiki's previous Bun-only formatter
 was tied to site dependencies, and [CI](../../docs/reference/book/appendix-a-glossary.md#ext-ci) did not check its output.
 
 ## Alternatives and consequences

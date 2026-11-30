@@ -5,14 +5,18 @@ import { computed } from "vue";
 const { page, frontmatter } = useData();
 
 /**
- * Breadcrumb model: `<root> / <leaf>`, e.g. "reference / chapter 01".
+ * Builds the breadcrumb, the small line above a page that says where it is
+ * in the site: `<root> / <leaf>`, e.g. "reference / chapter 01".
  *
- * Resolution order:
- * 1. `crumb: false` in frontmatter hides the breadcrumb.
- * 2. `crumb: "root / leaf"` in frontmatter overrides it verbatim.
- * 3. Book chapters (`reference/book/NN-*`) render "reference / chapter NN".
- * 4. Any other page renders its top-level section as the root and its
- *    slug (dashes → spaces) as the leaf; section indexes get no leaf.
+ * The first rule that fits wins:
+ * 1. `crumb: false` in the page's frontmatter hides the breadcrumb.
+ *    (Frontmatter is the settings block at the top of a page. See
+ *    https://vitepress.dev/guide/frontmatter.)
+ * 2. `crumb: "root / leaf"` in the frontmatter is used exactly as written.
+ * 3. Book chapters (`reference/book/NN-*`) show "reference / chapter NN".
+ * 4. Any other page shows its top-level section as the root and the last
+ *    part of its path (dashes → spaces) as the leaf. The index page of a
+ *    section gets no leaf.
  */
 const crumb = computed(() => {
   const override = frontmatter.value.crumb;

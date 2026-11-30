@@ -1,20 +1,22 @@
 import type { DefaultTheme } from "vitepress";
 
 /**
- * Renders a chapter number as a dimmed prefix in the sidebar and pager.
- * The literal space keeps the accessible name readable ("01 orientation")
- * wherever the text is flattened, e.g. screen readers and search.
+ * Shows a chapter number in dim text before its title, in the sidebar and
+ * in the previous/next links. The space between them matters where the tags
+ * are dropped, such as in screen readers and search. It keeps the
+ * [accessible name](https://developer.mozilla.org/en-US/docs/Glossary/Accessible_name)
+ * (the label those tools read) as "01 orientation" and not "01orientation".
  */
 const ch = (no: string, title: string) => `<span class="ch-no">${no}</span> ${title}`;
 
 /**
- * Sidebars are keyed by path prefix so future non-book sections (e.g. a
- * standalone guide under /guide/) can ship their own sidebar without
- * touching the reference book's. Unnumbered pages skip the ch() helper.
+ * Each sidebar is chosen by the start of the page's path. A later section
+ * outside the book, such as a guide under /guide/, can have its own sidebar
+ * without changing this one. Pages without a number skip ch().
  *
- * The whole book nests under one "the reference" root so every part —
- * coordination core, surfaces, implementation, appendices — visibly
- * belongs to the reference rather than reading as sibling sections.
+ * The whole book sits under one "the reference" heading. This shows that
+ * every part (coordination core, surfaces, implementation, appendices)
+ * belongs to the reference and is not a separate section beside it.
  */
 const referenceSidebar: DefaultTheme.SidebarItem[] = [
   {

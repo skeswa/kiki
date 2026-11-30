@@ -18,7 +18,7 @@ explicit checkpoints, and it is still never the [live head](../../docs/reference
 [expected target](../../docs/reference/book/appendix-a-glossary.md#expected-bookmark-target) between placements. Kiki keeps
 four facts apart:
 
-1. **Placement history.** Each explicit checkpoint appends an immutable row:
+1. **Placement history.** Each explicit checkpoint appends an [immutable](../../docs/reference/book/appendix-a-glossary.md#ext-immutable) row:
    the exact [commit](../../docs/reference/book/appendix-a-glossary.md#ext-commit), change, and operation where kiki put the bookmark.
 2. **[Native successor](../../docs/reference/book/appendix-a-glossary.md#native-successor) tracking.** Sometimes jj itself
    carries the bookmark to a rewrite successor of the expected commit. When

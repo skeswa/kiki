@@ -14,9 +14,9 @@ Do not store [credentials](../../docs/reference/book/appendix-a-glossary.md#ext-
 
 ## Existing Herdr evidence
 
-These captures remain at their published download paths. Their source checkout
-and tested executable were different revisions; read the investigation before
-drawing a compatibility conclusion. A new run must not overwrite these files.
+These captures remain at their published download paths. The source code that was read and the program that was tested were different
+versions. So read the investigation before you conclude that some version
+works. A new run must not overwrite these files.
 
 | Recorded | Evidence | Investigation |
 | --- | --- | --- |

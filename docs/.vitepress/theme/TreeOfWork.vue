@@ -2,13 +2,16 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 /**
- * A play-once, deterministic animation contrasting serial work (one lane,
- * context switches) with kiki's tree (parallel threads, follows, cascade,
- * close-and-fold). One clock drives everything: `t` is seconds into a
- * DURATION-second run, and every element derives its state from thresholds
- * on `t`. CSS transitions do the easing; there is no per-element keyframe
- * code. A replay button resets the clock; the reset fades only the drawn
- * content, never the frame around it.
+ * An animation that plays once, the same way every time. It compares two
+ * ways of working: one job at a time (one lane, with context switches) and
+ * kiki's tree (parallel threads, follows, cascade, close-and-fold). For
+ * these words, see docs/reference/book/appendix-a-glossary.md.
+ *
+ * One clock drives everything: `t` is the number of seconds into a run that
+ * lasts DURATION seconds. Each element compares `t` with fixed times to
+ * decide how it looks. CSS transitions smooth the changes, so no element
+ * has its own keyframe code. A replay button resets the clock. The reset
+ * fades only what is drawn, never the frame around it.
  */
 const DURATION = 16;
 
@@ -19,7 +22,7 @@ const reduced = ref(false);
 let timer: ReturnType<typeof setInterval> | undefined;
 let resetTimers: number[] = [];
 
-// The clock runs below real time so the tree's growth is easy to follow.
+// The clock runs slower than real time so the tree's growth is easy to follow.
 const SPEED = 0.8;
 
 function startClock() {
@@ -48,8 +51,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer);
-  // Cancel any in-flight reset so a replay can't restart the clock (and
-  // leak its interval) after the component is gone.
+  // Cancel a reset that is still under way. Otherwise a replay could restart
+  // the clock after the component is gone, and its timer would never stop.
   for (const id of resetTimers) window.clearTimeout(id);
   resetTimers = [];
 });
@@ -90,7 +93,7 @@ const laneCommits = [
 
 // Each thread keeps one color across both panels: kiki green for auth,
 // sky for billing, lavender for search, and a lighter green for auth's
-// child so the lineage reads at a glance. `x` left-aligns the label
+// child so it is easy to see which came from which. `x` left-aligns the label
 // under that job's first commit, and `at` is that commit's time — the
 // label appears with the dot it names.
 const jobs = [
@@ -995,7 +998,7 @@ function dotState(branch: (typeof branches)[number]): string {
 }
 
 /* The word under the roaming marker: what you're doing at this tip.
-   Scoped under .you to outrank the `.you text` base styling. */
+   Written under .you so that it wins over the general `.you text` style. */
 .you .you-state {
   font-size: 8px;
   fill: rgba(230, 240, 235, 0.55);

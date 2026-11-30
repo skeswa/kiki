@@ -18,7 +18,7 @@ Rejected. kiki provides [thread](../appendix-a-glossary.md#thread)-aware [porcel
 
 Rejected. [Transcript](../appendix-a-glossary.md#thread-transcript) prose is locally stored and often contains sensitive or dead-end context. Publishing and auto metadata features must not consume it (see the [no-publication rule](../appendix-a-glossary.md#no-publication-rule)).
 
-Consented [catch-up](../appendix-a-glossary.md#catch-up) or transcript-[MCP](https://modelcontextprotocol.io/) output to a configured model provider is a separate, explicitly disclosed egress boundary. It needs a thread/provider/purpose-bound grant.
+Consented [catch-up](../appendix-a-glossary.md#catch-up) or transcript-[MCP](https://modelcontextprotocol.io/) output to a configured model provider is a separate, explicitly disclosed egress boundary (a point where data leaves the machine). It needs a thread/provider/purpose-bound [grant](../06-transcript.md#provider-egress-consent).
 
 ## General-purpose hook dispatcher in v1
 
@@ -30,27 +30,35 @@ Rejected. The [managed workspace](../appendix-a-glossary.md#workspace)'s [`@`](.
 
 ## Arbitrary owned-stack DAGs in v1
 
-Rejected. V1 explicitly [rebases](../appendix-a-glossary.md#ext-rebase) only a provable single-parent chain from [synchronized base](../appendix-a-glossary.md#synchronized-base) to [thread head](../appendix-a-glossary.md#thread-head) (the [owned stack](../appendix-a-glossary.md#owned-stack)). [Merge commits](../appendix-a-glossary.md#ext-merge), foreign [descendants](../appendix-a-glossary.md#ext-ancestor), or multiple roots become [`TopologyDiverged`](../appendix-a-glossary.md#topologydiverged). Kiki does not infer a broader source [revset](https://docs.jj-vcs.dev/latest/revsets/).
+Rejected. V1 explicitly [rebases](../appendix-a-glossary.md#ext-rebase) only a provable single-parent chain from [synchronized base](../appendix-a-glossary.md#synchronized-base) to [thread head](../appendix-a-glossary.md#thread-head) (the [owned stack](../appendix-a-glossary.md#owned-stack)). [Merge commits](../appendix-a-glossary.md#ext-merge), foreign [descendants](../appendix-a-glossary.md#ext-ancestor), or multiple roots become [`TopologyDiverged`](../appendix-a-glossary.md#topologydiverged). Kiki does not guess a broader source [revset](https://docs.jj-vcs.dev/latest/revsets/).
 
-Note added 2026-11-16: the chain starts just after the synchronized base. The base itself is not on the owned chain. See [Checkpoint target and relationship](../13-architecture/op-log-watcher.md#checkpoint-target-and-relationship).
+Note added 2026-11-16: the chain starts just after the synchronized base. The base itself is not on the [owned chain](../appendix-a-glossary.md#owned-chain). See [Checkpoint target and relationship](../13-architecture/op-log-watcher.md#checkpoint-target-and-relationship).
 
 ## Mirrored audit sinks and tamper-evident chaining
 
 Rejected for v1. Each parseable attempt has exactly one authoritative [SQLite](https://www.sqlite.org/) destination:
 
-- the target repo's `audit_log` when its repo resolves;
-- otherwise the user database's `user_audit_log`.
+- the target repo's [`audit_log`](../13-architecture/schema.md#publishing-config-credentials-and-approvals) when its repo resolves;
+- otherwise the user database's [`user_audit_log`](../13-architecture/schema.md#tables).
 
-Two additions were considered: mirroring the same attempt to [JSONL](https://jsonlines.org/) or both databases, and adding [hash](https://en.wikipedia.org/wiki/Cryptographic_hash_function) chaining. They would create another consistency protocol without defending against the documented same-UID threat model.
+Two additions were considered: mirroring the same attempt to [JSONL](https://jsonlines.org/) or both databases, and adding [hash](https://en.wikipedia.org/wiki/Cryptographic_hash_function) chaining (each row carries the hash of the row before it). They would create another consistency protocol without defending against the documented same-[UID](../appendix-a-glossary.md#ext-uid) threat model (a hostile process run by the same user).
 
 ## Blanket `--yes` and other approval shortcuts
 
-Rejected, and still rejected. A blanket `--yes` flag, confirmation piped in on [standard input](../appendix-a-glossary.md#ext-standard-streams), approval through an [environment variable](../appendix-a-glossary.md#ext-environment-variable), approval by an ordinary config key, and a reusable approval token would each let any caller skip the plan-bound approval. An [agent](../appendix-a-glossary.md#ext-agent) could use them by accident.
+Rejected, and still rejected. Each of these shortcuts would let any caller skip the [plan-bound approval](../04-authority.md#two-phase-foreground-approval):
 
-Note added 2026-11-17: kiki must now run [headless](../appendix-a-glossary.md#headless), with no human present. The supported path for unattended approval is an activated [automation policy](../04-authority.md#automation-policy). It differs from the shortcuts above in three ways. The owner writes rules that name the caller, the operation, and the accepted [risk labels](../04-authority.md#risk-labels). The policy does nothing until the enrolled presenter or the [Admin credential](../appendix-a-glossary.md#bootstrap-admin-credential) activates it. Each approval it gives is still single-use and bound to one exact plan.
+- a blanket `--yes` flag;
+- confirmation piped in on [standard input](../appendix-a-glossary.md#ext-standard-streams);
+- approval through an [environment variable](../appendix-a-glossary.md#ext-environment-variable);
+- approval by an ordinary config key;
+- a reusable approval [token](../appendix-a-glossary.md#ext-credential).
+
+An [agent](../appendix-a-glossary.md#ext-agent) could use them by accident.
+
+Note added 2026-11-17: kiki must now run [headless](../appendix-a-glossary.md#headless), with no human present. The supported path for unattended approval is an activated [automation policy](../04-authority.md#automation-policy). It differs from the shortcuts above in three ways. The owner writes rules that name the caller, the operation, and the accepted [risk labels](../04-authority.md#risk-labels). The policy does nothing until the [enrolled presenter](../appendix-a-glossary.md#approvalpresenter) or the [Admin credential](../appendix-a-glossary.md#bootstrap-admin-credential) activates it. Each approval it gives is still single-use and bound to one exact plan.
 
 ## Automatic transcript redaction
 
-Rejected for v1. Heuristic or model-based redaction creates false confidence. It may also erase the context recall is meant to preserve. Kiki discloses [provider egress](../appendix-a-glossary.md#provider-egress) and asks for consent instead.
+Rejected for v1. Heuristic (rule-of-thumb) or model-based redaction creates false confidence. It may also erase the context recall is meant to preserve. Kiki discloses [provider egress](../appendix-a-glossary.md#provider-egress) and [asks for consent](../06-transcript.md#provider-egress-consent) instead.
 
 Note added 2026-11-17: on a host with no human, that consent can come from an activated [automation policy](../04-authority.md#automation-policy) rule that names both the purpose and the provider. No wildcard rule and no plain config key can grant it.

@@ -10,8 +10,9 @@ let seq = 0;
 
 onMounted(async () => {
   const { default: mermaid } = await import("mermaid");
-  // Mermaid measures text while laying out nodes; wait for the site's
-  // webfont so those measurements match what actually renders.
+  // Mermaid (https://mermaid.js.org/) measures text while it places the
+  // boxes of a diagram. Wait until the site's font has loaded, so those
+  // measurements match the text the reader sees.
   await document.fonts.ready;
   mermaid.initialize({
     startOnLoad: false,
@@ -60,10 +61,10 @@ onMounted(async () => {
   height: auto;
 }
 
-/* Mermaid measures labels outside VitePress's .vp-doc styles, but the
-   rendered labels sit inside them, where `.vp-doc p` inflates line-height
-   and margins beyond what mermaid measured — clipping label text. Match
-   the measurement styles exactly. */
+/* Mermaid measures each label where VitePress's .vp-doc styles do not
+   apply, but the finished label sits where they do. There `.vp-doc p`
+   makes line-height and margins larger than mermaid measured, so label
+   text gets cut off. Use the same styles that mermaid measured with. */
 .kiki-mermaid :deep(svg p),
 .kiki-mermaid :deep(svg span) {
   line-height: normal;

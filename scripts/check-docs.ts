@@ -243,8 +243,9 @@ for (const file of files) {
     }
   }
 
-  // Historical records may quote superseded contracts. Check their links,
-  // but do not rewrite history to satisfy the current product vocabulary.
+  // Journal records describe the past, so they may quote rules that have
+  // since been replaced. Check their links, but do not force them to use
+  // today's product words.
   if (displayFile.startsWith("journal/")) continue;
 
   const staleContracts: Array<{ pattern: RegExp; message: string }> = [
