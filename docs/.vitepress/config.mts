@@ -55,7 +55,7 @@ export default defineConfig({
   title: "kiki",
   titleTemplate: ":title · kiki",
   description:
-    "Give every coding agent its own thread with kiki, a background program that coordinates jj, Rex, agent harnesses, and GitHub.",
+    "Give every coding agent its own thread with kiki, a command that coordinates jj, Rex, and agent harnesses on one Mac.",
   base,
   cleanUrls: true,
   rewrites: {

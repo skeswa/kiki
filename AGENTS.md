@@ -5,10 +5,10 @@
 The canonical contract for what this repo is building lives in the reference book under `docs/reference/book/`. Start at `docs/reference/README.md` for navigation, then read in this order based on what you're doing:
 
 - For behavior questions (what does `kk x` do?): `docs/reference/book/02-invariants.md` first, then the relevant chapter in `docs/reference/book/`.
-- For structure questions (which crate, which sqlite table, which gRPC method, how the terminal runtime is driven?): `docs/reference/book/13-architecture/`.
+- For structure questions (which module, which SQLite table, how Rex and the harnesses are driven?): `docs/reference/book/13-architecture/`.
 - For "why is it this way?": `journal/decisions/README.md` for the numbered decision log and links to earlier book rationale.
 - For investigations, supporting evidence, and reproduction tools: `journal/README.md`.
-- For deferred surfaces (v2 MCP substrate, etc.): `docs/reference/book/16-roadmap.md`.
+- For what comes after v1: `docs/reference/book/16-roadmap.md`.
 - For terminology: `docs/reference/book/appendix-a-glossary.md`.
 - For product intent and v1 scope: `docs/reference/book/00-abstract.md`, `docs/reference/book/01-orientation.md`, and `docs/reference/book/appendix-b-user-stories.md`.
 
@@ -48,42 +48,33 @@ in **each section**, not only the first use in the document. Be generous.
 ## What kiki coordinates
 
 kiki (binary `kk`) coordinates jujutsu (jj), Rex terminals, and coding agents
-(Claude Code and Codex in v1). GitHub CLI (`gh`) support comes later. Each
-thread is a named line of work with a managed jj workspace. Its live head is
-that workspace's `@`. Its bookmark points to an explicit checkpoint and represents the thread for
-publication. Kiki tracks that checkpoint through jj's native rewrite successors.
+(Claude Code and Codex). V1 serves one developer on one Mac. Each thread is a
+named line of work: a jj workspace, a Rex session, an agent conversation, and a
+chain of revisions. Its `thread_id` never changes.
 
-Each thread has one Rex session, called a terminal group, on a dedicated kiki
-Rex server. Rex owns the terminals. Kiki's own client (`kk attach`) is the
-terminal UI that people use to see and type into them. Kiki owns thread
-identity and decides when an agent is ready or files are safe to delete; Rex
-ids, labels, and replies cannot establish those facts.
+A child thread sits on its parent's newest finished revision: below `@`, with a
+description. When the parent finishes another, kiki saves the child's edits,
+moves the child at a safe moment, and tells its agent with a note that may be
+repeated. Kiki never blocks a tool call. It never loses an uncommitted edit.
 
-Threads can follow other threads. Managed sessions reserve the pre-tool hook
-boundary exclusively for kiki. During reconciliation, kiki blocks the whole
-triggering tool batch: Claude Code's parallel batch or a proven-serial Codex
-version's single-call batch. Only a later model turn can acknowledge delivery.
-Users can still run `jj`, `gh`, and native Rex operations directly. Ambiguous
-external changes to thread projections require repair.
+Threads are autonomous by default. An agent may manage the threads it started,
+under a cap. `kk close` folds a helper's work into its parent, through checks and
+approvals. Kiki notices when work lands on trunk, moves the threads above it, and
+moves finished workspaces to a trash folder.
 
-The planned Cargo workspace has four crates:
+There is no daemon. Every command and hook first catches up with jj and Rex.
+`kk watch` is a disposable background loop that does the same. All of kiki's own
+state is in one SQLite database, `~/.local/share/kiki/state.db`. Rex owns the
+terminals, and Rex.app draws them. Rex ids and replies never prove that a process
+ended or that an agent is idle.
 
-- `kiki-core`: shared types, traits, protocol definitions, and migrations, with
-  no input or output of its own;
-- `kkd`: the daemon;
-- `kk`: the command line and the terminal UI; and
-- `kk-hook`: the small program that harness hooks run.
-
-Local clients
-call `kkd` through gRPC over `~/.config/kiki/kkd.sock`. State lives in
-`~/.config/kiki/state.db` for the cross-repo registry and
-`~/.config/kiki/repos/<repo_id>/state.db` for each repo's runtime. Remote
-clients will need a separate transport and authentication contract.
+Harness and Rex.app behavior in the book comes from reading documentation. It is
+unproven until the probe in `docs/reference/book/15-build-sequencing.md` passes.
 
 ## Implementation language
 
 The [architecture](docs/reference/book/13-architecture/crates.md) calls for
-Rust. The current bootstrap is Bun and TypeScript (`package.json`,
+Rust, in one Cargo package. The current bootstrap is Bun and TypeScript (`package.json`,
 `tsconfig.json`, and the placeholder `index.ts`). Before writing application
 code, point out this difference to the user and state which language you plan
 to use. Do not choose a language without explaining that choice.
@@ -193,8 +184,8 @@ restore over, or rewrite someone else's work to organize your own changes.
 
 Follow the [testing chapter](docs/reference/book/14-testing.md#end-to-end-first).
 
-- Write a very fast end-to-end test first. It runs the real `kk`, `kkd`, gRPC,
-  SQLite, and jj, and checks what a user could observe. Fake a part only when
+- Write a very fast end-to-end test first. It runs the real `kk`, SQLite,
+  files, hooks, and jj, and checks what a user could observe. Fake a part only when
   the real one is slow, needs a network, account, or money, or cannot show the
   case on demand.
 - Aim for 1 second per test and 30 seconds for the whole fast suite. Run in

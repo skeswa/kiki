@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 /**
  * An animation that plays once, the same way every time. It compares two
  * ways of working: one job at a time (one lane, with context switches) and
- * kiki's tree (parallel threads, follows, cascade, close-and-fold). For
+ * kiki's tree (parallel threads, a child, the cascade, and landing). For
  * these words, see docs/reference/book/appendix-a-glossary.md.
  *
  * One clock drives everything: `t` is the number of seconds into a run that
@@ -253,7 +253,7 @@ const youStops: Array<[number, keyof typeof laneById]> = [
   [7.4, "auth"], // back to auth…
   [8.4, "authui"], // …and branch auth-ui off it
   [10.6, "billing"], // billing again
-  [12.6, "auth"], // auth is done: close it
+  [12.6, "auth"], // auth is done: land it
   [13.8, "search"], // on to the next thing
 ];
 
@@ -274,7 +274,7 @@ const youVisible = computed(() => t.value >= 1.9);
 // What "you" are doing at the tip you're visiting. Agents make most of
 // the revisions; you drop one in occasionally (the pale-ringed commits,
 // timed to land while you're on that lane) and otherwise watch, answer,
-// or close.
+// or land.
 const youCommitWindows: Array<[keyof typeof laneById, number]> = [
   ["auth", 2.2],
   ["billing", 4.1],
@@ -284,7 +284,7 @@ const youCommitWindows: Array<[keyof typeof laneById, number]> = [
 const youState = computed(() => {
   const lane = youLane.value;
   if (lane === "search" && searchBlocked.value) return "answering";
-  if (lane === "auth" && t.value >= 12.6 && t.value < 13.8) return "closing";
+  if (lane === "auth" && t.value >= 12.6 && t.value < 13.8) return "landing";
   for (const [k, at] of youCommitWindows) {
     if (k === lane && t.value >= at - 0.6 && t.value < at + 0.5) return "committing";
   }
@@ -295,8 +295,8 @@ const rightCaption = computed(() => {
   if (t.value < 5.2) return "agents drive · sometimes you commit, sometimes you watch";
   if (t.value < 7.2) return "search needs you · the rest keep working";
   if (t.value < 9.6) return "you branch auth-ui off auth, live";
-  if (t.value < 12.5) return "one rebase onto main · the cascade does the rest";
-  if (t.value < 14.6) return "kk close: auth folds into main · auth-ui reroots there";
+  if (t.value < 12.5) return "main moves · the cascade carries each thread";
+  if (t.value < 14.6) return "auth lands on main · auth-ui moves there";
   return "every thread moved in the same sixteen seconds";
 });
 
@@ -316,7 +316,7 @@ function dotState(branch: (typeof branches)[number]): string {
     <figure
       class="tow-fig"
       role="img"
-      aria-label="Animation, played once, contrasting two ways of working. Without kiki: one lane where auth, billing, and search take turns, separated by costly context switches, with your attention pinned to the lane. With kiki: a revision tree where three threads and a child thread grow in parallel while agents make most of the revisions and a marker labeled you rides the tip of whichever thread it attends — mostly watching, sometimes dropping in a revision of its own (drawn as pale-ringed dots), answering the thread that needs a human, branching a child thread, and closing a finished thread. After one rebase onto the moving main, kiki's cascade carries every following thread forward, and closing the finished auth thread folds its work into main while its child thread auth-ui reroots onto main and keeps going."
+      aria-label="Animation, played once, contrasting two ways of working. Without kiki: one lane where auth, billing, and search take turns, separated by costly context switches, with your attention pinned to the lane. With kiki: a revision tree where three threads and a child thread grow in parallel while agents make most of the revisions and a marker labeled you rides the tip of whichever thread it attends — mostly watching, sometimes dropping in a revision of its own (drawn as pale-ringed dots), answering the thread that needs a human, branching a child thread, and landing a finished thread. When main moves, kiki's cascade carries every thread forward. Then the finished auth thread lands on main, while its child thread auth-ui moves onto main and keeps going."
     >
       <div class="tow-stack" aria-hidden="true">
         <div class="tow-panel">

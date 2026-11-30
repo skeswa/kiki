@@ -29,18 +29,18 @@ const states: ThreadState[] = [
     active: "bug",
   },
   {
-    command: "kk new add-tests --follows payment-refactor",
-    note: "kiki records that one thread follows the other",
+    command: "kk new add-tests --base payment-refactor",
+    note: "a child starts from its parent's finished work",
     payment: "● working",
     tests: "● working",
     bug: "● working",
     active: "tests",
   },
   {
-    command: "# payment-refactor amends an ancestor",
-    note: "kiki waits for add-tests to reach a safe boundary",
+    command: "# payment-refactor finishes a revision",
+    note: "kiki waits for a safe moment in add-tests",
     payment: "✓ done",
-    tests: "◐ reconciling",
+    tests: "↻ updating",
     bug: "● working",
     active: "tests",
   },
@@ -50,56 +50,52 @@ const principles = [
   [
     "01",
     "keep using your tools",
-    "Keep using jj, gh, and Rex as you always have. kiki reacts; it does not intercept or wrap them.",
+    "Keep using jj, gh, and Rex as you always have. kiki notices what changed; it does not wrap them.",
   ],
   [
     "02",
-    "trust human prose",
-    "The moment a human writes their own description, kiki steps off. Permanently.",
+    "never lose an edit",
+    "kiki must save an agent's edits before it moves files, then check that every byte is still there.",
   ],
   [
     "03",
-    "one stable contract; many UIs",
-    "The command line (CLI) and the text interface (TUI) use the same gRPC service and follow the same access rules.",
+    "no screen required",
+    "Every action in the text interface (TUI) is also a command. Agents keep working with no window open.",
   ],
   [
     "04",
-    "report uncertain state",
-    "When kiki cannot determine the next action, it stops and asks for a human decision.",
+    "never guess",
+    "When kiki cannot tell what is safe, it waits, shows the problem, and lists the choices.",
   ],
   [
     "05",
-    "no resource policing",
-    "Concurrent agents, model spend, and laptop CPU remain your decisions, made with your tools.",
+    "autonomous, with limits",
+    "Agents may start and close their own helpers. A cap limits how many run, and some actions are only yours.",
   ],
   [
     "06",
-    "explicit egress",
-    "Local transcripts never become pull request text. Sending text to a model provider requires your consent for that exact purpose.",
+    "nothing sent by default",
+    "kiki pushes code or opens a pull request only where you turned that on. It has no login of its own.",
   ],
 ];
 
 const roadmap = [
   [
     "v1",
-    "the acceptance slice",
-    "Create and recover threads, coordinate updates along straight chains of revisions, tell agents about them safely, and repair mismatches.",
+    "one developer, one Mac",
+    "Start threads, update stacked work safely, let agents split up a job, land the result, and clean up.",
   ],
   [
-    "v1.x",
-    "workflow completion",
-    "Stacked publishing, transcript catch-up, the overlay TUI, GitHub polling, and auto-archive.",
+    "next",
+    "more places to run",
+    "Servers with no login, Linux, kiki's own terminal client, and viewing over SSH.",
   ],
   [
-    "v2",
-    "more integrations",
-    "Cross-thread messaging, further harness adapters, native macOS UI, and direct GitHub APIs.",
+    "later",
+    "more ways to work",
+    "Remote access, policy rules, conversation search, drafted descriptions, and MCP (a way for agents to use tools).",
   ],
-  [
-    "v3+",
-    "further out",
-    "jj's own library (jj-lib) inside the daemon (kkd), a web dashboard, and cross-repository coordination.",
-  ],
+  ["no", "not planned", "Windows, and sandboxing agents."],
 ];
 
 const step = ref(0);
@@ -118,14 +114,14 @@ onBeforeUnmount(() => clearInterval(timer));
 <template>
   <main class="kiki-home">
     <section class="home-hero" aria-labelledby="hero-title">
-      <p class="eyebrow">// a background coordinator</p>
+      <p class="eyebrow">// a coordinator for coding agents</p>
       <h1 id="hero-title">
         Multi-threaded coding<br />with AI agents,<br />
         <SlotCycle
           :phrases="[
             'in separate workspaces.',
             'with linked threads.',
-            'with tracked dependencies.',
+            'with safe updates.',
             'in parallel.',
           ]"
         />
@@ -133,9 +129,8 @@ onBeforeUnmount(() => clearInterval(timer));
       <p class="hero-deck">
         One workflow for several pieces of code and several agents at once. kiki ties
         <a href="https://github.com/jj-vcs/jj">jujutsu (jj)</a>,
-        <a href="https://www.superlogical.com/rex/docs/installation">Rex</a>, agent harnesses (the
-        programs that run coding agents), and the GitHub CLI together behind a single command:
-        <strong>kk</strong>.
+        <a href="https://www.superlogical.com/rex/docs/installation">Rex</a>, and agent harnesses
+        (the programs that run coding agents) together behind a single command: <strong>kk</strong>.
       </p>
       <div class="hero-actions">
         <a class="button primary" :href="withBase('/reference/')">read the reference →</a>
@@ -179,8 +174,8 @@ onBeforeUnmount(() => clearInterval(timer));
         </p>
         <p>
           A refactor may have separate tasks for tests and callers. When the shared code changes,
-          those tasks need updated files and an explanation of what moved. Kiki tracks the
-          dependencies and coordinates those updates.
+          those tasks need updated files and an explanation of what moved. Kiki is designed to track
+          what depends on what and to make those updates.
         </p>
         <p>The design is written. Implementation has not started.</p>
       </div>
@@ -190,9 +185,9 @@ onBeforeUnmount(() => clearInterval(timer));
       <header>
         <p id="thread-title" class="eyebrow">02 / the thread</p>
         <p>
-          A named line of work with a live jj head (its newest commit), a workspace (its own files),
-          a terminal group (its own terminals), and an agent. Each thread edits its own files and
-          can follow related threads.
+          A named line of work with a chain of jj revisions, a workspace (its own files), a terminal
+          group (its own terminals), and an agent. Each thread edits its own files and can follow a
+          parent thread.
         </p>
       </header>
       <div class="thread-demo">
@@ -214,7 +209,7 @@ onBeforeUnmount(() => clearInterval(timer));
               class="test-card"
               :class="{
                 active: states[step].active === 'tests',
-                reconciling: states[step].tests.includes('◐'),
+                reconciling: states[step].tests.includes('↻'),
               }"
             >
               <div>
@@ -232,10 +227,10 @@ onBeforeUnmount(() => clearInterval(timer));
         </div>
         <p class="demo-note">// {{ states[step].note }}</p>
         <p class="thread-explainer">
-          When an earlier revision is changed, jj rewrites the later revisions built on it, in the
-          repository. kiki waits for a <strong>safe boundary</strong> before it updates the thread’s
-          files to match and tells the agent. It does not change files mid-edit. If it is unclear
-          how the revisions relate, kiki stops for a human decision.
+          A child thread follows its parent’s finished revisions, never half-written work. kiki
+          waits for a <strong>safe moment</strong>, between an agent’s steps, before it updates the
+          child’s files and gives the agent a short note. It saves every edit first. If a thread’s
+          history has an odd shape, kiki stops and shows why.
         </p>
       </div>
     </section>
@@ -248,16 +243,16 @@ onBeforeUnmount(() => clearInterval(timer));
       <div class="terminal" aria-label="Example kiki terminal session">
         <span># opt a repository in</span>
         <code><i>$</i> kk init</code>
-        <span># spawn a thread, then a child that follows it</span>
+        <span># start a thread, then a child on top of it</span>
         <code><i>$</i> kk new auth-refactor</code>
-        <code><i>$</i> kk new add-tests --follows auth-refactor</code>
+        <code><i>$</i> kk new add-tests --base auth-refactor</code>
         <code><i>$</i> kk ls</code>
-        <b>&nbsp;&nbsp;running&nbsp;&nbsp;auth-refactor&nbsp;&nbsp;—&nbsp;&nbsp;claude-code</b>
+        <b>&nbsp;&nbsp;working&nbsp;&nbsp;auth-refactor&nbsp;&nbsp;main&nbsp;&nbsp;claude-code</b>
         <b
-          >&nbsp;&nbsp;running&nbsp;&nbsp;add-tests&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;auth-refactor&nbsp;&nbsp;codex</b
+          >&nbsp;&nbsp;working&nbsp;&nbsp;add-tests&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;auth-refactor&nbsp;&nbsp;codex</b
         >
         <code><i>$</i> kk switch auth-refactor</code>
-        <code><i>$</i> kk close <span># workspace removed, revisions persist</span></code>
+        <code><i>$</i> kk close add-tests --fold <span># its work joins auth-refactor</span></code>
       </div>
     </section>
 
@@ -279,7 +274,7 @@ onBeforeUnmount(() => clearInterval(timer));
     <section id="roadmap" class="ledger-row" aria-labelledby="roadmap-title">
       <header>
         <p id="roadmap-title" class="eyebrow">05 / roadmap</p>
-        <p>The Orientation chapter defines what ships in each release.</p>
+        <p>The Orientation chapter defines what v1 includes.</p>
       </header>
       <div class="roadmap-list">
         <article v-for="item in roadmap" :key="item[0]">
@@ -314,7 +309,7 @@ onBeforeUnmount(() => clearInterval(timer));
 
     <footer class="home-footer">
       <span>MIT © 2026 Sandile Keswa</span>
-      <span>built on jj · Rex · agent harnesses · gh</span>
+      <span>for jj · Rex · agent harnesses</span>
     </footer>
   </main>
 </template>

@@ -1,227 +1,84 @@
-# Remote access through profiles
+# Remote access
 
-In kiki's design for remote access after v1, you can leave a [thread](../appendix-a-glossary.md#thread) running
-on a build machine and open its terminal from your laptop. The build machine
-keeps the files and runs the [agent](../appendix-a-glossary.md#ext-agent). Your laptop needs permission to connect.
-It can open the terminal even if you have never installed the agent's
-[harness](../appendix-a-glossary.md#harness), such as [Claude Code](../appendix-a-glossary.md#ext-claude-code) or [Codex](../appendix-a-glossary.md#ext-codex), on the laptop.
+This page is a design for [after v1](../appendix-a-glossary.md#after-v1). In [v1](../appendix-a-glossary.md#v1), [threads](../appendix-a-glossary.md#thread) and the person using them are on one Mac.
 
-v1 itself stays local. In v1, a person on another machine uses Secure Shell
-([SSH](../appendix-a-glossary.md#ext-ssh)) to reach the host (the machine that runs kiki) and runs
-[`kk attach`](../09-commands.md#kk-attach) there. The
-[kiki client](../appendix-a-glossary.md#kiki-client) then runs on the host and
-draws in that SSH session's terminal. The host keeps
-[Rex](../appendix-a-glossary.md#rex), the [hooks](../appendix-a-glossary.md#ext-hook), and the [jj](../appendix-a-glossary.md#ext-jj) [workspace](../appendix-a-glossary.md#workspace). Rex has
-its own remote transports, and kiki does not use them in v1. See
-[Terminal runtime](terminal-runtime.md#platform-scope).
+The goal: leave a thread running on a build machine, and open it from a laptop. The build machine keeps the files and runs the [agent](../appendix-a-glossary.md#ext-agent). The laptop needs only permission to connect.
+
+**This would need a server.** v1 has no permanent process to answer a request ([D-0025](https://github.com/skeswa/kiki/blob/main/journal/decisions/0025-replace-the-daemon-with-a-watcher.md)), so remote access must add one on each machine that runs threads. It must keep every [invariant](../02-invariants.md). Two decisions still guide the design: [D-0007](https://github.com/skeswa/kiki/blob/main/journal/decisions/0007-use-portable-user-defined-profiles.md) lets users define profiles, and [D-0008](https://github.com/skeswa/kiki/blob/main/journal/decisions/0008-keep-execution-and-remote-grants-on-the-host.md) keeps work and permissions on the host.
 
 ## What belongs to whom
 
-You choose a name for each [profile](../appendix-a-glossary.md#profile) and the machines where you want to use
-it. For example, a profile you call Atlas could include a desktop and a
-build machine. The desktop could also belong to another profile. Each
-window remembers which profile you selected there.
+A **host** is a machine that runs [threads](../appendix-a-glossary.md#thread). A **profile** is a named list of hosts that you choose, such as `atlas` for a desktop and a build machine. One host may be in several profiles.
 
-| Owner                                                      | What it keeps                                                                                                                                                                                                                                                                                                                                                                                                              |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| User                                                       | Each profile's name, permanent ID, and list of hosts.                                                                                                                                                                                                                                                                                                                                                                      |
-| Viewing device                                             | Its own record of pairing with each host, the hosts it knows in each profile, and the summaries it has permission to save.                                                                                                                                                                                                                                                                                                 |
-| [Execution host](../appendix-a-glossary.md#execution-host) | The kiki [daemon](../appendix-a-glossary.md#ext-daemon) (background program) for one operating system (OS) user on one machine. It manages access to its repos and [harness](../appendix-a-glossary.md#harness) accounts. It keeps the files, [processes](../appendix-a-glossary.md#ext-process), and records for its [threads](../appendix-a-glossary.md#thread). Two OS users on the same machine have separate daemons. |
-| Thread                                                     | Its permanent thread ID. The host also records the thread's [repo registration](../09-commands.md#repo-registry) and profile ID, which harness settings to use, and which history the harness may open.                                                                                                                                                                                                                    |
+| Owner          | What it keeps                                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| You            | Each profile's name, permanent id, and list of hosts                                                                                       |
+| Viewing device | Its own key for each host, and summaries it was allowed to save                                                                            |
+| Host           | Files, [processes](../appendix-a-glossary.md#ext-process), records, [harness](../appendix-a-glossary.md#harness) accounts, and permissions |
+| Thread         | Its permanent id, harness settings, and which history the harness may open                                                                 |
 
-When you set up another device, you can bring the profile ID, name, and host
-list with you. The ID stays the same if you rename the profile. If someone
-creates a second profile called Atlas, it gets its own ID. Each new device
-must pair with the hosts it wants to reach. Copying a profile leaves behind
-device keys, [access grants](#connecting-and-granting-access), harness [credentials](../appendix-a-glossary.md#ext-credential), and session history. You
-can add the new device as a host if you also want to run threads there.
+A profile keeps its id when it is renamed. Two profiles with the same name have different ids.
 
-In the first remote release, each participating repo registration (kiki's
-record that it manages a repo) belongs to one profile. If two profiles need the same project on one host, use separate
-clones. The host must reject a second profile that tries to register the same
-[jj](../appendix-a-glossary.md#ext-jj) store (the folder where jj keeps its history). A local repo stays local until its owner assigns it to a profile.
-To launch or resume an older thread remotely, the owner must first choose
-its harness settings. The host must check which history those settings allow.
+Copying a profile to a new device copies its id, name, and host list. It does not copy keys, permissions, accounts, or history. The new device must pair with each host.
 
-Keep both ends of a [follows link](../appendix-a-glossary.md#follows-edge) in the same registration. That way one
-daemon can watch both [workspaces](../appendix-a-glossary.md#workspace) and take their [locks in order](../02-invariants.md#locks-and-their-order).
+In the first remote release, each registered [repo](../appendix-a-glossary.md#ext-repository) belongs to one profile. A parent and its child stay on the same host, so one host can take their [locks](crates.md#locks) in order.
 
 ## Finding and resuming work
 
-You can list and attach to [threads](../appendix-a-glossary.md#thread) from outside a checkout (a folder with
-the project's files). For example,
-`kk --profile atlas ls` would list the threads you can see in Atlas, and
-`kk --profile atlas attach billing` would open the billing thread. These
-commands illustrate the planned interface. If two threads match, show the
-host and repo for each and ask which one to open. Remember the verified
-[daemon](../appendix-a-glossary.md#ext-daemon), repo ID, and thread ID for that choice. A [Git](../appendix-a-glossary.md#ext-git) URL, display name,
-network address, or restored [pane](../appendix-a-glossary.md#ext-pane) cannot identify the thread.
+You could list threads from any folder, for example with `kk --profile atlas ls`. If two [threads](../appendix-a-glossary.md#thread) match a name, kiki shows the host and repo of each and asks. A [Git](../appendix-a-glossary.md#ext-git) address, a display name, or a network address never identifies a thread.
 
-A window shows search results, recent threads, saved summaries, and live
-updates for its selected profile. If a reply from Atlas arrives after you
-switch [profiles](../appendix-a-glossary.md#profile), discard it. Notifications from another profile require
-your opt-in. An [agent](../appendix-a-glossary.md#ext-agent) keeps its thread's permissions when you switch views.
-Adding a host to your profile gives the agent no right to send work there.
+Each window shows one profile at a time. A late reply from another profile is thrown away.
 
-If the build machine sleeps, show the last summary you had permission to
-see and the time the host reported it. Changes must wait until the host is
-reachable. When you reconnect, the host checks access again. If the viewer
-missed events, it reads the current state from the host. Attaching opens
-the terminal currently [bound](../appendix-a-glossary.md#terminal-binding) to the thread and moves only
-[your view](../appendix-a-glossary.md#caller-local-focus). If the
-host rebooted, show whether the thread needs [repair](../03-threads.md#projection-divergence-and-repair). Losing a connection
-never transfers ownership. The host's daemon still checks OS [processes](../appendix-a-glossary.md#ext-process) and
-keeps [Rex](../appendix-a-glossary.md#rex), the [hooks](../appendix-a-glossary.md#ext-hook), and the [jj](../appendix-a-glossary.md#ext-jj) [workspace](../appendix-a-glossary.md#workspace) on that machine.
+If a host sleeps, the device shows the last summary it was allowed to see, and its time. Changes wait until the host is back. On reconnecting, the host checks permission again, and the device reads the current state. Losing a connection never moves a thread to another machine.
 
 ## Harness accounts and conversation history
 
-When you create a [thread](../appendix-a-glossary.md#thread), kiki shows the [profile](../appendix-a-glossary.md#profile), [execution host](../appendix-a-glossary.md#execution-host), [harness](../appendix-a-glossary.md#harness)
-settings, and selected account. You may have called an account “company.”
-Show whether the provider (the company that runs the AI [model](../appendix-a-glossary.md#ext-model)) has verified
-who is signed in. One profile can
-use different accounts on different hosts. Signing in on the viewing device
-has no effect on the choice.
+Creating a thread shows the profile, the host, and the [harness](../appendix-a-glossary.md#harness) account. Signing in on the laptop has no effect on the account that the host uses.
 
-Before the [agent](../appendix-a-glossary.md#ext-agent) gets its [first prompt](../appendix-a-glossary.md#ext-prompt), the host records three things:
+Before an [agent](../appendix-a-glossary.md#ext-agent) starts, the host records its harness settings, the expected account, and which history it may read. It checks all three on every restart and reopen. If the account is different, kiki stops and says which login needs attention.
 
-- the ID of its local harness settings;
-- the expected account, when it can verify one;
-- where the harness may read session history.
+Two accounts can share one history folder, so a familiar folder proves nothing. To resume a conversation, the host must verify that the same account is signed in. Otherwise it offers an empty session, if the profile allows that login.
 
-Check all three again on
-restart or reopen, before opening the [launch gate](../appendix-a-glossary.md#launch-gate)
-or sharing any history. If the login has expired or the provider reports a
-different account, stop and tell the user which login needs attention.
-Apply the [exclusive hook settings](harness-adapter.md#exclusive-hook-boundary-and-settings-ownership)
-(only kiki's [hook](../appendix-a-glossary.md#ext-hook) runs before a tool) on every launch,
-including when an agent resumes.
-
-Some profiles require a verified account. If the harness cannot verify the
-login, block launch for those profiles. When a profile allows an unverified
-login, the user may start a fresh session. To resume a conversation or
-replay its history, the host must verify that the same account that received
-the history is still signed in. A familiar directory, account label, or
-settings ID cannot prove that. If the host cannot verify the earlier account, offer an empty session
-only when the profile allows the current login. Turn off automatic [catch-up](../appendix-a-glossary.md#catch-up)
-for that session.
-
-By default, each profile keeps its conversation history separate. To change
-accounts, the user must explicitly start a new session. Before sending any
-of the old conversation to the new account, explain what will be sent and
-obtain the required [transcript consent](../11-configuration.md#consent-is-not-configuration).
-Copying a profile to another device grants no such consent.
+Moving old text to a new account is a choice. Kiki must first say what would be sent, and to whom. The [privacy rules](../06-transcript.md#privacy-rules-that-stay) apply.
 
 ## Connecting and granting access
 
-The first connection to test uses Secure Shell ([SSH](../appendix-a-glossary.md#ext-ssh)), restricted to a kiki
-command on the host. During pairing (the first-time setup between
-two machines), the device verifies the host and links its own key to that
-host's [daemon](../appendix-a-glossary.md#ext-daemon). The host owner chooses which actions the
-device may take and which targets it may use in the [profile](../appendix-a-glossary.md#profile). These permissions
-make up a grant. Before use, the device and host agree on a protocol version
-and supported actions. Every route must verify the other end before sending
-private data and enforce the same grant. If the host's identity changes,
-pair again. Test the message format and pairing procedure before release.
+The first connection to test is [SSH](../appendix-a-glossary.md#ext-ssh) (a secure login to another machine), limited to one kiki command. **Pairing** is the first meeting: the device verifies the host, and the host records the device's key. The host's owner then gives **grants**. Each grant names the actions a device may take and the targets it may use.
+
+Both ends agree on a version before use. If the host's identity changes, they pair again.
 
 ### How the host checks a request
 
-For every request, the host checks who is calling, the selected profile,
-the action, its target, and any approval the action requires. When it enrolls
-a device or issues a grant, it records who the device may act as. A device
-allowed to act as a particular [thread](../appendix-a-glossary.md#thread) has that thread's limits, including
-the approval rules for acting on another thread.
+For every request the host checks the device, the profile, the action, and the target. It records the device in the [event list](../appendix-a-glossary.md#event-list).
 
-Outside a thread, the viewer starts with
-[repo registration scope](../appendix-a-glossary.md#registrationscoped) for each repo in its
-[grant](#connecting-and-granting-access). This lets it read the permitted summaries and request
-approval. Selecting the billing thread tells the host which thread you want
-to reach. To act as billing, the device still needs a grant for that thread.
-Use the existing [approval process](../04-authority.md#two-phase-foreground-approval) for requests that need wider authority.
-
-Include the device and profile in the existing [audit record](../12-observability.md#audit) for the request.
-Any program passing the request to the [daemon](../appendix-a-glossary.md#ext-daemon) must preserve the caller's
-identity. Keep initial daemon setup, [hooks](../appendix-a-glossary.md#ext-hook), [launcher](../appendix-a-glossary.md#pane-launcher) reports, and OS process
-checks on the host. Forwarding the daemon's local [socket](../appendix-a-glossary.md#ext-unix-socket) to another
-machine would bypass those identity checks. Giving the viewer a reusable local [credential](../appendix-a-glossary.md#ext-credential) would do
-the same.
+A remote device is not the [owner](../04-authority.md#who-is-calling) just because it connected. A grant to read summaries gives no right to act. Nothing on the host may be exposed by forwarding a local [socket](../appendix-a-glossary.md#ext-unix-socket), because that would skip these checks.
 
 ### Summary reads and terminal access
 
-A [grant](#connecting-and-granting-access) to read summaries covers only the allowed repos and the
-[existing summary fields](../appendix-a-glossary.md#repo-summary-read-scope).
-Opening a terminal needs a separate grant. Someone with full terminal access
-may reach every [pane](../appendix-a-glossary.md#ext-pane) on the [dedicated Rex server](../appendix-a-glossary.md#dedicated-rex-server) and every file its OS
-user can read. In the first release, grant attach access only to people you
-trust with that whole environment. Profiles organize work under one OS
-account. Use separate OS users or [virtual machines](https://en.wikipedia.org/wiki/Virtual_machine) (computers simulated in software) if [processes](../appendix-a-glossary.md#ext-process) in one
-profile must be kept out of another's files.
+Opening a terminal needs its own grant. Anyone who can type into a terminal can read every file that its user can read. They may also reach every terminal on the [dedicated Rex server](../appendix-a-glossary.md#dedicated-rex-server). Give that grant only to someone you trust with the whole account. Use separate user accounts, or separate machines, to keep profiles apart.
 
 ### Approvals and retries
 
-For an action that needs [human approval](../appendix-a-glossary.md#human-approval), the host prepares the exact plan.
-It names the profile, host, and any affected account. The host's enrolled
-[presenter](../appendix-a-glossary.md#approvalpresenter) shows the plan to the person at the keyboard and asks for
-[one-use approval](../04-authority.md#two-phase-foreground-approval). To
-confirm from a viewing device in a future release, its presenter must enroll
-separately. Remote confirmation stays disabled until that platform can prove
-a person confirmed this request outside the [agent](../appendix-a-glossary.md#ext-agent)'s control.
+[Destructive commands](../04-authority.md#confirming-destructive-commands) show their plan, ask, and check the plan again, as they do locally. A remote answer stays off until the host can tell that a person gave it.
 
-A remote grant never implies an
-[automation policy](../04-authority.md#automation-policy) rule. A host's
-activated policy applies to remote callers only once a remote [principal](../appendix-a-glossary.md#ext-principal) kind
-(a way to name a remote caller) exists, and that arrives with remote access. Until then, policy principals
-are local.
-
-Suppose you ask kiki to create a [thread](../appendix-a-glossary.md#thread) and the connection drops before you
-get a reply. The client retries with the same request ID. For each request
-that changes state, the host records the ID for that caller and profile.
-Before making any change, it binds the ID to the action, target, arguments,
-and operation [journal](../appendix-a-glossary.md#lifecycle-journal) (the saved record of the job). If the action needs
-approval, the host claims that approval in the same database [transaction](../appendix-a-glossary.md#ext-transaction)
-that creates the journal.
-
-If you still have access, an exact retry returns the original operation.
-The host must carry out the operation only once, even if two retries
-arrive together. In this example, you get one thread. The host
-rejects reuse of that ID with different arguments, a different action, or
-a different target.
+Suppose you create a [thread](../appendix-a-glossary.md#thread) and the connection drops before the reply. The device retries with the same request id. The host carries out that request once, and returns the first result to an exact retry. It refuses the same id with a different action, target, or arguments.
 
 ### When access ends
 
-Say a laptop has two [grants](#connecting-and-granting-access), one to read summaries and one to attach. If
-the owner revokes its attach grant, the host closes all streams and terminal
-views using that grant. It rejects the grant on every route (way of connecting) and cancels all pending requests for approval and unused approvals tied to it. The laptop can still use its
-summary grant. Expiration has the same effect as revocation, even on an
-open connection.
+Every grant has an end time, which the host applies to open connections too. Ending a grant closes what uses it and cancels its waiting requests. Other grants keep working. An action that had already started finishes from its [journal](../appendix-a-glossary.md#operations-journal). Agents are not affected.
 
-Removing a device's enrollment ends every grant under that enrollment.
-The host must refuse any attempt to pair again using the old enrollment. If an operation already claimed
-approval, the host uses its journal to recover the operation. The [agent](../appendix-a-glossary.md#ext-agent)
-and other authorized viewers can keep working.
-
-Show the result of removing a device on each host. If one host is offline,
-show its removal as pending. Every grant has an expiry time, which the host
-enforces on open connections and new requests alike. The host owner manages
-any separate [SSH](../appendix-a-glossary.md#ext-ssh) [shell](../appendix-a-glossary.md#ext-shell) access.
+Removing a device ends all its grants. If a host is offline, the removal shows as waiting there. Ordinary [SSH](../appendix-a-glossary.md#ext-ssh) logins are managed separately.
 
 ## Checks before release
 
-Start with summary reads. Before shipping each kind of access, test a
-request without permission, revoke a [grant](#connecting-and-granting-access) in use, and let a grant expire
-with its connection open.
+Start with reading summaries. Each kind of access needs these tests on two real hosts before it ships:
 
-| Feature                | What to test with two hosts                                                                                                                                                                                                                                                                                                                                                                                            |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Profile selection      | Import a user-named profile on a third device. Check that it lists only [threads](../appendix-a-glossary.md#thread) its grants allow. Rename the profile, create another with the same name, and give two threads on different hosts the same name. Each command must reach the target the user chose.                                                                                                                 |
-| Reconnect and attach   | Disconnect one of two viewers. The same [agent](../appendix-a-glossary.md#ext-agent) [process](../appendix-a-glossary.md#ext-process) must keep running and the other viewer must keep focus. After missed events, check that the viewer reads fresh state. After a reboot, check the repair state. After a host identity change, require pairing.                                                                     |
-| Launch and resume      | Test create, restart, and reopen with two accounts and separate histories in both [Claude Code](../appendix-a-glossary.md#ext-claude-code) and [Codex](../appendix-a-glossary.md#ext-codex). Expire a login, then replace it with the wrong account. Try an unverified replacement login in the same history directory. Check that the replacement never receives the old history.                                     |
-| Requests and approvals | Drop the reply after an approved change starts. Retry twice at the same time, then change the target and try again. Check for one [journal](../appendix-a-glossary.md#lifecycle-journal) and one effect. Select a thread using repo registration scope. Verify that this gives no permission to act as that thread. Reject confirmation without proof from the enrolled presenter.                                     |
-| Sharing and removal    | Give a device summary access to one repo. Try direct requests for another profile, a [transcript](../appendix-a-glossary.md#thread-transcript), and a terminal. All must fail. Grant attach access, connect, and revoke only that grant. Summary reads must still work. Let a live grant expire without reconnecting. Remove the device and try every saved route. Repeat after an offline host processes the removal. |
+| Feature           | What to test                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Profiles          | Rename one, make a second with the same name, and use equal [thread](../appendix-a-glossary.md#thread) names on two hosts. Each command reaches the right one |
+| Reconnecting      | Drop one of two viewers. The [agent](../appendix-a-glossary.md#ext-agent) keeps running, and the viewer later reads fresh state                               |
+| Starting an agent | Expire a login, then sign in with the wrong account. The wrong account never receives the old history                                                         |
+| Retries           | Drop a reply, then retry twice at once. One effect happens. Change the target, and the retry is refused                                                       |
+| Ending access     | End one grant while it is in use. Remove a device while a host is offline                                                                                     |
 
-Three later features each need their own tests before they can ship:
-
-- moving a running thread to another machine;
-- letting an agent delegate work (hand it over) to another host;
-- running [Rex](../appendix-a-glossary.md#rex) apart from its [daemon](../appendix-a-glossary.md#ext-daemon).
-
-See the [roadmap](../16-roadmap.md#later-architecture).
+The [roadmap](../16-roadmap.md#later) lists the steps beyond this.

@@ -27,25 +27,29 @@ kiki ([`kk`](docs/reference/book/appendix-a-glossary.md#kk)) gives each line of 
 - a [jj](https://github.com/jj-vcs/jj) [workspace](docs/reference/book/appendix-a-glossary.md#workspace): its own [working directory](docs/reference/book/appendix-a-glossary.md#ext-working-directory) in [Jujutsu](https://docs.jj-vcs.dev/latest/), a [version-control](docs/reference/book/appendix-a-glossary.md#ext-version-control) tool that works with [Git](https://git-scm.com/);
 - a [terminal group](docs/reference/book/appendix-a-glossary.md#terminal-group) in [Rex](https://www.superlogical.com/rex/docs/installation), a [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) (a program that runs many terminals at once);
 - an agent session, such as [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) or [Codex](https://github.com/openai/codex);
-- a [live head](docs/reference/book/appendix-a-glossary.md#live-head): the thread's newest commit in the repository history.
+- a chain of [revisions](docs/reference/book/appendix-a-glossary.md#ext-revision): the saved versions of its work.
 
-Threads can [follow](docs/reference/book/appendix-a-glossary.md#follows) one another. When a parent thread changes, kiki does three things:
+A thread can sit on another thread. When the [parent](docs/reference/book/appendix-a-glossary.md#parent-thread) finishes a revision, kiki does three things:
 
-1. It waits for the child agent to reach a [safe boundary](docs/reference/book/appendix-a-glossary.md#safe-boundary), a moment when the agent is not in the middle of an edit.
-2. It updates the child's workspace.
+1. It waits for a [safe moment](docs/reference/book/appendix-a-glossary.md#safe-moment), when the child agent is not in the middle of an edit.
+2. It saves the child's edits and updates its workspace.
 3. It tells the agent what moved.
 
 ```sh
 kk new auth-refactor
-kk new add-tests --follows auth-refactor
+kk new add-tests --base auth-refactor
 kk new investigate-login-bug
 kk switch add-tests
 ```
 
-You keep using `jj`, [`gh`](https://cli.github.com/) (the GitHub command-line tool), and Rex's own terminal controls directly. kiki handles the thread bookkeeping around them.
+Agents work without supervision by default. They may start helper threads and fold the results back. When your work [lands](docs/reference/book/appendix-a-glossary.md#land) on the main line, kiki moves the threads above it and cleans up.
+
+You keep using `jj`, [`gh`](https://cli.github.com/) (the GitHub command-line tool), and Rex directly. kiki handles the thread bookkeeping around them.
+
+The first promise is that kiki [never loses an uncommitted edit](docs/reference/book/02-invariants.md#no-edit-is-lost).
 
 > [!IMPORTANT]
-> kiki is pre-alpha, which means it is not built yet. The design is written, but implementation has not started. There is nothing to install.
+> kiki is pre-alpha, which means it is not built yet. The design is written, but implementation has not started. Several parts of it wait for a [probe](docs/reference/book/15-build-sequencing.md#the-probe), a set of small experiments. There is nothing to install.
 
 The [reference book](docs/reference/README.md) covers commands, safety rules, architecture, scope, and the roadmap. The [orientation](docs/reference/book/01-orientation.md) is the shortest tour of the planned first release.
 

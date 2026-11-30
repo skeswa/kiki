@@ -297,6 +297,21 @@ for (const file of files) {
     });
   }
 
+  // D-0020 to D-0027 removed these parts of the design. History and the pages
+  // that say a part was removed may still name them.
+  // https://github.com/skeswa/kiki/tree/main/journal/decisions
+  const mayNameRemovedParts =
+    displayFile.startsWith("docs/research/") ||
+    displayFile.startsWith("docs/reference/book/17-decisions/") ||
+    /13-architecture\/(?:daemon|grpc|remote-access)\.md$/.test(displayFile);
+  if (!mayNameRemovedParts) {
+    staleContracts.push({
+      pattern:
+        /\b(?:kkd|sync_intent|PolicyApproval|HumanApproval|MarkDelivered|RestartStartup|OpFrontierSampler|ProcessSupervisor)\b/g,
+      message: "removed part of the design; see D-0020 to D-0027",
+    });
+  }
+
   if (displayFile !== "docs/reference/book/01-orientation.md") {
     staleContracts.push({
       pattern: /^## Acceptance slice\s*$/gim,

@@ -1,64 +1,36 @@
 # Abstract
 
-kiki ([`kk`](appendix-a-glossary.md#kk)) coordinates several AI (artificial intelligence) [coding agents](appendix-a-glossary.md#ext-agent) working on separate lines of
-work. It groups a [jj](appendix-a-glossary.md#ext-jj)
-[workspace](appendix-a-glossary.md#ext-workspace), persistent terminals, and a
-coding agent into a named [thread](appendix-a-glossary.md#thread). The agent
-can run in [Claude Code](appendix-a-glossary.md#ext-claude-code) or
-[Codex](appendix-a-glossary.md#ext-codex). A background
-[daemon](appendix-a-glossary.md#ext-daemon) tracks the threads and coordinates
-updates between related work.
+kiki ([`kk`](appendix-a-glossary.md#kk)) helps one developer run several AI [coding agents](appendix-a-glossary.md#ext-agent) in one
+[repo](appendix-a-glossary.md#ext-repository) at the same time. Each line of work becomes a named [thread](appendix-a-glossary.md#thread):
+
+- a [workspace](appendix-a-glossary.md#workspace), its own folder of files, made by the
+  [version-control](appendix-a-glossary.md#ext-version-control) tool [jj](appendix-a-glossary.md#ext-jj);
+- a [terminal group](appendix-a-glossary.md#terminal-group), hosted by [Rex](appendix-a-glossary.md#rex);
+- a conversation in [Claude Code](appendix-a-glossary.md#claude-code) or [Codex](appendix-a-glossary.md#codex);
+- a chain of [revisions](appendix-a-glossary.md#ext-revision), the saved steps of the work.
 
 <TreeOfWork />
 
-For example, an authentication refactor (cleaning up the sign-in code) may need a separate test effort while
-another agent investigates an unrelated bug. You can set this up by hand:
+You can do this by hand. You make a folder for each task, start a terminal in it, and run an agent
+there. Then `auth` changes a file that `auth-tests` builds on. Now you must
+[rebase](appendix-a-glossary.md#ext-rebase) one folder, tell its agent, and remember the rest. Kiki does that part.
 
-- Give each line of work its own jj workspace so its edits stay separate.
-- Keep a persistent terminal for each workspace. This may be a
-  [tmux](https://github.com/tmux/tmux) session or a workspace in another
-  [terminal multiplexer](appendix-a-glossary.md#ext-terminal-multiplexer).
-- Run an agent in each terminal.
-- Name each chain of [revisions](appendix-a-glossary.md#ext-revision) (saved versions) with a
-  [bookmark](appendix-a-glossary.md#ext-bookmark), jj's named pointer to a [commit](appendix-a-glossary.md#ext-commit).
+A thread can start from another thread. The child follows its parent's
+[finished revisions](appendix-a-glossary.md#finished-revision): the ones that are described and no longer being edited.
+When the parent finishes one, kiki waits for a [safe moment](appendix-a-glossary.md#safe-moment) in the child. It saves
+the child's work, moves it onto the new revision, checks that every edit survived, and gives the
+child's agent a short [note](appendix-a-glossary.md#note). This is the [cascade](05-cascade.md).
 
-You then have to remember which workspace contains each change, which agent
-is waiting for an answer, and which revision chains depend on one another.
-Starting another line of work repeats the setup. When `main` or a parent
-revision changes, you must also update the affected workspaces and explain
-the changes to their agents. Switching among these tasks takes time away
-from the work itself.
+When work is done, [`kk close`](09-commands.md#kk-close) runs your [checks](appendix-a-glossary.md#check). A helper's work then
+[folds](appendix-a-glossary.md#fold) into its parent. Work that [lands](appendix-a-glossary.md#land) on [trunk](appendix-a-glossary.md#ext-trunk), the repo's main
+line, is noticed, and kiki cleans up after it. Folders go to a [trash](appendix-a-glossary.md#trash), where they wait for
+7 days.
 
-Kiki stores those relationships as threads. Each thread has its own workspace,
-[terminal group](appendix-a-glossary.md#terminal-group), agent, and bookmark.
-You create a thread with [one command](09-commands.md#kk-new) and can list it
-from any directory.
+Agents work [without supervision](04-authority.md#modes) by default, within limits. Kiki needs no
+screen open and has no server to install. Its main promise is this:
+**kiki never loses an uncommitted edit.** Its one limit is ignored files, which the trash deletes after 7
+days. [Invariants](02-invariants.md#no-edit-is-lost) says
+exactly what that covers, and which gaps are untested.
 
-The terminals run in [Rex](appendix-a-glossary.md#rex), a terminal
-multiplexer. Kiki uses one
-[dedicated Rex server](appendix-a-glossary.md#dedicated-rex-server)
-(a Rex [server](appendix-a-glossary.md#ext-client-server) that kiki starts for its own use), with
-one [Rex session](appendix-a-glossary.md#rex-session) per thread. You watch and type into those terminals through
-the [kiki client](appendix-a-glossary.md#kiki-client), a full-screen view
-that [`kk attach`](09-commands.md#kk-attach) opens in your own terminal.
-
-A thread's [live head](appendix-a-glossary.md#live-head) is the
-revision at its workspace's [`@`](appendix-a-glossary.md#ext-working-copy-commit), jj's name for
-the commit you are editing right now.
-Its bookmark points to a saved
-[checkpoint](appendix-a-glossary.md#checkpoint-placement). These pointers can differ.
-
-Threads can [follow](appendix-a-glossary.md#follows) other threads. When a
-parent changes, kiki waits for the child's agent to reach a
-[safe boundary](appendix-a-glossary.md#safe-boundary) between actions. It then
-updates the child's files and tells the agent what changed. Kiki calls this
-a [cascade](appendix-a-glossary.md#cascade-reconciliation). If jj already
-rewrote the child's history, kiki applies that repository state to the files.
-If the parent added a new revision, kiki may need to
-[rebase](appendix-a-glossary.md#ext-rebase) the child's chain first.
-
-You still use jj, Rex, [gh](appendix-a-glossary.md#ext-gh) (GitHub's
-command-line tool), and the agent [harness](appendix-a-glossary.md#harness)
-(the program that runs the agent)
-directly. Kiki tracks their state and coordinates related threads. This book
-defines the rules and implementation for that coordination.
+Nothing here is built yet. The [build sequence](15-build-sequencing.md) begins with a
+[probe](15-build-sequencing.md#the-probe) that tests the riskiest parts.

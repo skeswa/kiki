@@ -1,38 +1,16 @@
 # Interface
 
-This chapter covers what a person sees and touches when using kiki.
+This chapter describes what you see when you use kiki. Nothing is built yet.
 
-Kiki's [threads](../appendix-a-glossary.md#thread) run in kiki's [dedicated Rex server](../appendix-a-glossary.md#dedicated-rex-server). [Rex](../appendix-a-glossary.md#rex) is the [terminal multiplexer](../appendix-a-glossary.md#ext-terminal-multiplexer) kiki uses: the program that runs the terminals and keeps them alive. People view the threads through the [kiki client](../appendix-a-glossary.md#kiki-client), a full-screen text interface that [`kk attach`](../09-commands.md#kk-attach) opens in any terminal. The work is split in two:
+You meet kiki in three places:
 
-- Rex runs the terminals and holds their screen state, [scrollback](../appendix-a-glossary.md#ext-scrollback), and layout.
-- Kiki draws everything a person sees: the [panes](../appendix-a-glossary.md#ext-pane) and [tabs](../appendix-a-glossary.md#ext-tab) of a thread, the [thread sidebar](../appendix-a-glossary.md#thread-sidebar), the [overlay](../appendix-a-glossary.md#overlay-tui), approval cards, and an optional Stack pane (the [`ui` role pane](../appendix-a-glossary.md#ui-role-pane)).
+- **The command line.** Every action is a [command](../09-commands.md). Scripts and [agents](../appendix-a-glossary.md#ext-agent) use the same ones.
+- **The [TUI](../appendix-a-glossary.md#kk-tui).** Run [`kk`](../09-commands.md#kk) to see a small screen with the [thread tree](../appendix-a-glossary.md#thread-tree), what needs your attention, and the [approvals](../appendix-a-glossary.md#approval) waiting for you. Every action in it is also a command. Kiki works fully with the TUI closed.
+- **[Rex.app](../appendix-a-glossary.md#rex-app).** It draws each [thread](../appendix-a-glossary.md#thread)'s [terminals](../appendix-a-glossary.md#ext-terminal). Kiki asks the app to show a thread and draws no terminals itself ([D-0023](https://github.com/skeswa/kiki/blob/main/journal/decisions/0023-let-rex-app-draw-terminals.md)).
 
-Some of these surfaces belong to the [acceptance slice](../appendix-a-glossary.md#acceptance-slice) and some are [v1.x polish](../appendix-a-glossary.md#v1-x-polish). Which is which is recorded once, in [Orientation](../01-orientation.md).
+Two pages follow:
 
-The two documents here are the v1 contract for each surface when it ships:
+1. The [specification](spec.md) defines the TUI: its layout, its symbols, its keys, and its limits.
+2. The [storyboard](storyboard.md) follows one developer through a week of work.
 
-1. [Specification](spec.md) defines the rules for each part of the interface. It covers:
-   - the vocabulary;
-   - the split between what Rex does and what kiki draws;
-   - the kiki client: its thread sidebar, [terminal view](../appendix-a-glossary.md#terminal-view), and [client bar](../appendix-a-glossary.md#client-bar);
-   - [glyphs](../appendix-a-glossary.md#ext-glyph) (the small symbols on screen) and wireframes (sketches of each screen);
-   - keymaps (which key does what);
-   - [toasts](../appendix-a-glossary.md#toast) (short pop-up messages) and notifications;
-   - mouse behavior;
-   - fallbacks;
-   - the configuration the surfaces read.
-2. [Storyboard](storyboard.md) follows one developer through a project. The developer ports an iOS app to Android, with a docs repo and a marketing-site fix along the way. The story exercises every branching, merging, and abandoning pattern the rest of the book commits to.
-
-If the storyboard disagrees with the specification, correct the storyboard. The specification is authoritative.
-
-Every command, flag, output string, glyph, and screen element in the storyboard must come from these chapters:
-
-- [Threads](../03-threads.md)
-- [Cascade](../05-cascade.md)
-- [Publishing](../07-publishing.md)
-- [Commands](../09-commands.md)
-- [spec.md](spec.md)
-- [Terminal runtime](../13-architecture/terminal-runtime.md)
-- [Invariants](../02-invariants.md)
-
-Report any step that requires behavior the rest of the book does not authorize. Do not extend the interface to make the example work.
+[User stories](../appendix-b-user-stories.md) list what people want from these screens. The one list of what [v1](../appendix-a-glossary.md#v1) includes is in [Orientation](../01-orientation.md#what-v1-must-do). Ways to learn what happened while you were away are in [Observability](../12-observability.md).

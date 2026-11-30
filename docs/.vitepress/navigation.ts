@@ -38,7 +38,7 @@ const referenceSidebar: DefaultTheme.SidebarItem[] = [
           { text: ch("04", "authority"), link: "/reference/book/04-authority" },
           { text: ch("05", "cascade"), link: "/reference/book/05-cascade" },
           { text: ch("06", "transcript"), link: "/reference/book/06-transcript" },
-          { text: ch("07", "publishing"), link: "/reference/book/07-publishing" },
+          { text: ch("07", "arriving"), link: "/reference/book/07-publishing" },
           { text: ch("08", "metadata evolution"), link: "/reference/book/08-metadata" },
         ],
       },
