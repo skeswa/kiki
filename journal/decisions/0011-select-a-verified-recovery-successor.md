@@ -8,11 +8,11 @@
 
 ## Decision
 
-When several jj successors could become visible after cascade recovery, a person or script can select one by full commit id through the existing repair command. Kiki binds that choice to the paused intent, the recovery bundle, and the exact jj operation. The choice requires one-shot approval. Every selectable result must retain the saved edits.
+When several [jj](../../docs/reference/book/appendix-a-glossary.md#ext-jj) successors could become visible after [cascade](../../docs/reference/book/appendix-a-glossary.md#cascade-reconciliation) recovery, a person or script can select one by full [commit id](../../docs/reference/book/appendix-a-glossary.md#ext-commit) through the existing repair command. Kiki binds that choice to the paused intent, the [recovery bundle](../../docs/reference/book/appendix-a-glossary.md#recovery-bundle), and the exact [jj operation](../../docs/reference/book/appendix-a-glossary.md#ext-operation). The choice requires one-shot approval. Every selectable result must retain the saved edits.
 
 ## Why
 
-A policy can say who may make the choice. It cannot tell which branch of the work the caller wants. Accepting an arbitrary revision, or choosing the first successor jj lists, could hide the edits that caused kiki to pause. The same diagnosis and proof apply with and without a terminal.
+A policy can say who may make the choice. It cannot tell which branch of the work the caller wants. Accepting an arbitrary revision, or choosing the first successor [jj](../../docs/reference/book/appendix-a-glossary.md#ext-jj) lists, could hide the edits that caused kiki to pause. The same diagnosis and proof apply with and without a terminal.
 
 ## Links
 

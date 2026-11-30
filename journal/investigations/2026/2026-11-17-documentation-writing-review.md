@@ -22,10 +22,10 @@ scenarios mostly needed no writing changes.
 The project requires high-school-level English for all documentation. This
 review started at revision `ce22fc5e3d224b8e4c3529db5663ccd2b351562e`, which
 already contained earlier documentation edits. Those edits were preserved.
-The review used small, described jj revisions for each group of changes.
+The review used small, described [jj](../../../docs/reference/book/appendix-a-glossary.md#ext-jj) [revisions](../../../docs/reference/book/appendix-a-glossary.md#ext-revision) for each group of changes.
 
 This was a writing review. It did not reassess the product design, re-run the
-Herdr or jj probes, or establish new compatibility claims.
+[Herdr](../../../docs/reference/book/appendix-a-glossary.md#ext-herdr) or jj probes, or establish new compatibility claims.
 
 ## Issues found
 
@@ -61,13 +61,13 @@ where the docs profile permits them and they help readers find a rule.
 ## Second-pass audit
 
 The second pass checked the replacements against the original wording and
-nearby requirements. It clarified that a bookmark serves as both a checkpoint
-and a publication projection. It also removed an added error-message detail
-that the original requirement did not specify. A shortened schema heading
+nearby requirements. It clarified that a [bookmark](../../../docs/reference/book/appendix-a-glossary.md#bookmark) serves as both a checkpoint
+and a publication [projection](../../../docs/reference/book/appendix-a-glossary.md#projection). It also removed an added error-message detail
+that the original requirement did not specify. A shortened [schema](../../../docs/reference/book/appendix-a-glossary.md#ext-schema) heading
 keeps its old anchor so existing links still work.
 
 The final scan found no further edits needed under the docs profile. The
-remaining flagged words had technical meanings, described test fakes, or
+remaining flagged words had technical meanings, described test [fakes](../../../docs/reference/book/appendix-a-glossary.md#fake), or
 appeared in quoted evidence. Existing fenced examples were byte-for-byte
 unchanged. No captured research results, probes, license text, source pins,
 decision dates, or attributed user quotations were changed.
@@ -76,7 +76,7 @@ decision dates, or attributed user quotations were changed.
 
 - `mise run fmt` formatted the handwritten edits.
 - `mise run check` passed formatting, documentation links, and the production
-  VitePress build. The build still reported its existing bundle-size warning.
+  [VitePress](../../../docs/reference/book/appendix-a-glossary.md#ext-vitepress) build. The build still reported its existing bundle-size warning.
 - A comparison with the starting revision found no changes to existing fenced
   code examples or captured research evidence.
 - `git diff --check` against the starting revision found no whitespace errors.
@@ -89,5 +89,5 @@ that every requirement is equivalent. No product behavior change was intended.
 The [audit](../../evidence/documentation-writing/2026-11-17/audit.md) retains
 the file inventory and exact before-and-after passages. Compare the starting
 revision with the completed revision using `jj diff --from ce22fc5e --to @`.
-For a later checkout, use the completed review revision in place of `@`.
+For a later checkout, use the completed review revision in place of [`@`](../../../docs/reference/book/appendix-a-glossary.md#ext-working-copy-commit).
 Run `mise run check` to repeat the repository checks.

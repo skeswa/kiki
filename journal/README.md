@@ -28,11 +28,11 @@ evidence in `evidence/<topic>/<run>/`. Temporary scripts and verbose output
 belong in scratch. Preserve retained evidence; a new run gets new files.
 Completed or replaced plans belong in `archive/`, with links to their successors.
 
-The existing Herdr reports, published probes, and book design notes keep their
+The existing [Herdr](../docs/reference/book/appendix-a-glossary.md#ext-herdr) reports, published probes, and book design notes keep their
 current paths and are indexed here. New records use this journal; avoid copying
 old material into a second source of truth.
 
-This is the repository's project history. Kiki's planned SQLite lifecycle
+This is the repository's project history. Kiki's planned [SQLite](../docs/reference/book/appendix-a-glossary.md#ext-sqlite) lifecycle
 journals and audit records are application state with a separate contract.
 
 The convention is adapted from Swingset; [D-0001](decisions/0001-adopt-project-journal.md)

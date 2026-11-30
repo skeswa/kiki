@@ -1,6 +1,6 @@
 # The kiki Reference
 
-This directory is the implementation reference for kiki (`kk`). kiki is a tool that coordinates coding agents, the version-control tool [jj](book/appendix-a-glossary.md#ext-jj), and terminals.
+This directory is the implementation reference for kiki ([`kk`](book/appendix-a-glossary.md#kk)). kiki is a tool that coordinates [coding agents](book/appendix-a-glossary.md#ext-agent), the [version-control](book/appendix-a-glossary.md#ext-version-control) tool [jj](book/appendix-a-glossary.md#ext-jj), and terminals.
 
 The book starts with the reason for the tool, then defines its model, safety rules, user interface, and implementation.
 

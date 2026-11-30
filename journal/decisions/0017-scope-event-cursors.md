@@ -6,7 +6,7 @@
 
 ## Decision
 
-Use the repo summary stream for ordinary events, even with a thread filter. A caller explicitly selects full detail with the thread's own credential. Bind each resume cursor to the registration, thread filter, stream and sequence.
+Use the repo summary stream for ordinary events, even with a [thread](../../docs/reference/book/appendix-a-glossary.md#thread) filter. A caller explicitly selects full detail with the thread's own [credential](../../docs/reference/book/appendix-a-glossary.md#ext-credential). Bind each [resume cursor](../../docs/reference/book/appendix-a-glossary.md#ext-cursor) to the registration, thread filter, stream and sequence.
 
 ## Why
 

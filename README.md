@@ -22,9 +22,9 @@
 
 Start an auth refactor. Hand the tests to another coding agent, then investigate an unrelated bug while both agents run. Kiki tracks these lines of work and their dependencies.
 
-kiki (`kk`) gives each line of work a **[thread](docs/reference/book/appendix-a-glossary.md#thread)**. A thread combines four things:
+kiki ([`kk`](docs/reference/book/appendix-a-glossary.md#kk)) gives each line of work a **[thread](docs/reference/book/appendix-a-glossary.md#thread)**. A thread combines four things:
 
-- a [jj](https://github.com/jj-vcs/jj) [workspace](docs/reference/book/appendix-a-glossary.md#workspace): its own working directory in [Jujutsu](https://docs.jj-vcs.dev/latest/), a version-control tool that works with [Git](https://git-scm.com/);
+- a [jj](https://github.com/jj-vcs/jj) [workspace](docs/reference/book/appendix-a-glossary.md#workspace): its own [working directory](docs/reference/book/appendix-a-glossary.md#ext-working-directory) in [Jujutsu](https://docs.jj-vcs.dev/latest/), a [version-control](docs/reference/book/appendix-a-glossary.md#ext-version-control) tool that works with [Git](https://git-scm.com/);
 - a [terminal group](docs/reference/book/appendix-a-glossary.md#terminal-group) in [Rex](https://www.superlogical.com/rex/docs/installation), a [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) (a program that runs many terminals at once);
 - an agent session, such as [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) or [Codex](https://github.com/openai/codex);
 - a [live head](docs/reference/book/appendix-a-glossary.md#live-head): the thread's newest commit in the repository history.
@@ -69,17 +69,17 @@ mise run preview     # preview the last production build
 
 GitHub Pages must use **GitHub Actions** as its publishing source. The project-pages base path defaults to `/kiki/`. Set `VITEPRESS_BASE` and `VITEPRESS_SITE_URL` when moving to a custom domain.
 
-Tasks live in [mise.toml](mise.toml), and `mise tasks` lists them. (mise is
+Tasks live in [mise.toml](mise.toml), and `mise tasks` lists them. ([mise](docs/reference/book/appendix-a-glossary.md#ext-mise) is
 the tool that installs this project's pinned tools and runs its tasks.) The
-existing Bun scripts hand off to those tasks. Formatting uses pinned Oxfmt and
+existing [Bun](docs/reference/book/appendix-a-glossary.md#ext-bun) scripts hand off to those tasks. Formatting uses pinned Oxfmt and
 Taplo. It works before you install the site's dependencies. Captured evidence
 and the dated research reports are excluded from automatic formatting. See
 [AGENTS.md](AGENTS.md) for the contributor workflow.
 
-Use `jj` for version control. The checkout is
-[colocated](https://docs.jj-vcs.dev/latest/git-compatibility/): jj and Git
+Use [`jj`](docs/reference/book/appendix-a-glossary.md#ext-jj) for [version control](docs/reference/book/appendix-a-glossary.md#ext-version-control). The checkout is
+[colocated](https://docs.jj-vcs.dev/latest/git-compatibility/): jj and [Git](docs/reference/book/appendix-a-glossary.md#ext-git)
 share the same directory. GitHub remains the remote host, and `main` tracks
-`main@origin`. Each logical change gets a described jj revision. The
+`main@origin`. Each logical change gets a described jj [revision](docs/reference/book/appendix-a-glossary.md#ext-revision). The
 [VCS guidance](AGENTS.md#version-control) covers draft changes and the
 commands for an authorized commit or push.
 

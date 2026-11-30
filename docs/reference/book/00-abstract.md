@@ -1,6 +1,6 @@
 # Abstract
 
-kiki (`kk`) coordinates several AI coding agents working on separate lines of
+kiki ([`kk`](appendix-a-glossary.md#kk)) coordinates several AI [coding agents](appendix-a-glossary.md#ext-agent) working on separate lines of
 work. It groups a [jj](appendix-a-glossary.md#ext-jj)
 [workspace](appendix-a-glossary.md#ext-workspace), persistent terminals, and a
 coding agent into a named [thread](appendix-a-glossary.md#thread). The agent
@@ -41,7 +41,7 @@ the [kiki client](appendix-a-glossary.md#kiki-client), a full-screen view
 that `kk attach` opens in your own terminal.
 
 A thread's [live head](appendix-a-glossary.md#live-head) is the
-[revision](appendix-a-glossary.md#ext-revision) at its workspace's `@`.
+[revision](appendix-a-glossary.md#ext-revision) at its workspace's [`@`](appendix-a-glossary.md#ext-working-copy-commit).
 Its bookmark points to a saved checkpoint. These pointers can differ.
 
 Threads can [follow](appendix-a-glossary.md#follows) other threads. When a

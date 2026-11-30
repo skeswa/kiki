@@ -1,21 +1,21 @@
 # Appendix C: Naming
 
-The tool is named **kiki**. The command is `kk`.
+The tool is named **kiki**. The command is [`kk`](appendix-a-glossary.md#kk).
 
 ## Names
 
 This list gives the exact name of each program, directory, and file that belongs to kiki.
 
 - Tool name: `kiki`
-- CLI binary: `kk`. A CLI is a command-line interface: a program you run by typing in a terminal. See [`kk`](appendix-a-glossary.md#kk).
+- [CLI](appendix-a-glossary.md#ext-cli) binary: `kk`. A CLI is a command-line interface: a program you run by typing in a terminal. See [`kk`](appendix-a-glossary.md#kk).
 - Daemon binary: `kkd`. A [daemon](appendix-a-glossary.md#ext-daemon) is a program that runs in the background. See [`kkd`](appendix-a-glossary.md#kkd).
-- Hook sidecar: `kk-hook`. It is the small program that a managed [harness](appendix-a-glossary.md#harness) (the program that runs a coding agent) calls at its [hook](appendix-a-glossary.md#ext-hook) points. For the managed harness adapters, it handles exclusive `PreToolUse` admission plus `PostToolBatch` completion reporting. See [`kk-hook`](appendix-a-glossary.md#kk-hook) and [PreToolUse / PostToolBatch hooks](appendix-a-glossary.md#pretooluse-posttoolbatch-hooks).
+- Hook sidecar: `kk-hook`. It is the small program that a managed [harness](appendix-a-glossary.md#harness) (the program that runs a [coding agent](appendix-a-glossary.md#ext-agent)) calls at its [hook](appendix-a-glossary.md#ext-hook) points. For the managed [harness adapters](appendix-a-glossary.md#ext-adapter), it handles exclusive `PreToolUse` admission plus `PostToolBatch` completion reporting. See [`kk-hook`](appendix-a-glossary.md#kk-hook) and [PreToolUse / PostToolBatch hooks](appendix-a-glossary.md#pretooluse-posttoolbatch-hooks).
 - User state directory: `~/.config/kiki/`
 - User config: `~/.config/kiki/config.toml`. The file is written in [TOML](https://toml.io/), a simple format for settings.
 - Per-repo state and repo-local config, both kept outside the repository: `~/.config/kiki/repos/<repo_id>/`. This location is centralized: the source repo's filesystem holds no kiki state.
 - [Rex](appendix-a-glossary.md#rex) directory: `~/.config/kiki/rex/` by default, set by `[paths] rex_dir`. Rex is the [terminal multiplexer](appendix-a-glossary.md#ext-terminal-multiplexer) that hosts kiki's terminals. This directory belongs to the [dedicated server](appendix-a-glossary.md#dedicated-rex-server) alone. Kiki shares no directory with any other Rex use on the machine.
   - Generated Rex configuration: `~/.config/kiki/rex/init.lua`.
-  - The dedicated server's socket: `~/.config/kiki/rex/server.sock`.
+  - The dedicated server's [socket](appendix-a-glossary.md#ext-unix-socket): `~/.config/kiki/rex/server.sock`.
   - The dedicated server's state directory: `~/.config/kiki/rex/state/`.
 - Repo-shared committed config: `<repo>/.kiki.toml`. This is the only kiki file that lives inside the source repo, and it is there only when the team commits one.
 
@@ -37,7 +37,7 @@ Commands used every day should have short, single-word names:
 
 Namespaced subcommands such as `thread`, `config`, and `audit` are for management surfaces. A namespaced subcommand is a command grouped under another word, and `kk thread interrupt` is one.
 
-One subcommand is hidden and internal: `kk ui-pane`. Only the `ui` [pane launcher](appendix-a-glossary.md#pane-launcher) runs it, to draw the optional UI pane. People do not type it.
+One subcommand is hidden and internal: `kk ui-pane`. Only the [`ui`](appendix-a-glossary.md#ui-role-pane) [pane launcher](appendix-a-glossary.md#pane-launcher) runs it, to draw the optional UI [pane](appendix-a-glossary.md#ext-pane). People do not type it.
 
 Two commands contain the word "attach", and the two are unrelated:
 
@@ -48,6 +48,6 @@ See [Commands](09-commands.md) for what each command does.
 
 ## Why `kk`
 
-`kk` sits beside `jj` on the home row of the keyboard. [jj](appendix-a-glossary.md#ext-jj) is the version-control tool that kiki works with. The nearby keys are easy to type, and the paired names reflect how the tools work together.
+[`kk`](appendix-a-glossary.md#kk) sits beside `jj` on the home row of the keyboard. [jj](appendix-a-glossary.md#ext-jj) is the [version-control](appendix-a-glossary.md#ext-version-control) tool that kiki works with. The nearby keys are easy to type, and the paired names reflect how the tools work together.
 
-The name also suggests a gathering: a human engineer working with several agents on separate tasks. Keep that informal tone in the interface and documentation.
+The name also suggests a gathering: a human engineer working with several [agents](appendix-a-glossary.md#ext-agent) on separate tasks. Keep that informal tone in the interface and documentation.

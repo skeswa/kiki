@@ -16,25 +16,25 @@ the records in both directions while preserving the earlier finding.
 
 The 2026-10-30 investigations predate the journal and retain their published paths.
 Their findings remain limited to the versions and environments they examined.
-The owner later chose Herdr as the terminal runtime; see [D-0004](../decisions/0004-use-herdr-as-terminal-runtime.md).
-On 2026-11-27 the owner replaced Herdr with Rex; see [D-0018](../decisions/0018-use-rex-as-terminal-runtime.md).
+The owner later chose [Herdr](../../docs/reference/book/appendix-a-glossary.md#ext-herdr) as the terminal runtime; see [D-0004](../decisions/0004-use-herdr-as-terminal-runtime.md).
+On 2026-11-27 the owner replaced Herdr with [Rex](../../docs/reference/book/appendix-a-glossary.md#rex); see [D-0018](../decisions/0018-use-rex-as-terminal-runtime.md).
 
-| Date       | Question                                                                           | Investigation                                                           |
-| ---------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| 2026-10-30 | Which Herdr foundations can kiki reuse, and how does jj fit?                       | [Herdr foundations and jj integration](../../docs/research/herdr-jj.md) |
-| 2026-10-30 | Can Herdr replace tmux's terminal-hosting role?                                    | [Herdr terminal runtime](../../docs/research/herdr-terminal-runtime.md) |
-| 2026-11-16 | Do those findings hold for the Herdr revision and jj version the redesign targets? | [Herdr and jj revalidation](2026/2026-11-16-herdr-jj-revalidation.md)   |
-| 2026-11-27 | Could kiki use Rex instead of Herdr as its terminal runtime?                       | [Rex terminal runtime](2026/2026-11-27-rex-terminal-runtime.md)         |
+| Date       | Question                                                                                                                | Investigation                                                           |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| 2026-10-30 | Which Herdr foundations can kiki reuse, and how does [jj](../../docs/reference/book/appendix-a-glossary.md#ext-jj) fit? | [Herdr foundations and jj integration](../../docs/research/herdr-jj.md) |
+| 2026-10-30 | Can Herdr replace [tmux](../../docs/reference/book/appendix-a-glossary.md#ext-tmux)'s terminal-hosting role?            | [Herdr terminal runtime](../../docs/research/herdr-terminal-runtime.md) |
+| 2026-11-16 | Do those findings hold for the Herdr revision and jj version the redesign targets?                                      | [Herdr and jj revalidation](2026/2026-11-16-herdr-jj-revalidation.md)   |
+| 2026-11-27 | Could kiki use Rex instead of Herdr as its terminal runtime?                                                            | [Rex terminal runtime](2026/2026-11-27-rex-terminal-runtime.md)         |
 
 Current behavior and scope remain in the [reference book](../../docs/reference/README.md).
 
 ## Documentation
 
-| Date       | Question                                                | Outcome                                                                         |
-| ---------- | ------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| 2026-11-17 | Which writing patterns needed revision across the docs? | [Documentation writing review](2026/2026-11-17-documentation-writing-review.md) |
-| 2026-11-18 | Can a script complete the headless workflow?            | [Headless contract review](2026/2026-11-18-headless-contract-review.md)         |
-| 2026-11-18 | Which failure cases does the book leave unresolved?     | [Reference book failure cases](2026/2026-11-18-reference-book-failure-cases.md) |
+| Date       | Question                                                                                                  | Outcome                                                                         |
+| ---------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| 2026-11-17 | Which writing patterns needed revision across the docs?                                                   | [Documentation writing review](2026/2026-11-17-documentation-writing-review.md) |
+| 2026-11-18 | Can a script complete the [headless](../../docs/reference/book/appendix-a-glossary.md#headless) workflow? | [Headless contract review](2026/2026-11-18-headless-contract-review.md)         |
+| 2026-11-18 | Which failure cases does the book leave unresolved?                                                       | [Reference book failure cases](2026/2026-11-18-reference-book-failure-cases.md) |
 
 ## Remote access
 

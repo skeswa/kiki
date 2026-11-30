@@ -2,18 +2,18 @@
 
 `kk publish` publishes a [thread](appendix-a-glossary.md#thread) to GitHub through [`gh`](https://cli.github.com/), GitHub's official command-line tool. (A thread is kiki's unit of work: a themed sequence of revisions.) The flag surface lives in [Commands](09-commands.md#kk-publish); this chapter owns the behavior.
 
-Publishing is the moment local work becomes visible to reviewers. It opens a [pull request](https://docs.github.com/en/pull-requests) (PR), a request to merge a branch that others can review. That boundary is why PR prose belongs to the human. It is also why the agent [transcript](appendix-a-glossary.md#thread-transcript) is never used as input to template generation or to later AI drafting.
+Publishing is the moment local work becomes visible to reviewers. It opens a [pull request](https://docs.github.com/en/pull-requests) (PR), a request to merge a branch that others can review. That boundary is why PR prose belongs to the human. It is also why the [agent](appendix-a-glossary.md#ext-agent) [transcript](appendix-a-glossary.md#thread-transcript) is never used as input to template generation or to later AI drafting.
 
-Stack-aware publishing is the first [v1.x](appendix-a-glossary.md#v1-x-polish) workflow planned after the coordination [acceptance slice](appendix-a-glossary.md#acceptance-slice) (kiki's first shippable milestone). No acceptance-slice lifecycle or cascade operation requires `gh`, a GitHub account, or network access.
+Stack-aware publishing is the first [v1.x](appendix-a-glossary.md#v1-x-polish) workflow planned after the coordination [acceptance slice](appendix-a-glossary.md#acceptance-slice) (kiki's first shippable milestone). No acceptance-slice lifecycle or [cascade](appendix-a-glossary.md#cascade-reconciliation) operation requires `gh`, a GitHub account, or network access.
 
 ## Defaults
 
 This section lists what `kk publish` does when you give it no extra instructions. It also says how kiki makes sure it pushes exactly the commit that was approved.
 
-- PRs open as drafts by default. Opening one ready-for-review requires an explicit flag.
-- When a thread is stacked on a parent, its PR base, the branch the PR merges into, is the parent thread's branch. (A thread is stacked on a parent when it [follows](appendix-a-glossary.md#follows) that parent thread.)
+- [PRs](appendix-a-glossary.md#ext-pull-request) open as drafts by default. Opening one ready-for-review requires an explicit flag.
+- When a [thread](appendix-a-glossary.md#thread) is stacked on a parent, its PR base, the branch the PR merges into, is the parent thread's branch. (A thread is stacked on a parent when it [follows](appendix-a-glossary.md#follows) that parent thread.)
 - Unstacked, detached, or parentless threads use the repo default branch as the base.
-- If a parent is unpublished, `kk publish` publishes the unpublished ancestors first, top-down.
+- If a parent is unpublished, `kk publish` publishes the unpublished [ancestors](appendix-a-glossary.md#ext-ancestor) first, top-down.
 - Each PR in a stack publish gets its own editor session, top-down.
 
 PR base resolution:
@@ -28,14 +28,14 @@ Publishing is manual by default. Configurable eager modes may later push or open
 
 Before presenting the publish plan for approval, kiki does two things in order:
 
-1. It probes each workspace whose checkpoint the stack needs. If tracked edits need preparation, it names the workspace and stops. The caller can run `kk thread snapshot` separately and request a new publish plan.
-2. It then pins the current [operation](https://docs.jj-vcs.dev/latest/operation-log/) view and the exact `thread_head_commit_id`, the commit at the thread's [live head](appendix-a-glossary.md#live-head).
+1. It probes each [workspace](appendix-a-glossary.md#workspace) whose checkpoint the stack needs. If tracked edits need preparation, it names the workspace and stops. The caller can run `kk thread snapshot` separately and request a new publish plan.
+2. It then pins the current [operation](https://docs.jj-vcs.dev/latest/operation-log/) view and the exact `thread_head_commit_id`, the commit at the [thread](appendix-a-glossary.md#thread)'s [live head](appendix-a-glossary.md#live-head).
 
 It validates the v1 linear [owned stack](appendix-a-glossary.md#owned-stack). It includes that head in the [plan digest](appendix-a-glossary.md#plan-digest) (a [hash](https://en.wikipedia.org/wiki/Cryptographic_hash_function) of the plan).
 
 ### The checkpoint target
 
-Publish pushes the thread [bookmark](appendix-a-glossary.md#bookmark), so it first picks where the bookmark should go. A bookmark is jj's named pointer to a revision. The place is the [checkpoint target](appendix-a-glossary.md#checkpoint-target) for the pinned head, chosen by the one rule in [Threads](03-threads.md#what-a-checkpoint-does):
+Publish pushes the thread [bookmark](appendix-a-glossary.md#bookmark), so it first picks where the bookmark should go. A bookmark is [jj](appendix-a-glossary.md#ext-jj)'s named pointer to a revision. The place is the [checkpoint target](appendix-a-glossary.md#checkpoint-target) for the pinned head, chosen by the one rule in [Threads](03-threads.md#what-a-checkpoint-does):
 
 - It is the head itself, unless the head is empty and undescribed.
 - For an empty, undescribed head, kiki walks back along the owned chain to the nearest commit that is not both empty and undescribed. jj leaves such an empty commit behind after `jj commit`, and it has nothing to publish.
@@ -43,19 +43,19 @@ Publish pushes the thread [bookmark](appendix-a-glossary.md#bookmark), so it fir
 
 ### The description check
 
-jj refuses to push a commit that has no description. So publish checks first, before it places the bookmark. It looks at every commit the push would send: the checkpoint target and each commit below it on the owned chain that the remote does not have yet.
+[jj](appendix-a-glossary.md#ext-jj) refuses to push a commit that has no description. So publish checks first, before it places the [bookmark](appendix-a-glossary.md#bookmark). It looks at every commit the push would send: the [checkpoint target](appendix-a-glossary.md#checkpoint-target) and each [commit](appendix-a-glossary.md#ext-commit) below it on the owned chain that the remote does not have yet.
 
 If any of those commits has no description, publish refuses and names the commits. Nothing is placed and nothing is pushed. Once the descriptions are added, `kk publish` is run again.
 
 ### Placing the bookmark and pushing
 
-After approval, and immediately before pushing, kiki proves the head is unchanged. It then checkpoints the thread bookmark to the checkpoint target.
+After approval, and immediately before pushing, kiki proves the head is unchanged. It then checkpoints the [thread bookmark](appendix-a-glossary.md#bookmark) to the [checkpoint target](appendix-a-glossary.md#checkpoint-target).
 
 That checkpoint is an explicit placement (see [checkpoint placement](appendix-a-glossary.md#checkpoint-placement)). It records the placement and resets the [expected bookmark target](appendix-a-glossary.md#expected-bookmark-target) to the pushed commit. Like every checkpoint, it only moves the bookmark forward along the owned chain.
 
 Four things stop the push:
 
-- An unresolved bookmark [projection issue](appendix-a-glossary.md#projection-issue) ([`BookmarkMissing`](appendix-a-glossary.md#bookmarkmissing), [`BookmarkMoved`](appendix-a-glossary.md#bookmarkmoved), [`BookmarkConflicted`](appendix-a-glossary.md#bookmarkconflicted), or `CheckpointAbandoned`) blocks the checkpoint. So kiki never pushes through a bookmark whose target it cannot explain.
+- An unresolved bookmark [projection issue](appendix-a-glossary.md#projection-issue) ([`BookmarkMissing`](appendix-a-glossary.md#bookmarkmissing), [`BookmarkMoved`](appendix-a-glossary.md#bookmarkmoved), [`BookmarkConflicted`](appendix-a-glossary.md#bookmarkconflicted), or [`CheckpointAbandoned`](appendix-a-glossary.md#checkpointabandoned)) blocks the checkpoint. So kiki never pushes through a bookmark whose target it cannot explain.
 - A [checkpoint relationship](appendix-a-glossary.md#checkpoint-relationship) of `ahead` or `diverged` blocks the checkpoint, because the placement would move the bookmark backward or sideways. Publish stays blocked until a caller applies [`choose-bookmark-target`](appendix-a-glossary.md#choose-bookmark-target).
 - A commit without a description fails the description check above.
 - If the head has changed, the approval is invalid and kiki regenerates the plan.
@@ -64,26 +64,26 @@ kiki never pushes whichever older commit the bookmark happened to retain.
 
 ## PR text
 
-This section says where the PR's title and body come from, and who owns them afterward. The short version: kiki fills in a plain template, and after that the words belong to the human.
+This section says where the [PR](appendix-a-glossary.md#ext-pull-request)'s title and body come from, and who owns them afterward. The short version: kiki fills in a plain template, and after that the words belong to the human.
 
-The first publishing release opens a deterministic, human-editable PR title/body template. Deterministic means the same input always gives the same text.
+The first publishing release opens a [deterministic](appendix-a-glossary.md#ext-deterministic), human-editable PR title/body template. Deterministic means the same input always gives the same text.
 
-- The template is built from explicit command input and non-transcript thread metadata.
+- The template is built from explicit command input and non-transcript [thread](appendix-a-glossary.md#thread) metadata.
 - It performs no model call.
 
 AI drafting is deferred; it ships with the metadata execution loop (see [Metadata Evolution](08-metadata.md)). Once it ships, it may draft from the diff and publishable thread metadata, and only after explicit invocation.
 
-The transcript is never input to PR drafting.
+The [transcript](appendix-a-glossary.md#thread-transcript) is never input to PR drafting.
 
 After PR creation, the title and body are human territory. kiki does not silently overwrite them. In the first publishing release, `kk publish --refresh` explicitly regenerates the deterministic template. After AI drafting ships, the command must state which generator it will invoke before asking for approval.
 
 ## GitHub events
 
-After a PR exists, things happen to it on GitHub: it gets merged, closed, tested, or commented on. This section says how kiki will react to each event, and how publishing is authenticated and approved.
+After a [PR](appendix-a-glossary.md#ext-pull-request) exists, things happen to it on GitHub: it gets merged, closed, tested, or commented on. This section says how kiki will react to each event, and how publishing is authenticated and approved.
 
-Polling, comments, [CI](https://en.wikipedia.org/wiki/Continuous_integration) (continuous integration, automated checks on each change) presentation, and automatic merge handling are later v1.x work, after manual publishing.
+[Polling](appendix-a-glossary.md#ext-polling), comments, [CI](https://en.wikipedia.org/wiki/Continuous_integration) (continuous integration, automated checks on each change) presentation, and automatic merge handling are later [v1.x](appendix-a-glossary.md#v1-x-polish) work, after manual publishing.
 
-- **Merged PR:** kiki notifies and updates thread/PR state. Still later, auto-archive may propose closing the merged thread: a toast whose `review` action opens the ordinary close approval card. (A toast is a small pop-up notice.) Auto-archive never closes a thread by itself; a close always consumes a one-shot approval.
+- **Merged PR:** kiki notifies and updates thread/PR state. Still later, auto-archive may propose closing the merged [thread](appendix-a-glossary.md#thread): a [toast](appendix-a-glossary.md#toast) whose `review` action opens the ordinary close approval card. (A toast is a small pop-up notice.) Auto-archive never closes a thread by itself; a close always consumes a one-shot approval.
 - **Closed without merge:** kiki notifies only.
 - **CI state change:** kiki notifies only.
 - **Review comment:** kiki exposes it read-only through `kk thread comments`.
@@ -91,33 +91,33 @@ Polling, comments, [CI](https://en.wikipedia.org/wiki/Continuous_integration) (c
 
 ### Backend and authentication
 
-The first publishing release uses `gh` as the GitHub backend. The architecture keeps this behind a `GitHubBackend` [trait](https://doc.rust-lang.org/book/ch10-02-traits.html), a swappable interface, so a direct REST or GraphQL backend can replace it later.
+The first publishing release uses [`gh`](appendix-a-glossary.md#ext-gh) as the GitHub backend. The architecture keeps this behind a `GitHubBackend` [trait](https://doc.rust-lang.org/book/ch10-02-traits.html), a swappable interface, so a direct REST or GraphQL backend can replace it later.
 
 kiki reuses the `gh` authentication already on the user's machine.
 
 - `kk init` never requires or validates it.
-- `kk publish` performs the required repository and authentication preflight immediately before making remote changes.
+- `kk publish` performs the required repository and authentication [preflight](appendix-a-glossary.md#preflight) immediately before making remote changes.
 - `kk doctor --github` offers the same check without publishing.
-- kiki does not introduce separate GitHub credentials in v1.x.
+- kiki does not introduce separate GitHub [credentials](appendix-a-glossary.md#ext-credential) in [v1.x](appendix-a-glossary.md#v1-x-polish).
 
 ### Approval
 
-Publishing is externally visible, so it always uses the two-phase [approval flow](09-commands.md#foreground-approval-flow): kiki builds a plan, and pushes only after that exact plan is approved (see [human approval](appendix-a-glossary.md#human-approval)).
+Publishing is externally visible, so it always uses the [two-phase](appendix-a-glossary.md#ext-two-phase) [approval flow](09-commands.md#foreground-approval-flow): kiki builds a plan, and pushes only after that exact plan is approved (see [human approval](appendix-a-glossary.md#human-approval)).
 
 The approval comes from one of two places:
 
 - **A person.** The presenter shows the plan at a foreground terminal, and the person confirms it.
-- **A policy rule.** `kkd` issues a [`PolicyApproval`](appendix-a-glossary.md#policy-approval) when a rule in the activated [automation policy](appendix-a-glossary.md#automation-policy) allows the plan (see [Authority](04-authority.md#policyapproval)). The rule must name the `publish` operation, and it must accept the `externally-visible` [risk label](appendix-a-glossary.md#risk-label), which every publish plan carries. `publish` rules arrive with this feature.
+- **A policy rule.** [`kkd`](appendix-a-glossary.md#kkd) issues a [`PolicyApproval`](appendix-a-glossary.md#policy-approval) when a rule in the activated [automation policy](appendix-a-glossary.md#automation-policy) allows the plan (see [Authority](04-authority.md#policyapproval)). The rule must name the `publish` operation, and it must accept the `externally-visible` [risk label](appendix-a-glossary.md#risk-label), which every publish plan carries. `publish` rules arrive with this feature.
 
-`BeginApproval` returns these items. The presenter shows them to a person, and `kk` prints them when a rule approves the plan:
+[`BeginApproval`](appendix-a-glossary.md#beginapproval) returns these items. The presenter shows them to a person, and [`kk`](appendix-a-glossary.md#kk) prints them when a rule approves the plan:
 
-- the exact thread heads;
+- the exact [thread heads](appendix-a-glossary.md#thread-head);
 - checkpoints;
 - resolved remotes/bases;
-- PR text hashes;
+- [PR](appendix-a-glossary.md#ext-pull-request) text [hashes](appendix-a-glossary.md#ext-hash);
 - the operation; and
 - security-relevant flags.
 
 An approval covers one PR or one stack plan. It cannot authorize a later refresh, force-push, comment, changed text, or different stack. That holds for both kinds of approval: each later action is a new plan, and it needs its own approval.
 
-Publishing with no person present is available only through such a rule. kiki is [headless](appendix-a-glossary.md#headless), so `kk publish` needs no attached terminal view, but it never opens an editor without a terminal: the caller passes `--no-edit`. Without a terminal and without a rule that allows the plan, `kk publish` fails closed with [exit code](09-commands.md#exit-codes) 3 and pushes nothing. There is still no `--yes` flag and no reusable approval.
+Publishing with no person present is available only through such a rule. kiki is [headless](appendix-a-glossary.md#headless), so `kk publish` needs no attached [terminal view](appendix-a-glossary.md#terminal-view), but it never opens an editor without a terminal: the caller passes `--no-edit`. Without a terminal and without a rule that allows the plan, `kk publish` [fails closed](appendix-a-glossary.md#fail-closed) with [exit code](09-commands.md#exit-codes) 3 and pushes nothing. There is still no `--yes` flag and no reusable approval.

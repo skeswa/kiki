@@ -12,7 +12,7 @@ The 2026-10-30 findings hold, with corrections.
 - [Herdr](https://github.com/herdrdev/herdr) is the [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) kiki plans to use. At
   source commit `ee5bfb5041bb` it still offers the seams (connection points)
   the redesign uses. It still lacks the guarantees kiki must supply itself.
-- [jj](https://docs.jj-vcs.dev/latest/) is the version-control tool kiki drives. jj 0.46.0, the
+- [jj](https://docs.jj-vcs.dev/latest/) is the [version-control](../../../docs/reference/book/appendix-a-glossary.md#ext-version-control) tool kiki drives. jj 0.46.0, the
   repository's pinned version, reproduces every recorded 0.44.0 result except
   one.
 - Extra probes show the checkpoint-[bookmark](../../../docs/reference/book/appendix-a-glossary.md#bookmark) inconsistency is
@@ -22,37 +22,37 @@ Nothing here validates kiki; kiki has no implementation.
 
 ## Context
 
-The owner chose Herdr as the terminal runtime. The earlier reports examined
+The owner chose [Herdr](../../../docs/reference/book/appendix-a-glossary.md#ext-herdr) as the terminal runtime. The earlier reports examined
 Herdr source at one revision. They ran a different, older released binary, and
-they ran jj 0.44.0. The redesign needed each capability it relies on checked
+they ran [jj](../../../docs/reference/book/appendix-a-glossary.md#ext-jj) 0.44.0. The redesign needed each capability it relies on checked
 against one named revision and the pinned jj.
 
 ## Findings
 
-**Herdr.** The method was two-part. The first part was source reading at
+**[Herdr](../../../docs/reference/book/appendix-a-glossary.md#ext-herdr).** The method was two-part. The first part was source reading at
 `ee5bfb5041bb3e4a49d591c72308aae3c81ecdde` (package 0.9.5, clean tree). The
-second was headless runs (no screen attached) of the released 0.9.5 binary
-(tag commit `2ecf19a`) with disposable state, no agents, and no attached
+second was [headless](../../../docs/reference/book/appendix-a-glossary.md#headless) runs (no screen attached) of the released 0.9.5 binary
+(tag commit `2ecf19a`) with disposable state, no [agents](../../../docs/reference/book/appendix-a-glossary.md#ext-agent), and no attached
 clients. Source-only facts are marked "(source)".
 
-- `workspace.create` takes no command and always starts a default shell.
-  `layout.apply` takes per-pane argv, cwd, and env, always creates a tab, and
+- `workspace.create` takes no command and always starts a default [shell](../../../docs/reference/book/appendix-a-glossary.md#ext-shell).
+  `layout.apply` takes per-pane [argv](../../../docs/reference/book/appendix-a-glossary.md#ext-argv), [cwd](../../../docs/reference/book/appendix-a-glossary.md#ext-working-directory), and env, always creates a tab, and
   replaces a tab when given its id.
 - There is no request key, create-if-absent, or label uniqueness. Unknown
   request parameters are silently ignored: a `client_id` on `workspace.focus`
   and a `request_key` on `workspace.create` were both accepted and had no
   effect.
-- The public API exposes no [server instance](../../../docs/reference/book/appendix-a-glossary.md#server-instance) identity.
+- The public [API](../../../docs/reference/book/appendix-a-glossary.md#ext-api) exposes no [server instance](../../../docs/reference/book/appendix-a-glossary.md#server-instance) identity.
   Workspace ids come from a per-process counter and recurred after a restart:
   `w4` was created, closed, and issued again by the next server lifetime.
-  [Cold restore](../../../docs/reference/book/appendix-a-glossary.md#cold-restore) returned the same workspace, tab, and pane
+  [Cold restore](../../../docs/reference/book/appendix-a-glossary.md#cold-restore) returned the same workspace, tab, and [pane](../../../docs/reference/book/appendix-a-glossary.md#ext-pane)
   ids with new `terminal_id` values.
 - Labels persist across cold restore. Metadata tokens do not, and a second
   caller overwrote another caller's token. Launch env (the
   [environment variables](https://en.wikipedia.org/wiki/Environment_variable) given at launch) is neither readable nor
   persisted. Launch argv is saved but not rerun; a restored pane ran `/bin/sh`.
 - Every public focus method moves all attached clients. No public method,
-  pane environment, keybinding command, or plugin context names a client
+  pane environment, [keybinding](../../../docs/reference/book/appendix-a-glossary.md#ext-keybinding) command, or plugin context names a client
   (source). Per-client navigation exists only on the private client protocol
   (source).
 - `workspace.close` and `pane.close` reply `ok`. Teardown samples the child's
@@ -61,31 +61,31 @@ clients. Source-only facts are marked "(source)".
 - Events have a 512-entry in-memory history, no sequence on the wire, and an
   `events_lost` signal (source, partly run).
 - Agent integration is installed only on request and adds a session-start
-  hook. It removes older Herdr pre-tool entries (source).
-- With a session name, Herdr derives the socket path and ignores an explicit
+  [hook](../../../docs/reference/book/appendix-a-glossary.md#ext-hook). It removes older Herdr pre-tool entries (source).
+- With a session name, Herdr derives the [socket](../../../docs/reference/book/appendix-a-glossary.md#ext-unix-socket) path and ignores an explicit
   socket override. A named session shares the default configuration file
   unless a configuration root is set (source).
-- The macOS terminal-application-quit fix `b431a063` is an ancestor of the
+- The macOS terminal-application-quit fix `b431a063` is an [ancestor](../../../docs/reference/book/appendix-a-glossary.md#ext-ancestor) of the
   candidate commit and of no release tag. Live handoff is Unix-only and
   documented as experimental (source). Neither was run.
 
-**jj 0.46.0.** The runs used disposable repositories. Receipts are under
+**[jj](../../../docs/reference/book/appendix-a-glossary.md#ext-jj) 0.46.0.** The runs used disposable repositories. Receipts are under
 [evidence](../../evidence/herdr-jj-revalidation/2026-11-16/README.md).
 
 - The published probe passes. One value changed: in a
-  [colocated](https://docs.jj-vcs.dev/latest/git-compatibility/) repository (one shared with Git) an added
+  [colocated](https://docs.jj-vcs.dev/latest/git-compatibility/) repository (one shared with [Git](../../../docs/reference/book/appendix-a-glossary.md#ext-git)) an added
   [workspace](../../../docs/reference/book/appendix-a-glossary.md#workspace) now has a [Git worktree](https://git-scm.com/docs/git-worktree), and
   `git.colocate` defaults to true.
-- A bookmark follows the commit it names through snapshot, `describe`, rebase,
+- A [bookmark](../../../docs/reference/book/appendix-a-glossary.md#bookmark) follows the commit it names through snapshot, `describe`, [rebase](../../../docs/reference/book/appendix-a-glossary.md#ext-rebase),
   and ancestor rewrite, and stays behind on `jj new` and `jj commit`. `jj split`
-  and squashing the bookmarked commit into its parent move it to a different
-  change. `jj abandon` deletes it. Divergent successors leave it conflicted.
+  and [squashing](../../../docs/reference/book/appendix-a-glossary.md#ext-squash) the bookmarked commit into its parent move it to a different
+  change. `jj abandon` deletes it. Divergent successors leave it [conflicted](../../../docs/reference/book/appendix-a-glossary.md#ext-conflict).
 - Dirty `jj workspace update-stale` exits 0 while the edit survives only in a
   divergent successor.
 - With several [operation](https://docs.jj-vcs.dev/latest/operation-log/) heads, `--at-op=@` fails. Reads at an
   exact head id change nothing. Every repository-loading command without `--at-op` merges the
   heads, even with `--ignore-working-copy`. Nothing supported lists all heads.
-- Most read-looking commands [snapshot](https://docs.jj-vcs.dev/latest/working-copy/) a dirty working copy unless
+- Most read-looking commands [snapshot](https://docs.jj-vcs.dev/latest/working-copy/) a dirty [working copy](../../../docs/reference/book/appendix-a-glossary.md#ext-working-copy) unless
   told to ignore it.
 
 **Later the same day**, adversarial reviews of the redesign added facts, again
@@ -112,7 +112,7 @@ from source at the candidate commit and headless runs of 0.9.5:
   - `jj undo` returns a bookmark to the pre-succession commit.
   - A pinned mutation racing another operation leaves two heads.
   - `jj workspace add` and `forget` can be pinned.
-  - `jj op abandon` rewrites recorded operation ids.
+  - `jj op abandon` rewrites recorded [operation ids](../../../docs/reference/book/appendix-a-glossary.md#ext-operation).
   - A backward bookmark move needs `--allow-backwards`.
 
 **Not established.** These were not checked:
@@ -122,7 +122,7 @@ from source at the candidate commit and headless runs of 0.9.5:
 - anything on Linux or Windows;
 - live handoff;
 - terminal-application quit;
-- timing races between jj writers;
+- timing [races](../../../docs/reference/book/appendix-a-glossary.md#ext-race-condition) between jj writers;
 - predecessor records after `jj op abandon` or from older jj versions.
 
 ## Conclusion and follow-up
@@ -131,7 +131,7 @@ The findings support the contracts recorded in D-0004 and D-0005. They also
 correct two earlier statements:
 
 - a workspace id can be issued again by a later server lifetime; and
-- an exiting pane closes, with no configurable respawn outside live-handoff
+- an exiting [pane](../../../docs/reference/book/appendix-a-glossary.md#ext-pane) closes, with no configurable respawn outside live-handoff
   imports.
 
 The open proofs are the gates in
@@ -141,8 +141,8 @@ capability table in
 
 ## Evidence and reproduction
 
-- jj: [run notes, captures, and probe scripts](../../evidence/herdr-jj-revalidation/2026-11-16/README.md).
-- Herdr: no capture was retained. The run used the method of the
+- [jj](../../../docs/reference/book/appendix-a-glossary.md#ext-jj): [run notes, captures, and probe scripts](../../evidence/herdr-jj-revalidation/2026-11-16/README.md).
+- [Herdr](../../../docs/reference/book/appendix-a-glossary.md#ext-herdr): no capture was retained. The run used the method of the
   [published lifecycle probe](../../../docs/public/research/herdr-runtime/herdr_runtime_probe.py)
   with a temporary configuration root that was removed afterward. Its
   observations are the bullets above. Source facts cite the candidate commit

@@ -21,31 +21,31 @@ All of these clients use the same service contract:
 
 - [`kk`](../appendix-a-glossary.md#kk), the command-line program;
 - the [pane launcher](../appendix-a-glossary.md#pane-launcher);
-- [`kk-hook`](../appendix-a-glossary.md#kk-hook), a stateless client that makes one call per run;
+- [`kk-hook`](../appendix-a-glossary.md#kk-hook), a [stateless](../appendix-a-glossary.md#ext-stateless) client that makes one call per run;
 - the [overlay](../appendix-a-glossary.md#overlay-tui);
 - the optional [`ui` pane](../appendix-a-glossary.md#ui-role-pane);
 - future UIs.
 
-kiki is [headless](../appendix-a-glossary.md#headless). The `kk` command-line program and this service contract are the complete surface. The overlay and the `ui` pane are views: anything they show, a `kk` command prints with `--json`. A script or a continuous-integration (CI) job is one more client. It runs `kk` with an [automation credential](../appendix-a-glossary.md#automation-credential), and an activated [automation policy](../appendix-a-glossary.md#automation-policy) decides which plans it may run with no human confirming them. See [Authority](../04-authority.md#automation-policy).
+kiki is [headless](../appendix-a-glossary.md#headless). The `kk` command-line program and this service contract are the complete surface. The overlay and the `ui` [pane](../appendix-a-glossary.md#ext-pane) are views: anything they show, a `kk` command prints with `--json`. A script or a continuous-integration ([CI](../appendix-a-glossary.md#ext-ci)) job is one more client. It runs `kk` with an [automation credential](../appendix-a-glossary.md#automation-credential), and an activated [automation policy](../appendix-a-glossary.md#automation-policy) decides which plans it may run with no human confirming them. See [Authority](../04-authority.md#automation-policy).
 
 Terminals work like this:
 
 - Terminals are hosted by a [dedicated Rex server](../appendix-a-glossary.md#dedicated-rex-server). [Rex](../appendix-a-glossary.md#rex) is the [terminal multiplexer](../appendix-a-glossary.md#ext-terminal-multiplexer) kiki uses.
-- `kkd` starts that server as its own service-manager unit, so the server and the agents keep running when `kkd` crashes, restarts, or is upgraded. On a host with no service manager, `kkd --foreground` starts it as a detached process instead. See [Daemon](daemon.md#lifecycle).
+- `kkd` starts that server as its own service-manager unit, so the server and the [agents](../appendix-a-glossary.md#ext-agent) keep running when `kkd` crashes, restarts, or is upgraded. On a host with no service manager, `kkd --foreground` starts it as a detached process instead. See [Daemon](daemon.md#lifecycle).
 - The server runs with zero attached clients. No command, lifecycle step, or safety proof needs a client.
 - `kkd` drives that server through [`TerminalRuntime`](../appendix-a-glossary.md#terminalruntime).
 - A person looks at the terminals through the [kiki client](../appendix-a-glossary.md#kiki-client), which `kk attach` opens. It is part of `kk`, draws in the caller's own terminal, and is a client of the Rex server. The [Rex app](../appendix-a-glossary.md#rex-app) is an optional native viewer.
-- Which terminal a human is looking at belongs to each kiki client. `kk` requests it through [`TerminalClient`](../appendix-a-glossary.md#terminalclient), and `kkd` relays the request to the client that should move.
+- Which terminal a human is looking at belongs to each kiki client. `kk` requests it through [`TerminalClient`](../appendix-a-glossary.md#terminalclient), and `kkd` [relays](../appendix-a-glossary.md#ext-relay) the request to the client that should move.
 
 ## System shape
 
 The diagram below shows the whole system. Read it left to right:
 
-- **Client processes** are the programs that people and agents run.
-- The clients reach `kkd` through a [Unix socket](../appendix-a-glossary.md#ext-unix-socket) (a file that two programs on one machine use to talk), using [gRPC](../appendix-a-glossary.md#ext-grpc).
+- **Client [processes](../appendix-a-glossary.md#ext-process)** are the programs that people and [agents](../appendix-a-glossary.md#ext-agent) run.
+- The clients reach [`kkd`](../appendix-a-glossary.md#kkd) through a [Unix socket](../appendix-a-glossary.md#ext-unix-socket) (a file that two programs on one machine use to talk), using [gRPC](../appendix-a-glossary.md#ext-grpc).
 - **`kkd`** holds the parts that make decisions.
 - **Persistent state** is the two [SQLite](../appendix-a-glossary.md#ext-sqlite) database files that `kkd` writes.
-- **External tools** are the programs kiki coordinates: [jj](../appendix-a-glossary.md#ext-jj), Rex, the operating system, the agent [harnesses](../appendix-a-glossary.md#harness), and [gh](../appendix-a-glossary.md#ext-gh).
+- **External tools** are the programs kiki coordinates: [jj](../appendix-a-glossary.md#ext-jj), [Rex](../appendix-a-glossary.md#rex), the operating system, the agent [harnesses](../appendix-a-glossary.md#harness), and [gh](../appendix-a-glossary.md#ext-gh).
 
 ```mermaid
 flowchart LR

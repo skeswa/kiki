@@ -8,12 +8,12 @@
 
 ## Decision
 
-Make `mise.toml` the task and tool-version authority for local work and CI.
-Keep Bun package scripts as compatibility aliases. Use exactly pinned Oxfmt
-for the current code and documentation formats and Taplo for TOML, with
+Make `mise.toml` the task and tool-version authority for local work and [CI](../../docs/reference/book/appendix-a-glossary.md#ext-ci).
+Keep [Bun](../../docs/reference/book/appendix-a-glossary.md#ext-bun) package scripts as compatibility aliases. Use exactly pinned Oxfmt
+for the current code and documentation formats and Taplo for [TOML](../../docs/reference/book/appendix-a-glossary.md#ext-toml), with
 `mise run fmt` and a non-writing `fmt:check` included in `mise run check`.
 
-Keep generated files, lockfiles, fixtures, retained evidence, published probes,
+Keep generated files, lockfiles, [fixtures](../../docs/reference/book/appendix-a-glossary.md#fixture), retained evidence, published probes,
 and dated research reports out of automatic formatting. Formatting works
 without the documentation dependencies installed.
 
@@ -21,11 +21,11 @@ without the documentation dependencies installed.
 
 Swingset gives contributors one command interface and reproducible formatting
 independent of the application environment. Kiki's previous Bun-only formatter
-was tied to site dependencies, and CI did not check its output.
+was tied to site dependencies, and [CI](../../docs/reference/book/appendix-a-glossary.md#ext-ci) did not check its output.
 
 ## Alternatives and consequences
 
-Keeping task implementations in both Bun and mise would create competing
+Keeping task implementations in both [Bun](../../docs/reference/book/appendix-a-glossary.md#ext-bun) and [mise](../../docs/reference/book/appendix-a-glossary.md#ext-mise) would create competing
 definitions. Thin aliases preserve existing commands. Copying every Swingset
 formatter would install tools for languages Kiki does not yet maintain; add
 those when needed. The formatter version change requires a baseline format of

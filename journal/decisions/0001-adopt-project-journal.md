@@ -14,7 +14,7 @@ current product contract. Record consequential choices briefly, identify the
 actual decider, and link later reversals to the earlier record. Routine choices
 remain in revision descriptions.
 
-Index existing Herdr research, published probes, and book rationale at their
+Index existing [Herdr](../../docs/reference/book/appendix-a-glossary.md#ext-herdr) research, published probes, and book rationale at their
 current locations. New journal entries use the new structure. Records have
 no status workflow and add no approval step to already authorized work.
 

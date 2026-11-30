@@ -3,14 +3,14 @@
 Keep compact receipts and measurements under `journal/evidence/<topic>/<run>/`.
 Use a dated run name and link each run from its investigation. Record the
 command, time, environment, source and executable versions, exit outcome, and
-the measurements needed to assess the finding. Include hashes when a claim
+the measurements needed to assess the finding. Include [hashes](../../docs/reference/book/appendix-a-glossary.md#ext-hash) when a claim
 depends on exact bytes.
 
 Retained evidence keeps its original bytes, dates, and paths inside captures.
 Do not hand-edit or reformat results to fit a later conclusion. A correction
 or new run gets a separate record that explains what changed. Keep verbose
 logs and disposable outputs in scratch; retain only what supports the finding.
-Do not store credentials or private environment files.
+Do not store [credentials](../../docs/reference/book/appendix-a-glossary.md#ext-credential) or private environment files.
 
 ## Existing Herdr evidence
 
