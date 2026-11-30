@@ -196,7 +196,9 @@ Each [trait](../appendix-a-glossary.md#ext-rust) below has an in-process fake as
 
 [Testing](../14-testing.md#fakes) lists what each fake must be able to do.
 
-`PolicyEvaluator` needs no fake. It is pure logic, so tests call it directly.
+`kkd`'s startup code takes its state directory, clock, and adapters as arguments. The `kkd` program passes the real ones. A [fast end-to-end test](../14-testing.md#what-a-fast-end-to-end-test-runs) passes its own directory and the fakes it needs, then runs the whole [daemon](../appendix-a-glossary.md#ext-daemon) inside the test program. So tests and production share the same wiring. This makes `kkd` a library with a small program around it. It stays one crate. [`kk`](../appendix-a-glossary.md#kk) takes its `TerminalClient` the same way, so a test can draw its screens without [Rex](../appendix-a-glossary.md#rex).
+
+`PolicyEvaluator` needs no fake. It is pure logic, so end-to-end tests run the real one. Its rule matching [may also have unit tests](../14-testing.md#when-a-unit-test-is-allowed).
 
 This split has two benefits:
 

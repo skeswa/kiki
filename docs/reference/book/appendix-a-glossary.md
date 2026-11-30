@@ -713,7 +713,10 @@ These terms come from the wider industry, not from kiki. Each entry gives a shor
 ### Testing
 
 - <a id="ext-regression"></a>**Regression**: something that used to work and broke after a change. A regression test checks that it stays fixed. [Regression testing](https://en.wikipedia.org/wiki/Regression_testing)
-- <a id="ext-end-to-end"></a>**End-to-end test**: a test of the whole system working together, the way a user would use it. [System testing](https://en.wikipedia.org/wiki/System_testing)
+- <a id="ext-end-to-end"></a>**End-to-end test**: a test of the whole system working together, the way a user would use it. It is like riding a bicycle instead of spinning one wheel. Kiki's fast ones may use [fakes](#fake) for outside programs, such as a [model](#ext-model). For kiki's rules, see [End-to-end first](14-testing.md#end-to-end-first). [System testing](https://en.wikipedia.org/wiki/System_testing)
+- <a id="ext-integration-test"></a>**Integration test**: a test that checks that several parts work together. An [end-to-end test](#ext-end-to-end) is the widest kind. [Integration testing](https://en.wikipedia.org/wiki/Integration_testing)
+- <a id="ext-unit-test"></a>**Unit test**: a test of one small piece of code by itself. Kiki keeps these for [really complicated logic](14-testing.md#when-a-unit-test-is-allowed). [Unit testing](https://en.wikipedia.org/wiki/Unit_testing)
+- <a id="ext-smoke-test"></a>**Smoke test**: a short test that checks only whether the main thing works at all, like turning on a lamp to see that it lights. [Smoke testing](<https://en.wikipedia.org/wiki/Smoke_testing_(software)>)
 - <a id="ext-test-double"></a>**Test double**: a stand-in for a real part during a test. [Fakes](#fake) and mocks are kinds of test double. [Test double](https://en.wikipedia.org/wiki/Test_double)
 
 ### Coding agents

@@ -1,10 +1,96 @@
 # Testing
 
-Tests should target what can be observed from outside: what the system does and what it stores. They should not target private implementation details.
+Test kiki the way a person or a script uses it. Run a real command, then check what can be seen from outside: what the system does and what it stores. Private implementation details are not tested.
 
-## Required high-value modules
+The default test is a very fast [end-to-end test](appendix-a-glossary.md#ext-end-to-end). [Unit tests](appendix-a-glossary.md#ext-unit-test) are kept for logic that is really hard to understand. [D-0019](https://github.com/skeswa/kiki/blob/main/journal/decisions/0019-prefer-fast-end-to-end-tests.md) records this choice.
 
-[Orientation](01-orientation.md) is the only ledger that says which tier ships each surface. The two lists below only name the modules that need deep tests: tests of a whole module through what others can observe. The lists do not assign scope. [Crates](13-architecture/crates.md#internal-layout-inside-kkd) shows where modules live in the code.
+## End-to-end first
+
+Start every new test as an [end-to-end test](appendix-a-glossary.md#ext-end-to-end). It drives the whole system at once, so it is also an [integration test](appendix-a-glossary.md#ext-integration-test): it checks that the parts work together.
+
+Think of testing a bicycle. A unit test spins one wheel on a bench. An end-to-end test rides the bicycle, which is the only way to learn that the chain fits the gears. Most of kiki's risk is in the fit: [jj](appendix-a-glossary.md#ext-jj), [SQLite](appendix-a-glossary.md#ext-sqlite), [processes](appendix-a-glossary.md#ext-process), [hooks](appendix-a-glossary.md#ext-hook), and crashes meeting each other.
+
+There are three kinds of test:
+
+| Kind                                                                 | When to use it                                                    | When it runs                                                                                  |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| [Fast end-to-end test](#what-a-fast-end-to-end-test-runs)            | Always the first choice                                           | On every check                                                                                |
+| [Unit test](#when-a-unit-test-is-allowed)                            | Only for really complicated logic                                 | On every check                                                                                |
+| [Live test](#integration-only-surfaces) against the outside programs | Facts that only the outside program or operating system can prove | Before a release, and when a pinned version changes. Run them more often where they are cheap |
+
+### What a fast end-to-end test runs
+
+A fast [end-to-end test](appendix-a-glossary.md#ext-end-to-end) uses the real part by default. These are real:
+
+- the [`kk`](appendix-a-glossary.md#kk) commands, with their printed output and [exit codes](09-commands.md#exit-codes)
+- the whole [`kkd`](appendix-a-glossary.md#kkd) [daemon](appendix-a-glossary.md#ext-daemon), started by its normal startup code
+- [gRPC](appendix-a-glossary.md#ext-grpc) over a [Unix socket](appendix-a-glossary.md#ext-unix-socket)
+- [SQLite](appendix-a-glossary.md#ext-sqlite) and files on disk
+- [jj](appendix-a-glossary.md#ext-jj), in a small scratch repository, unless the test needs a [jj result that cannot be produced on demand](#fakes)
+- [`kk-hook`](appendix-a-glossary.md#kk-hook), wherever the test includes a [hook](appendix-a-glossary.md#ext-hook) call
+
+Use a [fake](appendix-a-glossary.md#fake) (a stand-in) only when the real part:
+
+- is too slow for the [speed rules](#speed-rules);
+- needs a network, an account, or money; or
+- cannot be made to show the case on demand, such as a lost reply.
+
+For example, a real [harness](appendix-a-glossary.md#harness) calls a [model](appendix-a-glossary.md#ext-model), which is slow and costs money. So the `Harness` fake supplies a scripted harness. It is a small program that follows a fixed list of steps and runs the real `kk-hook` before each [tool call](appendix-a-glossary.md#ext-tool-call).
+
+Tests usually start the whole daemon inside the test program, with its own state directory and the fakes it needs. [Crates](13-architecture/crates.md#fakes) owns that startup rule. A test that kills the daemon runs it as a separate process instead: a small test program that calls the same startup code with the same fakes.
+
+A fast end-to-end test checks results through the same surfaces a user has: output, [events](09-commands.md#kk-events), files, jj history, and status. It may also read saved [database rows](appendix-a-glossary.md#ext-sqlite), because several rules in this book are about what is saved. It does not check which functions were called.
+
+A fast test is not proof about a program it replaces with a fake. The [live tests](#integration-only-surfaces) supply that proof.
+
+### Speed rules
+
+Slow tests do not get run, so speed is part of the test's job. These are starting budgets on a developer's laptop. Nothing has been measured yet; the first working suite must measure them.
+
+- One fast [end-to-end test](appendix-a-glossary.md#ext-end-to-end) finishes within 1 second.
+- The whole fast suite, with its unit tests, finishes within 30 seconds. Build time is not counted.
+
+To stay inside them:
+
+- **Run in parallel.** Each test has its own home directory, socket, database, and repository. No test depends on another or on the order they run in.
+- **Never sleep to wait.** Wait for the event or the saved state, with a [timeout](appendix-a-glossary.md#ext-timeout) that fails the test.
+- **Control time.** Use the fake [clock](appendix-a-glossary.md#ext-system-clock) inside `kkd`. A separate program, such as [`kk-hook`](appendix-a-glossary.md#kk-hook), gets a short value for the [timeout key](11-configuration.md#timeout-keys) under test.
+- **Copy, do not rebuild.** Start from a prepared repository and a prepared database where the test is not about making them.
+- **Group checks on one path.** One test may follow a full story, such as create, edit, checkpoint, and close, and check each step.
+- **Keep it repeatable.** A test that sometimes fails is a broken test. Fix it, and never hide it with a retry.
+
+A test over its budget is made faster. If that is impossible, its proof moves to the [live tests](#integration-only-surfaces), with the reason written beside it. Do not answer a slow end-to-end test by replacing it with unit tests of simple parts.
+
+### When a unit test is allowed
+
+A [unit test](appendix-a-glossary.md#ext-unit-test) calls one piece of logic directly. Write one only when both of these are true:
+
+1. The logic is really complicated. A careful reader cannot tell that it is right by reading it, because its rules or orderings combine in many ways.
+2. Fast [end-to-end tests](appendix-a-glossary.md#ext-end-to-end) cannot cover those combinations inside the [speed rules](#speed-rules).
+
+A comment on the test says what makes the logic hard. The unit test adds to an end-to-end test and never replaces it: at least one end-to-end test still runs that logic for real.
+
+These are the expected places. The list permits unit tests there and does not require them:
+
+- reading a branching [operation](appendix-a-glossary.md#ext-operation) graph, in `AncestryQuery` and [op attribution](13-architecture/op-log-watcher.md#op-attribution)
+- [cascade classification](05-cascade.md#classification) and [native successor](appendix-a-glossary.md#native-successor) tracking
+- every arrival order in [batch admission](appendix-a-glossary.md#batch-admission)
+- rule matching in [`PolicyEvaluator`](13-architecture/crates.md#where-each-named-module-lives)
+
+Where one is allowed, the unit test passes plain data through the module's public interface and checks the answer. If it needs several [fakes](appendix-a-glossary.md#fake), write an end-to-end test instead.
+
+These do not get unit tests:
+
+- simple functions, data types, and conversions
+- code that only passes a call along
+- configuration loading, command parsing, and printed output
+- one test file for each module or function, or a target percentage of lines covered
+
+Delete a unit test when its logic becomes simple, or when a fast end-to-end test covers the same cases.
+
+## Modules that need deep coverage
+
+[Orientation](01-orientation.md) is the only ledger that says which tier ships each surface. The two lists below name the modules whose behavior the tests must prove in depth. Prove it through the whole system, as [End-to-end first](#end-to-end-first) says. A module on the list does not need tests of its own. The lists do not assign scope. [Crates](13-architecture/crates.md#internal-layout-inside-kkd) shows where modules live in the code.
 
 These modules sit behind the first-tier surfaces:
 
@@ -23,7 +109,7 @@ These modules sit behind the first-tier surfaces:
 - [`LogRenderer`](appendix-a-glossary.md#logrenderer-statusrenderer)
 - `StatusRenderer`
 
-These modules are also required. Each one is tested alongside the later surface that ships it, as Orientation stages it:
+These modules are also required. The tests cover each one alongside the later surface that ships it, as Orientation stages it:
 
 - [`AICompose`](08-metadata.md#provider)
 - `MetadataLedger` (see [Ownership ledger](08-metadata.md#ownership-ledger))
@@ -49,7 +135,7 @@ These modules are also required. Each one is tested alongside the later surface 
 
 ## Regression tests for resolved spec conflicts
 
-Each test below guards a point where the spec once disagreed with itself and has since been settled. A [regression test](appendix-a-glossary.md#ext-regression) keeps a fixed problem from coming back.
+Each test below guards a point where the spec once disagreed with itself and has since been settled. A [regression test](appendix-a-glossary.md#ext-regression) keeps a fixed problem from coming back. Write each one as a fast end-to-end test, unless its text names a real outside program or [End-to-end first](#end-to-end-first) allows another kind.
 
 Some terms used throughout this section:
 
@@ -1017,7 +1103,7 @@ A [thread](appendix-a-glossary.md#thread)'s [bookmark](appendix-a-glossary.md#bo
 
 ## Cascade crash tests
 
-A [cascade](appendix-a-glossary.md#cascade-reconciliation) is how kiki carries a parent [thread](appendix-a-glossary.md#thread)'s changes into the threads that follow it. These tests crash a program in the middle of a cascade and check what is left.
+A [cascade](appendix-a-glossary.md#cascade-reconciliation) is how kiki carries a parent [thread](appendix-a-glossary.md#thread)'s changes into the threads that follow it. These tests crash a program in the middle of a cascade and check what is left. They are [fast end-to-end tests](#what-a-fast-end-to-end-test-runs): the program is really killed, then started again.
 
 Some terms used in this section:
 
@@ -1121,11 +1207,11 @@ The cascade tests must also cover the six worked scenarios in [Cascade](05-casca
 5. an agent crash after delivery
 6. a parallel [tool batch](appendix-a-glossary.md#tool-batch)
 
-These are scenario tests over observable state, not assertions about private function boundaries.
+Each scenario is one fast [end-to-end test](appendix-a-glossary.md#ext-end-to-end) over observable state. None makes assertions about private function boundaries.
 
 ## Module-specific obligations
 
-Each module below has its own list of things its tests cover.
+Each module below has its own list of things the tests cover. The lists say what must be proven, sorted by module. They do not ask for a [unit test](appendix-a-glossary.md#ext-unit-test) of each module. [End-to-end first](#end-to-end-first) says how to prove each item.
 
 ### `MetadataLedger`
 
@@ -1342,7 +1428,7 @@ Publishing tests prove that the first publishing tranche (the first part to ship
 
 ## Fakes
 
-Deep-module tests (tests of one whole module through what others can observe) should use [fakes](appendix-a-glossary.md#fake) for the dependencies below. A fake is a stand-in implementation that acts like the real dependency but runs in-process.
+A [fake](appendix-a-glossary.md#fake) is a stand-in implementation that acts like the real dependency. Its code runs inside the test program, though it may start real child [processes](appendix-a-glossary.md#ext-process). A fake replaces a dependency at the edge of the system, so the rest of the system stays real. [What a fast end-to-end test runs](#what-a-fast-end-to-end-test-runs) says when to use one. These dependencies have fakes:
 
 - [`JjBackend`](13-architecture/crates.md#fakes)
 - [`OpFrontierSampler`](appendix-a-glossary.md#frontier-sampler)
@@ -1355,6 +1441,12 @@ Deep-module tests (tests of one whole module through what others can observe) sh
 - notification sink
 - [clock](appendix-a-glossary.md#ext-system-clock)
 - filesystem event source
+
+Some of them need care:
+
+- **`JjBackend` and `OpFrontierSampler`.** The fast tests run real [jj](appendix-a-glossary.md#ext-jj) and read its real operation heads. A fake here serves a case that real jj cannot produce on demand. It may also wrap the real one and fail any call that breaks a rule.
+- **`TerminalRuntime`.** The fast tests use the fake, because real [Rex](appendix-a-glossary.md#rex) is closed-source and measured only on macOS. The fake starts the real [pane launcher](appendix-a-glossary.md#pane-launcher) as an ordinary process.
+- **`TerminalClient`.** With this fake, a fast test draws the [overlay](appendix-a-glossary.md#overlay-tui), [toasts](appendix-a-glossary.md#toast), and forms, sends keys, and checks the screen. Drawing a real terminal's contents through Rex needs a live test.
 
 The fakes should expose edge cases directly:
 
@@ -1401,7 +1493,7 @@ The terminal fakes expose:
 
 ## Integration-only surfaces
 
-These integrations require smoke tests or integration tests that run against the programs or OS facilities themselves:
+This section lists the live tests. Other sections call one an integration gate. Some facts can be proven only against the outside programs or operating system (OS) facilities themselves. These integrations need a live test, at least a short [smoke test](appendix-a-glossary.md#ext-smoke-test). Some, such as jj, also run in every fast test. Keep live tests few, and put every other case in a fast test:
 
 - the real [`jj`](https://docs.jj-vcs.dev/latest/)
 - [`gh`](https://cli.github.com/)
@@ -1461,7 +1553,7 @@ Kiki's own [end-to-end tests](appendix-a-glossary.md#ext-end-to-end) run unatten
 
 An upstream version that fails its probes uses hard restart or is unsupported. It is never modeled optimistically.
 
-Core interpretation logic (deciding what an observation means) belongs in deep-module tests against fakes.
+Core interpretation logic (deciding what an observation means) belongs in the [fast end-to-end tests](#what-a-fast-end-to-end-test-runs), with [fakes](appendix-a-glossary.md#fake) supplying the odd observations. Where that logic is really complicated, a [unit test](#when-a-unit-test-is-allowed) may cover it too.
 
 ## Multi-machine checks after v1
 

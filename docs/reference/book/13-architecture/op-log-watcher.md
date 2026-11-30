@@ -607,4 +607,4 @@ Retention means how long kiki keeps the [cache](../appendix-a-glossary.md#operat
 
 ## Tests
 
-The watcher itself is tested together with the parts it uses (integration tests). Tests of the `AncestryQuery` and `OpAttribution` modules cover the _logic_ of interpreting operations. These are [deep-module tests](../14-testing.md#required-high-value-modules): each tests a whole module through what others can observe.
+The watcher is tested inside the whole system, by [fast end-to-end tests](../14-testing.md#what-a-fast-end-to-end-test-runs) that change a real [jj](../appendix-a-glossary.md#ext-jj) repository. The _logic_ of interpreting operations, in `AncestryQuery` and `OpAttribution`, is complicated enough that it [may also have unit tests](../14-testing.md#when-a-unit-test-is-allowed).

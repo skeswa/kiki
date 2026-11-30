@@ -122,7 +122,7 @@ Scaffold the [Rust](https://www.rust-lang.org/) [workspace](https://doc.rust-lan
 - [`kk`](appendix-a-glossary.md#kk) [CLI](appendix-a-glossary.md#ext-cli) binary;
 - [`kk-hook`](appendix-a-glossary.md#kk-hook) [sidecar](appendix-a-glossary.md#ext-sidecar) binary.
 
-Get [gRPC](https://grpc.io/) working [end-to-end](appendix-a-glossary.md#ext-end-to-end) over a [unix socket](https://en.wikipedia.org/wiki/Unix_domain_socket), with a ping/pong call and one test.
+Get [gRPC](https://grpc.io/) working [end-to-end](appendix-a-glossary.md#ext-end-to-end) over a [unix socket](https://en.wikipedia.org/wiki/Unix_domain_socket), with a ping/pong call and one [fast end-to-end test](14-testing.md#what-a-fast-end-to-end-test-runs). The test starts the whole daemon on a temporary directory and runs the real `kk`. Measure its time against the [speed rules](14-testing.md#speed-rules). Every later item adds its fast tests to this suite.
 
 ## Implementation sequence
 

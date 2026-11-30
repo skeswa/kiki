@@ -259,7 +259,7 @@ Rules that follow from the ladder:
 
 Three modules face the runtime and the OS. Each is described below as a [Rust trait](https://doc.rust-lang.org/book/ch10-02-traits.html), a named list of functions that each implementation provides.
 
-Each module has two implementations: the production [adapter](../appendix-a-glossary.md#ext-adapter), used for real work, and an in-process [fake](../appendix-a-glossary.md#fake). The [deep-module tests](../14-testing.md#required-high-value-modules) use the fake. Running both through the same interface tests whether implementations can be swapped without changing their callers.
+Each module has two implementations: the production [adapter](../appendix-a-glossary.md#ext-adapter), used for real work, and an in-process [fake](../appendix-a-glossary.md#fake). The [fast end-to-end tests](../14-testing.md#fakes) use the `TerminalRuntime` and `TerminalClient` fakes in place of Rex. They use the `ProcessSupervisor` fake only for a case that real processes cannot show on demand. Running both through the same interface tests whether implementations can be swapped without changing their callers.
 
 [Harness](../appendix-a-glossary.md#harness) safety and delivery are deliberately not in any of the three. They stay with the [harness adapter](harness-adapter.md) and the [cascade](../appendix-a-glossary.md#cascade-reconciliation) protocol.
 

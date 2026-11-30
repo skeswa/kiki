@@ -189,6 +189,22 @@ restore over, or rewrite someone else's work to organize your own changes.
 - Run `mise run check` after changes; it checks formatting, journal and
   reference links, and the production documentation build.
 
+## Testing
+
+Follow the [testing chapter](docs/reference/book/14-testing.md#end-to-end-first).
+
+- Write a very fast end-to-end test first. It runs the real `kk`, `kkd`, gRPC,
+  SQLite, and jj, and checks what a user could observe. Fake a part only when
+  the real one is slow, needs a network, account, or money, or cannot show the
+  case on demand.
+- Aim for 1 second per test and 30 seconds for the whole fast suite. Run in
+  parallel, and wait for events instead of sleeping.
+- Write a unit test only for really complicated logic that fast end-to-end tests
+  cannot cover. Say in a comment what makes it hard. Keep at least one
+  end-to-end test of the same logic.
+- Do not add unit tests for simple code, one test file per module, or a coverage
+  percentage.
+
 ## Tooling and tasks
 
 Use `mise run <task>` as the task interface. [mise.toml](mise.toml) owns tool
@@ -206,7 +222,9 @@ locked dependencies. `mise tasks` lists the available commands.
 | Run all current checks         | `mise run check`      |
 
 These are repository tooling tasks. The application is still pre-implementation;
-add Rust build and test tasks when that implementation exists.
+add Rust build and test tasks when that implementation exists. Put the fast
+suite (end-to-end and unit tests) in `mise run check`, and give the live tests a
+separate task.
 
 ## Formatting
 

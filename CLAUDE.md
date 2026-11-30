@@ -16,6 +16,8 @@ Swingset-derived practices used by all agents:
 - **Journal and decisions:** follow the [journal workflow](AGENTS.md#keep-the-project-journal-current).
   Record consequential choices, identify the actual decider, link reversals,
   and keep the current reference chapters consistent with the choice.
+- **Testing:** prefer very fast end-to-end tests. Write a unit test only for
+  really complicated logic. Follow the [testing rule](AGENTS.md#testing).
 - **Scripts and tasks:** use `mise run <task>` from [mise.toml](mise.toml).
   `mise run check` is the shared local and CI check; Bun scripts delegate to mise.
 - **Formatting:** use `mise run fmt` and `mise run fmt:check`, with exact tool
