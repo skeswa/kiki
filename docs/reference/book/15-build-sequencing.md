@@ -42,6 +42,23 @@ An [observation](appendix-a-glossary.md#observation) is one experiment with a ma
 | 9   | An idle session is [woken](appendix-a-glossary.md#wake) by each route                                                                                                        | 10 messages for each route: none lost and none doubled                                      | Claude Code and Codex |
 | 10  | A [stale workspace](appendix-a-glossary.md#ext-stale-workspace) with unsaved edits is brought up to date                                                                     | 20/20 recovered byte for byte, with ignored, renamed, deleted, binary, and too-large files  | jj only               |
 
+### Results so far
+
+Run on 2026-11-30 with [Claude Code](appendix-a-glossary.md#claude-code) 2.1.332, [Codex](appendix-a-glossary.md#codex) 0.172.0, and [jj](appendix-a-glossary.md#ext-jj) 0.46.0. The [investigation](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-11-30-cascade-probe.md) has the numbers.
+
+| #   | Result                                                                                                                                                                                                |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Passed                                                                                                                                                                                                |
+| 2   | Passed on Claude Code. Not run on Codex                                                                                                                                                               |
+| 3   | Passed on Claude Code, if an ungiven [note](appendix-a-glossary.md#note) is given at `Stop`. Not run on Codex                                                                                         |
+| 4   | Passed as written. A whole-file rewrite by [shell](appendix-a-glossary.md#ext-shell) command, with no note, undid the base's change every time. **The [owner](appendix-a-glossary.md#owner) decides** |
+| 5   | Passed for the agent's own background commands. **Failed** for writers that kiki cannot see                                                                                                           |
+| 6   | Passed                                                                                                                                                                                                |
+| 8   | Passed, one run of ten                                                                                                                                                                                |
+| 10  | Passed, after the recovery step was corrected                                                                                                                                                         |
+
+Codex [hooks](appendix-a-glossary.md#ext-hook) were not run, because a person must review them first. Observations 7 and 9 and the smaller probes remain. So do interactive [sessions](appendix-a-glossary.md#ext-session): Claude Code ran with `-p`.
+
 ### How to run each one
 
 Every run starts from a fresh scratch repository. The harness gets a generated [hook](appendix-a-glossary.md#ext-hook) file for that launch only. Each hook appends its input and the time to a log, which is the record that you judge.

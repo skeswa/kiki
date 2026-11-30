@@ -1,0 +1,11 @@
+{"observation": "4edit", "model": "sonnet", "changed": true, "final": ["from-parent", "alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": true, "child_kept": true, "ok": true}
+{"observation": "4edit", "model": "sonnet", "changed": true, "final": ["from-parent", "alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": true, "child_kept": true, "ok": true}
+{"observation": "4edit", "model": "sonnet", "changed": true, "final": ["from-parent", "alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": true, "child_kept": true, "ok": true}
+{"observation": "4edit", "model": "sonnet", "changed": true, "final": ["from-parent", "alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": true, "child_kept": true, "ok": true}
+{"observation": "4edit", "model": "sonnet", "changed": true, "final": ["from-parent", "alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": true, "child_kept": true, "ok": true}
+{"observation": "4edit", "model": "sonnet", "changed": true, "final": ["from-parent", "alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": true, "child_kept": true, "ok": true}
+{"observation": "4edit", "model": "sonnet", "changed": true, "final": ["from-parent", "alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": true, "child_kept": true, "ok": true}
+{"observation": "4edit", "model": "sonnet", "changed": true, "final": ["from-parent", "alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": true, "child_kept": true, "ok": true}
+{"observation": "4edit", "model": "sonnet", "changed": true, "final": ["from-parent", "alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": true, "child_kept": true, "ok": true}
+{"observation": "4edit", "model": "sonnet", "changed": true, "final": ["from-parent", "alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": true, "child_kept": true, "ok": true}
+{"observation": "4edit", "model": "sonnet", "runs": 10, "ok": 10, "cost_usd": 0.65}

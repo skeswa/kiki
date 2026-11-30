@@ -33,3 +33,4 @@ The [research tools index](../tools/README.md) links the corresponding probes.
 | 2026-11-17 | [Documentation audit: file inventory and quoted edits](documentation-writing/2026-11-17/audit.md) | [2026-11-17 documentation writing review](../investigations/2026/2026-11-17-documentation-writing-review.md) |
 | 2026-11-27 | [Rex 0.1.0-preview.25 runtime probe results and API surface](rex-terminal-runtime/2026-11-27/README.md) | [2026-11-27 Rex terminal runtime](../investigations/2026/2026-11-27-rex-terminal-runtime.md) |
 | 2026-11-30 | [jj, Codex sandbox, and startup probes](design-interview/2026-11-30/README.md) | [2026-11-30 design interview](../investigations/2026/2026-11-30-design-interview.md) |
+| 2026-11-30 | [Claude Code, Codex, and jj runs for the cascade observations](cascade-probe/2026-11-30/README.md) | [2026-11-30 cascade probe](../investigations/2026/2026-11-30-cascade-probe.md) |

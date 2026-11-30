@@ -1,0 +1,1 @@
+{"observation": "8", "exit": 0, "revisions": 10, "in_order": true, "jj_commands": 1, "failed_commands": 0, "files_per_revision": ["1", "1", "1", "1", "1", "1", "1", "1", "1", "1"], "usage": [{"input_tokens": 75710, "cached_input_tokens": 60160, "cache_write_input_tokens": 0, "output_tokens": 298, "reasoning_output_tokens": 0}], "ok": true}

@@ -1,0 +1,6 @@
+{"observation": "6", "model": "sonnet", "subagents": 2, "labelled": 5, "wrong": 0, "background_at_stop": [["subagent", "subagent"], [], []], "ok": true}
+{"observation": "6", "model": "sonnet", "subagents": 2, "labelled": 5, "wrong": 0, "background_at_stop": [["subagent", "subagent"], []], "ok": true}
+{"observation": "6", "model": "sonnet", "subagents": 2, "labelled": 5, "wrong": 0, "background_at_stop": [["subagent", "subagent"], [], []], "ok": true}
+{"observation": "6", "model": "sonnet", "subagents": 2, "labelled": 5, "wrong": 0, "background_at_stop": [["subagent", "subagent"], []], "ok": true}
+{"observation": "6", "model": "sonnet", "subagents": 2, "labelled": 5, "wrong": 0, "background_at_stop": [["subagent", "subagent"], [], []], "ok": true}
+{"observation": "6", "model": "sonnet", "runs": 5, "ok": 5, "cost_usd": 0.65}

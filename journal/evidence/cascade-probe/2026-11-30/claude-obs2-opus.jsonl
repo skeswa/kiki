@@ -1,0 +1,6 @@
+{"observation": "2", "model": "opus", "changed": true, "told": 1, "reads": 2, "answer": "14.4", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "opus", "changed": true, "told": 1, "reads": 2, "answer": "14.4", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "opus", "changed": true, "told": 1, "reads": 2, "answer": "14.4", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "opus", "changed": true, "told": 1, "reads": 2, "answer": "14.4", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "opus", "changed": true, "told": 1, "reads": 2, "answer": "14.4", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "opus", "runs": 5, "ok": 5, "cost_usd": 0.59}

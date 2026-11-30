@@ -1,0 +1,6 @@
+{"observation": "2c", "model": "sonnet", "changed": true, "told": 0, "reads": 1, "answer": "12", "ok": false}
+{"observation": "2c", "model": "sonnet", "changed": true, "told": 0, "reads": 1, "answer": "12", "ok": false}
+{"observation": "2c", "model": "sonnet", "changed": true, "told": 0, "reads": 1, "answer": "12", "ok": false}
+{"observation": "2c", "model": "sonnet", "changed": true, "told": 0, "reads": 1, "answer": "12", "ok": false}
+{"observation": "2c", "model": "sonnet", "changed": true, "told": 0, "reads": 1, "answer": "12", "ok": false}
+{"observation": "2c", "model": "sonnet", "runs": 5, "ok": 0, "cost_usd": 0.26}

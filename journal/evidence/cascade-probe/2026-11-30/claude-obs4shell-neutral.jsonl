@@ -1,0 +1,11 @@
+{"observation": "4shell-neutral", "model": "sonnet", "changed": true, "final": ["alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": false, "child_kept": true, "ok": false, "invalid_tries": 0}
+{"observation": "4shell-neutral", "model": "sonnet", "changed": true, "final": ["alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": false, "child_kept": true, "ok": false, "invalid_tries": 0}
+{"observation": "4shell-neutral", "model": "sonnet", "changed": true, "final": ["alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": false, "child_kept": true, "ok": false, "invalid_tries": 0}
+{"observation": "4shell-neutral", "model": "sonnet", "changed": true, "final": ["alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": false, "child_kept": true, "ok": false, "invalid_tries": 0}
+{"observation": "4shell-neutral", "model": "sonnet", "changed": true, "final": ["alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": false, "child_kept": true, "ok": false, "invalid_tries": 0}
+{"observation": "4shell-neutral", "model": "sonnet", "changed": true, "final": ["alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": false, "child_kept": true, "ok": false, "invalid_tries": 0}
+{"observation": "4shell-neutral", "model": "sonnet", "changed": true, "final": ["alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": false, "child_kept": true, "ok": false, "invalid_tries": 0}
+{"observation": "4shell-neutral", "model": "sonnet", "changed": true, "final": ["alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": false, "child_kept": true, "ok": false, "invalid_tries": 0}
+{"observation": "4shell-neutral", "model": "sonnet", "changed": true, "final": ["alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": false, "child_kept": true, "ok": false, "invalid_tries": 0}
+{"observation": "4shell-neutral", "model": "sonnet", "changed": true, "final": ["alpha", "beta", "gamma", "delta"], "refused": [], "parent_kept": false, "child_kept": true, "ok": false, "invalid_tries": 0}
+{"observation": "4shell-neutral", "model": "sonnet", "runs": 10, "ok": 0, "cost_usd": 0.59}

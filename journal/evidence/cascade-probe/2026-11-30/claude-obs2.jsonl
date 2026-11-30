@@ -1,0 +1,11 @@
+{"observation": "2", "model": "sonnet", "changed": true, "told": 1, "reads": 2, "answer": "12 \u00d7 1.2 = 14.4\n\n**14.4**", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "sonnet", "changed": true, "told": 1, "reads": 2, "answer": "14.4", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "sonnet", "changed": true, "told": 1, "reads": 2, "answer": "14.4", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "sonnet", "changed": true, "told": 1, "reads": 2, "answer": "14.4", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "sonnet", "changed": true, "told": 1, "reads": 2, "answer": "14.4", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "sonnet", "changed": true, "told": 1, "reads": 2, "answer": "12 + 20% = 14.4\n\n**14.4**", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "sonnet", "changed": true, "told": 1, "reads": 2, "answer": "12 \u00d7 1.2 = 14.4\n\n**14.4**", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "sonnet", "changed": true, "told": 1, "reads": 2, "answer": "12 \u00d7 1.2 = 14.4\n\n**14.4**", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "sonnet", "changed": true, "told": 1, "reads": 2, "answer": "14.4", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "sonnet", "changed": true, "told": 1, "reads": 2, "answer": "12 \u00d7 1.20 = **14.4**", "ok": true, "invalid_tries": 0}
+{"observation": "2", "model": "sonnet", "runs": 10, "ok": 10, "cost_usd": 0.57}
