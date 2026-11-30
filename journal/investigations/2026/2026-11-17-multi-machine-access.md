@@ -20,7 +20,7 @@ new device the profile ID, name, and host directory during setup. The new
 device then obtains its own grants from the hosts it needs. Renaming a
 profile preserves its ID. Creating an independent profile with the same
 name gives it a different ID. Harness [credentials](../../../docs/reference/book/appendix-a-glossary.md#ext-credential) and session history
-stay on the [execution host](../../../docs/reference/book/appendix-a-glossary.md#execution-host).
+stay on the [execution host](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#execution-host).
 
 For example, create a profile called Atlas on a laptop and add a desktop
 and a build machine. Atlas can use one [Codex](../../../docs/reference/book/appendix-a-glossary.md#ext-codex) account on the desktop and
@@ -41,7 +41,7 @@ This is a reading of the reference at revision `b0e67c5f`. The book places
 one daemon and one dedicated [Herdr](../../../docs/reference/book/appendix-a-glossary.md#ext-herdr) server under each OS user. A registration
 identifies a local repo. The daemon holds the [jj](../../../docs/reference/book/appendix-a-glossary.md#ext-jj) [lock](../../../docs/reference/book/appendix-a-glossary.md#ext-lock), records lifecycle
 steps in [SQLite](../../../docs/reference/book/appendix-a-glossary.md#ext-sqlite), verifies local process identities, and supervises [hooks](../../../docs/reference/book/appendix-a-glossary.md#ext-hook).
-A [follows link](../../../docs/reference/book/appendix-a-glossary.md#follows-edge) depends on observing the parent's and child's history in the
+A [follows link](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#follows-edge) depends on observing the parent's and child's history in the
 repo. A second checkout of the same [Git](../../../docs/reference/book/appendix-a-glossary.md#ext-git) URL has its own registration and
 [working copies](../../../docs/reference/book/appendix-a-glossary.md#ext-working-copy). A common origin cannot tell kiki that two live [threads](../../../docs/reference/book/appendix-a-glossary.md#thread) are
 the same. See the [invariants](../../../docs/reference/book/02-invariants.md),
@@ -68,7 +68,7 @@ protocol or harness-account behavior was tested for this investigation.
 Give each registration one profile in the first release. Work and Personal
 can each register their own clone of a project. Two profiles claiming the
 same underlying [jj](../../../docs/reference/book/appendix-a-glossary.md#ext-jj) store would also share writes and history. Detect this at
-registration and direct the user to use a separate clone. Keep [follows links](../../../docs/reference/book/appendix-a-glossary.md#follows-edge)
+registration and direct the user to use a separate clone. Keep [follows links](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#follows-edge)
 inside one registration. This preserves the existing [lock](../../../docs/reference/book/appendix-a-glossary.md#ext-lock) order and gives
 each live workspace one place that can advance it.
 
@@ -93,7 +93,7 @@ try the host default. See the [harness adapter](../../../docs/reference/book/13-
 Changing to another account deserves an explicit new session. Keep old
 conversation history with its original profile. Copying any material to
 the new account needs a separate disclosure and the applicable consent.
-Existing [transcript](../../../docs/reference/book/appendix-a-glossary.md#thread-transcript) consent and publish credentials have their own scopes.
+Existing [transcript](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#thread-transcript) consent and publish credentials have their own scopes.
 A harness login supplies neither. For a strong separation requirement,
 give Work its own OS user or virtual machine, including its own repo store,
 [daemon](../../../docs/reference/book/appendix-a-glossary.md#ext-daemon), [Herdr](../../../docs/reference/book/appendix-a-glossary.md#ext-herdr) server, and credential stores. [Processes](../../../docs/reference/book/appendix-a-glossary.md#ext-process) under one user can
@@ -127,7 +127,7 @@ Keep [hook](../../../docs/reference/book/appendix-a-glossary.md#ext-hook), launc
 device and profile in the owning daemon's existing audit record.
 
 Start with repo-summary access. Listing a [thread](../../../docs/reference/book/appendix-a-glossary.md#thread) need not reveal its prompt,
-[transcript](../../../docs/reference/book/appendix-a-glossary.md#thread-transcript), terminal output, or even the names of other registrations.
+[transcript](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#thread-transcript), terminal output, or even the names of other registrations.
 Interactive attach deserves a separate grant. A full [Herdr](../../../docs/reference/book/appendix-a-glossary.md#ext-herdr) client can reach
 other [panes](../../../docs/reference/book/appendix-a-glossary.md#ext-pane), and a [shell](../../../docs/reference/book/appendix-a-glossary.md#ext-shell) can read files available to its OS user. Initially
 offer full attach only to the trusted owner of that whole execution
@@ -137,12 +137,12 @@ enrollment and grants. Offer narrow summary sharing first. A thread-only
 terminal grant needs evidence that the viewer, input, and accessible
 [processes](../../../docs/reference/book/appendix-a-glossary.md#ext-process) really are confined to that scope.
 
-[Consequential actions](../../../docs/reference/book/appendix-a-glossary.md#consequential-operation) still need the host's exact plan and a one-use
+[Consequential actions](https://github.com/skeswa/kiki/blob/0966cf59/docs/reference/book/04-authority.md#operations-that-require-human-approval) still need the host's exact plan and a one-use
 approval. Start with confirmation by an enrolled presenter on the host. To
 approve from the couch, separately enroll a presenter on the viewing device.
 It must display the host-issued plan with the profile, host, and account. It
 must prove a fresh human confirmation outside [agent](../../../docs/reference/book/appendix-a-glossary.md#ext-agent) control. And it must
-bind that confirmation to the requesting identity, target, [plan digest](../../../docs/reference/book/appendix-a-glossary.md#close-plan-fingerprint), and expiry. A remote terminal by
+bind that confirmation to the requesting identity, target, [plan digest](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#close-plan-fingerprint), and expiry. A remote terminal by
 itself cannot supply the local foreground and process ancestry checks. Gate
 remote confirmation on a reviewed proof for the supported client platform.
 [Authority](../../../docs/reference/book/04-authority.md)
@@ -166,7 +166,7 @@ cannot be recalled.
    responses from the previous view. A stale summary shows when it was read.
 2. **Return to the same terminal.** Attach two owner devices, switch [threads](../../../docs/reference/book/appendix-a-glossary.md#thread)
    on one, disconnect it, and reconnect. Verify the other viewer keeps its
-   focus and the host still has the same [agent](../../../docs/reference/book/appendix-a-glossary.md#ext-agent) [incarnation](../../../docs/reference/book/appendix-a-glossary.md#incarnation). If the host
+   focus and the host still has the same [agent](../../../docs/reference/book/appendix-a-glossary.md#ext-agent) [incarnation](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#incarnation). If the host
    rebooted, show its actual repair state. Check revocation during attach.
 3. **Drive work remotely.** Launch under two profiles, expire one [harness](../../../docs/reference/book/appendix-a-glossary.md#harness) login, then try
    restart and reopen. Check the selected account, history, and [hook](../../../docs/reference/book/appendix-a-glossary.md#ext-hook) setup.
@@ -178,7 +178,7 @@ cannot be recalled.
 4. **Broaden access after the proofs pass.** Before allowing sensitive actions from
    another device, check three things: remote confirmation, taking access away
    (revocation), and keeping profiles apart. Test with a friend's read grant on a host also serving
-   Work. Attempts to enumerate Work, attach, confirm, or read [transcripts](../../../docs/reference/book/appendix-a-glossary.md#thread-transcript)
+   Work. Attempts to enumerate Work, attach, confirm, or read [transcripts](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#thread-transcript)
    must fail at the host, including direct protocol calls.
 
 A sleeping office Mac is the main product trade-off. Other devices can show

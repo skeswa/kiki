@@ -7,6 +7,7 @@
 | File | What it is |
 | --- | --- |
 | [jj-results.txt](jj-results.txt) | Output of [jj-probes.sh](../../../tools/design-interview/jj-probes.sh), exit 0. The temporary path on the last line was replaced |
+| [jj-untracked-results.txt](jj-untracked-results.txt) | Output of [jj-untracked-files.sh](../../../tools/design-interview/jj-untracked-files.sh), exit 0. Same replacement |
 
 The results below were typed from command output in the interview session. Those
 commands were not saved as scripts.

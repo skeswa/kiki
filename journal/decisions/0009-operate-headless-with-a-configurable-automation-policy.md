@@ -10,7 +10,7 @@
 
 "Headless" means two things here, and kiki must support both.
 
-1. **No UI.** Nothing in kiki needs an attached terminal client, the [overlay](../../docs/reference/book/appendix-a-glossary.md#overlay-tui),
+1. **No UI.** Nothing in kiki needs an attached terminal client, the [overlay](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#overlay-tui),
    a popup, the UI [pane](../../docs/reference/book/appendix-a-glossary.md#ext-pane), or a desktop session. The [`kk`](../../docs/reference/book/appendix-a-glossary.md#kk) command line and the
    [daemon](../../docs/reference/book/appendix-a-glossary.md#ext-daemon)'s service are the whole surface. Every screen is a view of state
    that a command can also print as [JSON](../../docs/reference/book/appendix-a-glossary.md#ext-json).
@@ -22,7 +22,7 @@ a foreground terminal, and kiki ruled out any unattended approval. The
 owner's choice reverses that. The agent's design keeps as much of the old
 safety as it can:
 
-- **An [automation policy](../../docs/reference/book/appendix-a-glossary.md#automation-policy) stands in for the human's confirmation.** The
+- **An [automation policy](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#automation-policy) stands in for the human's confirmation.** The
   policy is a list of rules in the user's config file. Each rule names who
   is calling, which repos, which operations, and which risks it accepts.
   Every part can be a wildcard, so the rules are fully configurable.
@@ -34,11 +34,11 @@ safety as it can:
   Freezes, holder scans, and the final proof still run. A policy can never
   make a plan run that a safety proof refuses.
 - **Risky choices are named.** A plan that kills [processes](../../docs/reference/book/appendix-a-glossary.md#ext-process), loses work,
-  abandons revisions, or moves a [bookmark](../../docs/reference/book/appendix-a-glossary.md#bookmark) backward carries a [risk label](../../docs/reference/book/appendix-a-glossary.md#risk-label) for
+  abandons revisions, or moves a [bookmark](../../docs/reference/book/appendix-a-glossary.md#bookmark) backward carries a [risk label](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#risk-label) for
   each. A rule matches only when it accepts every label on the plan.
 - **No rule, no change.** With an empty policy, kiki behaves as it did
   before: a human confirms, and a caller with no terminal is refused.
-- **Automation has its own credential.** A named [automation credential](../../docs/reference/book/appendix-a-glossary.md#automation-credential) is
+- **Automation has its own credential.** A named [automation credential](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#automation-credential) is
   kept outside every workspace and is never given to an agent. Agents get
   unattended authority only when a rule names [thread](../../docs/reference/book/appendix-a-glossary.md#thread) callers.
 - **A machine with no human can be set up.** `kk daemon install` runs
@@ -53,13 +53,13 @@ approval tokens stay rejected.
 
 ## Why
 
-The owner called [headless](../../docs/reference/book/appendix-a-glossary.md#headless) operation crucial. Orchestration by scripts and by
+The owner called [headless](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#headless) operation crucial. Orchestration by scripts and by
 other [agents](../../docs/reference/book/appendix-a-glossary.md#ext-agent) is a main use of a tool that coordinates many agent [threads](../../docs/reference/book/appendix-a-glossary.md#thread),
 and such callers have no keyboard.
 
 The old rule existed for one reason: an agent should not be able to approve
 its own destructive actions by accident. Activation, the separate automation
-[credential](../../docs/reference/book/appendix-a-glossary.md#ext-credential), and [risk labels](../../docs/reference/book/appendix-a-glossary.md#risk-label) keep that protection for anyone who wants it,
+[credential](../../docs/reference/book/appendix-a-glossary.md#ext-credential), and [risk labels](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#risk-label) keep that protection for anyone who wants it,
 while a user who wants everything unattended can write one wildcard rule.
 
 ## Alternatives and consequences
@@ -81,7 +81,7 @@ Consequences and limits:
   says so plainly.
 - Two platform modes are unproven and are gates: the [daemon](../../docs/reference/book/appendix-a-glossary.md#ext-daemon) on a host with
   no [service manager](../../docs/reference/book/appendix-a-glossary.md#ext-service-manager), and macOS reached over [SSH](../../docs/reference/book/appendix-a-glossary.md#ext-ssh) with no desktop login.
-- kiki still never answers a [harness](../../docs/reference/book/appendix-a-glossary.md#harness)'s own permission prompt. On a [headless](../../docs/reference/book/appendix-a-glossary.md#headless)
+- kiki still never answers a [harness](../../docs/reference/book/appendix-a-glossary.md#harness)'s own permission prompt. On a [headless](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#headless)
   host the operator sets the harness's permissions.
 - Open question for the owner: there is no [`kk`](../../docs/reference/book/appendix-a-glossary.md#kk) command to send a later
   prompt to a running agent. The [first prompt](../../docs/reference/book/appendix-a-glossary.md#ext-prompt) comes from `kk new -m`. A
@@ -92,5 +92,5 @@ Consequences and limits:
 
 ## Links
 
-- Contract: [Authority](../../docs/reference/book/04-authority.md#automation-policy), [Commands](../../docs/reference/book/09-commands.md#kk-automation), [Configuration](../../docs/reference/book/11-configuration.md#automation-keys)
+- Contract: [Authority](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/04-authority.md#automation-policy), [Commands](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/09-commands.md#kk-automation), [Configuration](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/11-configuration.md#automation-keys)
 - Related: [D-0006](0006-close-repair-and-proof-gaps.md), [D-0008](0008-keep-execution-and-remote-grants-on-the-host.md)

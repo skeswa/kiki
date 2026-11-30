@@ -53,6 +53,7 @@ The [evidence](../../evidence/design-interview/2026-11-30/README.md) holds the r
 - **The agent's claim in question 2 that stale workspaces become rare was wrong.** In a chain A, B, C, moving B made C stale. The rewritten book treats a stale workspace as an ordinary case in stacks.
 - The unsaved edits survived in a second copy of the commit. Editing that copy restored both files byte for byte, in one run.
 - Merging a thread's tip into each new trunk commit detected a squash. It missed a squash in which the reviewer had changed the same line. Comparing revisions one at a time did not work.
+- jj does not save a new file above 1 MiB. It warns and exits 0. Moving the workspace kept that file and an ignored file, even when the new base added files with the same names; jj then skipped those two.
 - `jj commit` failed inside Codex's sandbox in every colocated setup tried.
 - A Bun hook that opens SQLite took about 17 ms, and a jj read about 12 ms.
 
@@ -68,14 +69,35 @@ The owner has not reviewed these one by one:
 - one database, one Cargo package, and the paths listed in Configuration;
 - transcripts, AI metadata, and MCP stay after v1, as before.
 
+A full review of the rewritten book then found 35 problems. Fixing them added
+more choices:
+
+- a parent is woken when no helper is running or proposed any more. This widens the
+  owner's answer to question 15, which named only the last helper that stops;
+- while files are being moved, a prompt hook waits, and at its limit it refuses that
+  one prompt. It is the only thing a kiki hook refuses;
+- an agent cannot wait for a fold that needs its own safe moment. It waits for
+  `ready` and then runs `kk sync`;
+- a new file that jj does not save counts as unfinished work, and blocks closing;
+- closing a root thread runs the `[arrive.trunk]` checks and a `human` approval if
+  they are set, so that both targets pass the same gates;
+- an agent's reach leaves out threads that the owner put on top of its helpers;
+- a thread sent back by a failed check may push a repo over the agent cap;
+- the read-only `gh` lookup is on by default.
+
 ## What is still unknown
 
 The [build sequence](../../../docs/reference/book/15-build-sequencing.md) lists ten
-observations with pass marks. The most important ones are whether agents notice and
-use a changed file, whether background work can overwrite an update, whether a
-reviewed Codex agent can finish revisions, and whether the owner prefers this to
-rebasing by hand.
+observations with pass marks. The most important ones are:
 
-Questions that were not reached: limits on spending, more than one repo in one
-tree of threads, how the watcher should behave after a reboot, and what to show for
-a thread that nobody has touched for weeks.
+- whether agents notice and use a changed file;
+- whether background work can overwrite an update;
+- whether a reviewed Codex agent can finish revisions;
+- whether the owner prefers this to rebasing by hand.
+
+Questions that were not reached:
+
+- limits on spending;
+- more than one repo in one tree of threads;
+- how the watcher should behave after a reboot;
+- a repo folder that moves.

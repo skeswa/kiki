@@ -7,7 +7,7 @@ documents what happens when several people reach the same Unix account.
 T3 Code documents what happens when several AI provider accounts can open
 the same conversation. Kiki needs to make both choices visible. The
 [earlier proposal](2026-11-17-multi-machine-access.md) gives each [thread](../../../docs/reference/book/appendix-a-glossary.md#thread)
-one [execution host](../../../docs/reference/book/appendix-a-glossary.md#execution-host). The findings below refine how to identify that host,
+one [execution host](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#execution-host). The findings below refine how to identify that host,
 resume a conversation, and revoke access.
 
 ## Superlogical's Rex
@@ -123,7 +123,7 @@ For the first [end-to-end](../../../docs/reference/book/appendix-a-glossary.md#e
 separate accounts and histories. Give both a repo and thread of the same
 name. From a laptop with a different harness login, attach to Work, lose
 the connection, and reconnect. Check the same thread ID and agent
-[incarnation](../../../docs/reference/book/appendix-a-glossary.md#incarnation). Then sign the Work profile’s harness in with a different account
+[incarnation](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#incarnation). Then sign the Work profile’s harness in with a different account
 and try a reopen. Verify the host detects the change before disclosing any
 history. Finally revoke the laptop and try each saved route. This exercises
 the distinctions a smooth demo with one user and one account would miss.

@@ -1,0 +1,10 @@
+jj 0.46.0-7d382314f9420b4b8d932245b49c99492c812b9f
+size limit: 1MiB
+jj st with a 3 MiB new file: exit 0, 1 refusal warning
+big.bin tracked: 0
+after a move: .env=secret, big.bin same bytes: yes
+Warning: 2 of those updates were skipped because there were conflicting changes in the working copy.
+after a move whose base adds both names: .env=secret, big.bin same bytes: yes
+M .env
+M big.bin
+folders left in: <temporary folder>

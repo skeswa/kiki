@@ -10,7 +10,7 @@
 
 The first version serves one developer, every day, on one Mac. It succeeds when that person runs three or more related agents in one repo for two weeks and stops managing workspaces by hand.
 
-One promise comes from a wider audience and has no exceptions: **kiki never loses an uncommitted edit.**
+One promise comes from a wider audience: **kiki never loses an uncommitted edit.** [Invariants](../../docs/reference/book/02-invariants.md#no-edit-is-lost) states its limit and what is not yet tested.
 
 Kiki works fully with no screen open and with nobody watching. Every screen action is also a command. Running on a build server, a machine with no login, or Linux comes after v1.
 

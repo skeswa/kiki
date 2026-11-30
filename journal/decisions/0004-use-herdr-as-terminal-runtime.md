@@ -12,16 +12,16 @@
 [terminal multiplexer](https://en.wikipedia.org/wiki/Terminal_multiplexer) that runs and keeps alive the terminals kiki
 uses. Kiki runs one dedicated, named Herdr server
 per user. It is separate from the user's default Herdr server in process,
-[socket](../../docs/reference/book/appendix-a-glossary.md#ext-unix-socket), saved session, and configuration file. [`kkd`](../../docs/reference/book/appendix-a-glossary.md#kkd), kiki's
+[socket](../../docs/reference/book/appendix-a-glossary.md#ext-unix-socket), saved session, and configuration file. [`kkd`](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#kkd), kiki's
 background [daemon](<https://en.wikipedia.org/wiki/Daemon_(computing)>), alone starts it, under the user's service
 manager. Each [thread](../../docs/reference/book/appendix-a-glossary.md#thread) gets one Herdr workspace, called a
-[terminal group](../../docs/reference/book/appendix-a-glossary.md#terminal-group). It has [role panes](../../docs/reference/book/appendix-a-glossary.md#role-pane) for the
+[terminal group](../../docs/reference/book/appendix-a-glossary.md#terminal-group). It has [role panes](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#role-pane) for the
 managed [agent](../../docs/reference/book/appendix-a-glossary.md#ext-agent), the human [shell](../../docs/reference/book/appendix-a-glossary.md#ext-shell), and an optional kiki UI.
 
 `kkd` stays a separate coordinator. The split of ownership is:
 
 - `kkd` owns thread identity, [SQLite](https://www.sqlite.org/), [jj](https://docs.jj-vcs.dev/latest/)
-  [workspace](../../docs/reference/book/appendix-a-glossary.md#workspace) creation and deletion, [follows](../../docs/reference/book/appendix-a-glossary.md#follows),
+  [workspace](../../docs/reference/book/appendix-a-glossary.md#workspace) creation and deletion, [follows](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#follows),
   journals, approvals, [harness](../../docs/reference/book/appendix-a-glossary.md#harness) launch and delivery, and OS
   process proofs.
 - Herdr owns [PTYs](https://en.wikipedia.org/wiki/Pseudoterminal), layout, input, rendering, and its native sidebar.
@@ -30,7 +30,7 @@ Kiki integrates through Herdr's executable, [JSON](../../docs/reference/book/app
 and plugin support. It does not fork Herdr, and it never uses Herdr's
 [Git worktree](https://git-scm.com/docs/git-worktree) methods.
 
-`kk switch` stays [caller-local](../../docs/reference/book/appendix-a-glossary.md#caller-local-focus): it moves only the
+`kk switch` stays [caller-local](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#caller-local-focus): it moves only the
 viewer who ran it. Kiki requires an upstream client-targeted focus extension
 instead of adopting Herdr's broadcast focus.
 
@@ -57,13 +57,13 @@ reasons to keep tmux. The 2026-11-16 revalidation against Herdr commit
 `ee5bfb5041bb` confirmed each gap and the available seams.
 
 Adoption is a contract change, not a validation claim. The Herdr-backed
-[acceptance gate](../../docs/reference/book/appendix-a-glossary.md#acceptance-gate) is unproven, and one part of it depends on an upstream change:
+[acceptance gate](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#acceptance-gate) is unproven, and one part of it depends on an upstream change:
 client-targeted focus.
 
 Two adversarial reviews on 2026-11-16 corrected earlier wording:
 
 - Herdr's macOS terminal-quit fix covers only servers Herdr [spawns](../../docs/reference/book/appendix-a-glossary.md#ext-fork) itself. So
-  kiki places [`kkd`](../../docs/reference/book/appendix-a-glossary.md#kkd) and the server under the [service manager](../../docs/reference/book/appendix-a-glossary.md#ext-service-manager) instead of
+  kiki places [`kkd`](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#kkd) and the server under the [service manager](../../docs/reference/book/appendix-a-glossary.md#ext-service-manager) instead of
   requiring a Herdr release.
 - Herdr cannot relocate its state without leaking
   [environment](https://en.wikipedia.org/wiki/Environment_variable) into [panes](../../docs/reference/book/appendix-a-glossary.md#ext-pane). So isolation is by session name and
@@ -82,7 +82,7 @@ Two adversarial reviews on 2026-11-16 corrected earlier wording:
   cannot land upstream.
 
 Direct `tmux` use is no longer part of the
-[ambient-coordinator](../../docs/reference/book/appendix-a-glossary.md#ambient-coordinator) promise; direct [`jj`](../../docs/reference/book/appendix-a-glossary.md#ext-jj), [`gh`](../../docs/reference/book/appendix-a-glossary.md#ext-gh), and
+[ambient-coordinator](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#ambient-coordinator) promise; direct [`jj`](../../docs/reference/book/appendix-a-glossary.md#ext-jj), [`gh`](../../docs/reference/book/appendix-a-glossary.md#ext-gh), and
 native Herdr use are. Kiki takes on a version-pinned dependency and a small
 set of upstream requests.
 

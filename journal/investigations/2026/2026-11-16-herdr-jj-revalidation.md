@@ -31,7 +31,7 @@ against one named revision and the pinned jj.
 
 **[Herdr](../../../docs/reference/book/appendix-a-glossary.md#ext-herdr).** The method was two-part. The first part was source reading at
 `ee5bfb5041bb3e4a49d591c72308aae3c81ecdde` (package 0.9.5, clean tree). The
-second was [headless](../../../docs/reference/book/appendix-a-glossary.md#headless) runs (no screen attached) of the released 0.9.5 binary
+second was [headless](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#headless) runs (no screen attached) of the released 0.9.5 binary
 (tag commit `2ecf19a`) with disposable state, no [agents](../../../docs/reference/book/appendix-a-glossary.md#ext-agent), and no attached
 clients. Source-only facts are marked "(source)".
 
@@ -42,10 +42,10 @@ clients. Source-only facts are marked "(source)".
   request parameters are silently ignored: a `client_id` on `workspace.focus`
   and a `request_key` on `workspace.create` were both accepted and had no
   effect.
-- The public [API](../../../docs/reference/book/appendix-a-glossary.md#ext-api) exposes no [server instance](../../../docs/reference/book/appendix-a-glossary.md#server-instance) identity.
+- The public [API](../../../docs/reference/book/appendix-a-glossary.md#ext-api) exposes no [server instance](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#server-instance) identity.
   Workspace ids come from a per-process counter and recurred after a restart:
   `w4` was created, closed, and issued again by the next server lifetime.
-  [Cold restore](../../../docs/reference/book/appendix-a-glossary.md#cold-restore) returned the same workspace, tab, and [pane](../../../docs/reference/book/appendix-a-glossary.md#ext-pane)
+  [Cold restore](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#cold-restore) returned the same workspace, tab, and [pane](../../../docs/reference/book/appendix-a-glossary.md#ext-pane)
   ids with new `terminal_id` values.
 - Labels persist across cold restore. Metadata tokens do not, and a second
   caller overwrote another caller's token. Launch env (the

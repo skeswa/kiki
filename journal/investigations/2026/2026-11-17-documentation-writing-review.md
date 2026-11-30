@@ -62,7 +62,7 @@ where the docs profile permits them and they help readers find a rule.
 
 The second pass checked the replacements against the original wording and
 nearby requirements. It clarified that a [bookmark](../../../docs/reference/book/appendix-a-glossary.md#bookmark) serves as both a checkpoint
-and a publication [projection](../../../docs/reference/book/appendix-a-glossary.md#projection). It also removed an added error-message detail
+and a publication [projection](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#projection). It also removed an added error-message detail
 that the original requirement did not specify. A shortened [schema](../../../docs/reference/book/appendix-a-glossary.md#ext-schema) heading
 keeps its old anchor so existing links still work.
 

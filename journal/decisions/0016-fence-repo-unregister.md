@@ -13,4 +13,4 @@ Both modes of unregister stop admission (they accept no new work) and drain earl
 
 The user registry survives removal of a repo database. It can invalidate old [credentials](../../docs/reference/book/appendix-a-glossary.md#ext-credential) and finish the approved plan after a crash. Keeping the directory lets a person inspect it even though that registration has ended.
 
-[Owning chapter](../../docs/reference/book/09-commands.md#repo-registry) · [Review cases](../investigations/2026/2026-11-18-reference-book-failure-cases.md)
+[Owning chapter](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/09-commands.md#repo-registry) · [Review cases](../investigations/2026/2026-11-18-reference-book-failure-cases.md)

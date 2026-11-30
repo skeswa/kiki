@@ -15,7 +15,7 @@ The default test is a very fast [end-to-end test](../../docs/reference/book/appe
 - Use real parts by default. Use a [fake](../../docs/reference/book/appendix-a-glossary.md#fake) only where the real part is slow, needs a network, account, or money, or cannot show a case on demand.
 - Start with budgets of 1 second per test and 30 seconds for the fast suite. Nothing has been measured yet.
 - Start the whole [daemon](../../docs/reference/book/appendix-a-glossary.md#ext-daemon) inside the test program, with adapters passed in.
-- Keep a small set of live tests against real outside programs. The existing [acceptance gates](../../docs/reference/book/appendix-a-glossary.md#acceptance-gate) do not change.
+- Keep a small set of live tests against real outside programs. The existing [acceptance gates](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#acceptance-gate) do not change.
 
 ## Why
 

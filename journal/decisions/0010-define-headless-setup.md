@@ -8,7 +8,7 @@
 
 ## Decision
 
-First run consists of installing the [daemon](../../docs/reference/book/appendix-a-glossary.md#ext-daemon), optionally enrolling a [presenter](../../docs/reference/book/appendix-a-glossary.md#approvalpresenter) (a program allowed to ask a person for approval), and approving repo registration. Only a change to an existing [service definition](../../docs/reference/book/appendix-a-glossary.md#ext-service-manager) (the file that tells the operating system how to run the daemon) goes through the daemon’s installation-change method. It records the exact change before restarting. An operator can also supply [Codex](../../docs/reference/book/appendix-a-glossary.md#ext-codex)’s permission arguments in kiki’s user config for every launch of a [thread](../../docs/reference/book/appendix-a-glossary.md#thread).
+First run consists of installing the [daemon](../../docs/reference/book/appendix-a-glossary.md#ext-daemon), optionally enrolling a [presenter](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#approvalpresenter) (a program allowed to ask a person for approval), and approving repo registration. Only a change to an existing [service definition](../../docs/reference/book/appendix-a-glossary.md#ext-service-manager) (the file that tells the operating system how to run the daemon) goes through the daemon’s installation-change method. It records the exact change before restarting. An operator can also supply [Codex](../../docs/reference/book/appendix-a-glossary.md#ext-codex)’s permission arguments in kiki’s user config for every launch of a [thread](../../docs/reference/book/appendix-a-glossary.md#thread).
 
 ## Why
 
@@ -18,4 +18,4 @@ The foreground-supervisor and SSH-only macOS modes remain unverified. Each requi
 
 ## Links
 
-[First run](../../docs/reference/book/09-commands.md#first-run) · [Bootstrap call](../../docs/reference/book/13-architecture/grpc.md#changing-the-daemon-installation) · [Codex settings](../../docs/reference/book/11-configuration.md#sections) · [D-0009](0009-operate-headless-with-a-configurable-automation-policy.md)
+[First run](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/09-commands.md#first-run) · [Bootstrap call](../../docs/reference/book/13-architecture/grpc.md#changing-the-daemon-installation) · [Codex settings](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/11-configuration.md#sections) · [D-0009](0009-operate-headless-with-a-configurable-automation-policy.md)
