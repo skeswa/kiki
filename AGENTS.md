@@ -74,11 +74,14 @@ unproven until the probe in `docs/reference/book/15-build-sequencing.md` passes.
 
 ## Implementation language
 
-The [architecture](docs/reference/book/13-architecture/crates.md) calls for
-Rust, in one Cargo package. The current bootstrap is Bun and TypeScript (`package.json`,
-`tsconfig.json`, and the placeholder `index.ts`). Before writing application
-code, point out this difference to the user and state which language you plan
-to use. Do not choose a language without explaining that choice.
+Write the application in Rust, in one Cargo package, as the
+[architecture](docs/reference/book/13-architecture/crates.md) says. The owner
+chose Rust in [D-0025](journal/decisions/0025-replace-the-daemon-with-a-watcher.md)
+and confirmed it on 2026-12-07. Do not ask again.
+
+The Bun and TypeScript files (`package.json`, `tsconfig.json`, and `scripts/`)
+run the documentation site and the repository checks. `index.ts` is a
+placeholder from the first setup. It is not the application.
 
 ## Version control
 
