@@ -153,6 +153,17 @@ object with these fields: `analyticsDisabled`, `apiProvider`, `authMethod`,
 `codex login status` (Codex 0.174.0) printed one line, `Logged in using
 ChatGPT`, with no account name.
 
+## Rex and other machines
+
+Run on the laptop on 2026-12-07 with `rex 0.1.0-preview.25`. `rex hosts --help`
+begins:
+
+> List and change your hosts, the other Rex servers you connect to by label.
+
+> To use a host, give its label to --server, as in "rex -S studio session ls".
+
+Only the help text was read. No host was added or contacted.
+
 ## Codex documentation
 
 Each `developers.openai.com/codex/...` address below answered with a redirect to

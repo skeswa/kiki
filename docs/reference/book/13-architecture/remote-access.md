@@ -1,6 +1,6 @@
 # Remote access
 
-This page is a design for [after v1](../appendix-a-glossary.md#after-v1). In [v1](../appendix-a-glossary.md#v1), [threads](../appendix-a-glossary.md#thread) and the person using them are on one Mac.
+This page is a design for [after v1](../appendix-a-glossary.md#after-v1). In [v1](../appendix-a-glossary.md#v1), each Mac runs its own kiki ([D-0029](https://github.com/skeswa/kiki/blob/main/journal/decisions/0029-run-v1-on-three-macs.md)). You use a Mac's [threads](../appendix-a-glossary.md#thread) on that Mac, at its screen or over [SSH](../appendix-a-glossary.md#ext-ssh). No Mac shows another's threads.
 
 The goal: leave a thread running on a build machine, and open it from a laptop. The build machine keeps the files and runs the [agent](../appendix-a-glossary.md#ext-agent). The laptop needs only permission to connect.
 

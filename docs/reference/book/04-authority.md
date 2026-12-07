@@ -1,6 +1,6 @@
 # Authority
 
-Authority means who may do what. In v1, the person is one developer on one Mac, and the risk is an [agent](appendix-a-glossary.md#ext-agent) that makes a mistake. This chapter says how kiki tells the two apart and what an agent may do alone. [D-0024](https://github.com/skeswa/kiki/blob/main/journal/decisions/0024-run-threads-autonomously.md) records the choice.
+Authority means who may do what. In v1, the person is one developer on their own Macs, and the risk is an [agent](appendix-a-glossary.md#ext-agent) that makes a mistake. This chapter says how kiki tells the two apart and what an agent may do alone. [D-0024](https://github.com/skeswa/kiki/blob/main/journal/decisions/0024-run-threads-autonomously.md) records the choice.
 
 Nothing here is built yet.
 

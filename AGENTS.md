@@ -48,8 +48,9 @@ in **each section**, not only the first use in the document. Be generous.
 ## What kiki coordinates
 
 kiki (binary `kk`) coordinates jujutsu (jj), Rex terminals, and coding agents
-(Claude Code and Codex). V1 serves one developer on one Mac. Each thread is a
-named line of work: a jj workspace, a Rex session, an agent conversation, and a
+(Claude Code and Codex). V1 serves one developer on their own Macs: a laptop and
+two home Macs. Each Mac runs its own kiki and knows nothing of the others. Each
+thread is a named line of work: a jj workspace, a Rex session, an agent conversation, and a
 chain of revisions. Its `thread_id` never changes.
 
 A child thread sits on its parent's newest finished revision: below `@`, with a

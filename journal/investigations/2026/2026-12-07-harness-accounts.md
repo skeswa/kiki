@@ -3,7 +3,7 @@
 - Date: 2026-12-07
 - Type: Investigation / Outcome
 - Topic: Harness accounts
-- Related plan or decision: [D-0028](../../decisions/0028-run-threads-under-accounts.md), which the owner approved on 2026-12-07
+- Related plan or decision: [D-0028](../../decisions/0028-run-threads-under-accounts.md), which the owner approved on 2026-12-07, and [D-0029](../../decisions/0029-run-v1-on-three-macs.md)
 
 ## Summary
 
@@ -229,7 +229,7 @@ The owner answered on 2026-12-07, in the same session, and approved the recommen
 4. `StopFailure` alone for now. The status line is the next thing to weigh.
 5. No. Plugins stay separate for each account.
 6. Leave Pi out for now. The Pi facts above stay as a record, and the book plans nothing for it.
-7. Yes. The first version must run on the laptop and on two home Macs. That changes the scope of v1, so it gets its own decision record.
+7. Yes. The first version must run on the laptop and on two home Macs. [D-0029](../../decisions/0029-run-v1-on-three-macs.md) records that.
 8. Yes.
 
 The owner also confirmed that kiki is written in Rust, as [D-0025](../../decisions/0025-replace-the-daemon-with-a-watcher.md) says.

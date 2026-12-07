@@ -224,11 +224,12 @@ The stream probe of the same day also measured typing, resizing, and reading a s
 - [Rex.app](../appendix-a-glossary.md#rex-app) can open the [dedicated server](../appendix-a-glossary.md#dedicated-rex-server) next to your own.
 - `kk` can move one Rex.app window and leave others alone.
 - A terminal's owner shows whether Rex.app displays it.
-- The server survives when the terminal app that started it quits, when Rex.app quits or updates, and when the Mac sleeps.
+- The server survives when the terminal app that started it quits, when Rex.app quits or updates, and when the Mac sleeps. On a home Mac, it must also survive the end of the [SSH](../appendix-a-glossary.md#ext-ssh) session that started it; see the [home Mac probes](../15-build-sequencing.md#home-mac-probes).
 - [Claude Code](../appendix-a-glossary.md#claude-code) and [Codex](../appendix-a-glossary.md#codex) work under `kk launch`, and closing lets each save its conversation.
 - A [process](../appendix-a-glossary.md#ext-process) keeps its start time when `kk launch` replaces itself, and `kk` can read start times, arguments, and current folders of your processes on macOS.
 - A block closed with "undo" in Rex.app keeps running, hidden, for about a minute (server document). Whether `session.list_blocks` shows it is unknown. Steps 3 to 5 of [ending](#ending-a-terminal) do not depend on it.
-- A terminal on this server can reach the [Keychain](../appendix-a-glossary.md#ext-keychain), where [Claude Code](../appendix-a-glossary.md#claude-code) keeps its login. This matters most on a Mac with nobody at the screen; see the [account probes](../15-build-sequencing.md#account-probes).
+- A terminal on this server can reach the [Keychain](../appendix-a-glossary.md#ext-keychain), where [Claude Code](../appendix-a-glossary.md#claude-code) keeps its login. A home Mac has nobody at its screen, so this must hold there; see the [account probes](../15-build-sequencing.md#account-probes).
+- Rex.app on one Mac can show the dedicated server of another. Rex keeps a list of other servers, which it calls hosts (read from the help of `rex hosts`). Nothing more is known.
 - A newer Rex may have request keys.
 
 If the first two fail, kiki builds its own terminal client, as [D-0018](https://github.com/skeswa/kiki/blob/main/journal/decisions/0018-use-rex-as-terminal-runtime.md) planned. It does not go back to [tmux](../appendix-a-glossary.md#ext-tmux).

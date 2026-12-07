@@ -4,7 +4,7 @@
 - Decided by: owner, 2026-11-30, who accepted the agent's recommendation in the [design interview](../investigations/2026/2026-11-30-design-interview.md)
 - Topic: Product scope
 - Supersedes: the v1 scope in [D-0009](0009-operate-headless-with-a-configurable-automation-policy.md) and [D-0010](0010-define-headless-setup.md), which become designs for after v1
-- Superseded by: —
+- Superseded by: [D-0029](0029-run-v1-on-three-macs.md), for the words "on one Mac". V1 now runs on the owner's laptop and two home Macs
 
 ## Decision
 

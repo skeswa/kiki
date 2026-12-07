@@ -84,7 +84,7 @@ Two things keep kiki up to date. Every command, and every [hook](appendix-a-glos
 
 ## What v1 must do
 
-The [first version](appendix-a-glossary.md#v1) is for **one developer, every day, on one Mac** ([D-0020](https://github.com/skeswa/kiki/blob/main/journal/decisions/0020-build-v1-for-one-developer.md)). It succeeds when that person runs three or more related [agents](appendix-a-glossary.md#ext-agent) in one [repo](appendix-a-glossary.md#ext-repository) for two weeks, and never manages [workspaces](appendix-a-glossary.md#workspace) by hand.
+The [first version](appendix-a-glossary.md#v1) is for **one developer, every day, on their own Macs** ([D-0020](https://github.com/skeswa/kiki/blob/main/journal/decisions/0020-build-v1-for-one-developer.md)). The [owner](appendix-a-glossary.md#owner) has three: a laptop and two home Macs ([D-0029](https://github.com/skeswa/kiki/blob/main/journal/decisions/0029-run-v1-on-three-macs.md)). It succeeds when that person runs three or more related [agents](appendix-a-glossary.md#ext-agent) in one [repo](appendix-a-glossary.md#ext-repository) for two weeks, and never manages [workspaces](appendix-a-glossary.md#workspace) by hand.
 
 This section and the next two are the book's only list of what ships when. Other chapters link here and keep no list of their own.
 
@@ -101,6 +101,7 @@ Build [Stage 1](15-build-sequencing.md#stage-1-one-hosted-thread):
 - Find [unsaved files](02-invariants.md#unsaved-files), which jj will not save, such as very large new ones. A thread that has one cannot be closed, folded, or cleaned up.
 - Run the [watcher](appendix-a-glossary.md#watcher) and send [notifications](12-observability.md#notifications).
 - Give scripts [`--json` output](09-commands.md#output-for-scripts), fixed [exit codes](09-commands.md#exit-codes), [`kk events`](09-commands.md#kk-events), and no questions when there is no terminal.
+- Run on each of your Macs by itself. Each Mac has its own [database](appendix-a-glossary.md#ext-sqlite), threads, terminals, and logins, and knows nothing of the others. A home Mac must work with nobody at its screen: you reach it over [SSH](appendix-a-glossary.md#ext-ssh), start threads, and log out (not yet tested; see the [home Mac probes](15-build-sequencing.md#home-mac-probes)).
 
 ### Keep threads up to date
 
@@ -139,9 +140,9 @@ Build [Stage 4](15-build-sequencing.md#stage-4-landing-and-cleanup):
 
 These wait until [v1](appendix-a-glossary.md#v1) has been used for real work. The [roadmap](16-roadmap.md) says why, and what each one needs first.
 
-- hosts with nobody logged in, such as build servers, and Linux;
+- build servers, Linux, and starting by itself after a reboot;
 - viewing over [SSH](appendix-a-glossary.md#ext-ssh) (logging in to another machine), and the full terminal client;
-- [remote access](13-architecture/remote-access.md) from another machine;
+- [remote access](13-architecture/remote-access.md), which shows one machine's threads on another;
 - policy rules that approve work for scripts;
 - [transcripts](06-transcript.md), the stored text of conversations;
 - [names and descriptions written by AI](08-metadata.md);

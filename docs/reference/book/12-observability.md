@@ -57,6 +57,8 @@ The [watcher](appendix-a-glossary.md#watcher) sends a notification for each `lou
 - **`command`** runs a program of yours. Kiki starts it directly, without a [shell](appendix-a-glossary.md#ext-shell), and writes the event to its [standard input](appendix-a-glossary.md#ext-standard-streams) as [JSON](appendix-a-glossary.md#ext-json). The object is the one that [`kk events --json`](09-commands.md#kk-events) prints.
 - **`off`** sends nothing.
 
+On a Mac that you are not sitting at, such as a home Mac, nobody sees a macOS notification. Use `command` there, with a program that sends the event to where you are.
+
 ```toml
 [notifications]
 provider = "command"

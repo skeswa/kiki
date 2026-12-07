@@ -704,7 +704,7 @@ codex
 
 - It needs a terminal. With none, it exits with code 3.
 - **Use a private browser window for a second account.** A browser that is signed in to claude.ai is said to finish as that account without asking (not yet tested). Step 4 shows such a mistake.
-- On a Mac with no browser, pass the harness's own flag: `kk account login second --harness codex -- --device-auth`.
+- Over [SSH](appendix-a-glossary.md#ext-ssh), as on a home Mac, there is no browser. For Codex, pass its own flag: `kk account login second --harness codex -- --device-auth`. Claude Code is said to keep the login in a file in the [account folder](appendix-a-glossary.md#account-folder) then, because it cannot reach the [Keychain](appendix-a-glossary.md#ext-keychain) (documented, not yet tested).
 - A login ends on a fixed date, and using the harness does not move it. `kk account ls` shows the date, so sign in again before then.
 - There is no command to sign out or to remove an account. Use the harness's own, such as `claude auth logout`, with the folder that `kk account ls` prints.
 

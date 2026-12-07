@@ -44,7 +44,7 @@ Costs that the owner accepted:
 4. **Where does usage data come from?** From the [`StopFailure`](../../docs/reference/book/13-architecture/harness-adapter.md#at-a-usage-limit) hook only, for now. Reading the status line is the next thing to weigh.
 5. **Share `plugins/`?** No. Keep them separate.
 6. **Pi?** Leave Pi out for now. Nothing in the book plans for it.
-7. **Is this in v1?** Yes, and v1 must also run on the two home Macs. That changes the scope of v1, so it gets its own record.
+7. **Is this in v1?** Yes, and v1 must also run on the two home Macs. [D-0029](0029-run-v1-on-three-macs.md) records that.
 8. **May a folder that kiki made hold a login file?** Yes.
 
 ## Links
