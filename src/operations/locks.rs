@@ -70,6 +70,13 @@ impl Locks {
         self.dir.join("watch.lock")
     }
 
+    /// The lock for starting the dedicated Rex server. Kiki takes it only
+    /// while it holds no other lock, so it stands outside the order below
+    /// (`docs/reference/book/13-architecture/terminal-runtime.md#the-dedicated-server`).
+    pub fn rex_path(&self) -> PathBuf {
+        self.dir.join("rex.lock")
+    }
+
     /// Takes the lock on `path`, trying until `wait` has passed.
     ///
     /// Lock files are never deleted. If one were, two callers could each

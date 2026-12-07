@@ -49,6 +49,17 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         rest: Vec<String>,
     },
+
+    /// What Rex runs in a new agent terminal: claims one launch attempt
+    /// and becomes the harness. Hidden, because only kiki asks for it; see
+    /// `docs/reference/book/13-architecture/terminal-runtime.md#launching-an-agent-once`.
+    #[command(hide = true)]
+    Launch {
+        /// The thread's id.
+        thread: String,
+        /// The attempt number from the session row.
+        attempt: i64,
+    },
 }
 
 /// Runs the shipped `kk`, with the real programs outside kiki.
@@ -78,6 +89,10 @@ pub fn run(outside: Outside) -> ExitCode {
         // does what it does with no terminal: it prints `kk ls`.
         None | Some(Command::Ls) => ls(&outside),
         Some(Command::Hook { event, .. }) => return hook(&outside, event.as_deref()),
+        // On success it has become the harness and never returns here.
+        Some(Command::Launch { thread, attempt }) => {
+            Err(crate::thread::launch::launcher(&outside, &thread, attempt))
+        }
     };
     match result {
         Ok(output) => {

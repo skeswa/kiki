@@ -1,2 +1,9 @@
 //! Threads: create, close, reopen, restart, and repair. See
-//! `docs/reference/book/03-threads.md`. Not built yet.
+//! `docs/reference/book/03-threads.md`.
+//!
+//! Built so far: the dedicated Rex server ([`rex_server`]) and launching
+//! an agent once ([`launch`]). Creating, closing, and the rest come in
+//! later steps of Stage 1.
+
+pub mod launch;
+pub mod rex_server;

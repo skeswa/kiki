@@ -382,6 +382,156 @@ impl Home {
     }
 }
 
+/// A thread made for a test: its row and its jj workspace.
+pub struct Thread {
+    pub id: String,
+    pub slug: String,
+    /// The workspace folder, with links resolved, as kiki records it.
+    pub workspace: PathBuf,
+}
+
+impl Home {
+    /// Adds a thread to a registered repo, as `kk new` will: a jj
+    /// workspace at trunk in `<home>/<repo>-<slug>`, and a `creating` row
+    /// for Claude Code under the account `default`. Tests use it until
+    /// `kk new` exists.
+    pub fn add_thread(&self, repo: &Path, repo_id: &str, slug: &str) -> Thread {
+        let name = repo.file_name().unwrap().to_string_lossy().into_owned();
+        let folder = self.path().join(format!("{name}-{slug}"));
+        self.jj(
+            repo,
+            &[
+                "workspace",
+                "add",
+                "--name",
+                slug,
+                "-r",
+                "main",
+                folder.to_str().unwrap(),
+            ],
+        );
+        let workspace = std::fs::canonicalize(&folder).unwrap();
+        let ids = self.jj(
+            repo,
+            &[
+                "log",
+                "-r",
+                "main",
+                "--no-graph",
+                "-T",
+                "commit_id ++ \" \" ++ change_id",
+            ],
+        );
+        let (commit, change) = ids.trim().split_once(' ').unwrap();
+        let id = kiki::store::new_id();
+        let now = self.now_ms();
+        self.write_db(|tx| {
+            tx.execute(
+                "INSERT INTO threads (thread_id, repo_id, slug, lifecycle, mode, permissions,
+                   harness, workspace_name, workspace_path, synced_base, base_change,
+                   touched_at, created_at)
+                 VALUES (?1, ?2, ?3, 'creating', 'autonomous', 'reviewed', 'claude-code',
+                   ?3, ?4, ?5, ?6, ?7, ?7)",
+                rusqlite::params![
+                    id,
+                    repo_id,
+                    slug,
+                    workspace.to_str().unwrap(),
+                    commit,
+                    change,
+                    now
+                ],
+            )
+            .unwrap();
+        });
+        Thread {
+            id,
+            slug: slug.to_string(),
+            workspace,
+        }
+    }
+
+    /// Saves a `prompt` note for a thread. The next new harness gets the
+    /// oldest waiting one as its first prompt.
+    pub fn add_prompt(&self, thread_id: &str, text: &str) {
+        let now = self.now_ms();
+        self.write_db(|tx| {
+            tx.execute(
+                "INSERT INTO notes (note_id, thread_id, kind, text, cause, created_at)
+                 VALUES (?1, ?2, 'prompt', ?3, ?1, ?4)",
+                rusqlite::params![kiki::store::new_id(), thread_id, text, now],
+            )
+            .unwrap();
+        });
+    }
+
+    /// Runs `kk-test drive`, which reaches library steps that no command
+    /// reaches yet. See `src/bin/kk-test/drive.rs`.
+    pub fn drive(&self, args: &[&str]) -> Run {
+        let mut command = self.command(KK_TEST);
+        command.arg("drive").args(args);
+        Run::of(command)
+    }
+
+    /// Starts `kk-test drive` and returns at once, for a test that must
+    /// act while it waits.
+    pub fn drive_in_background(&self, args: &[&str]) -> std::process::Child {
+        let mut command = self.command(KK_TEST);
+        command
+            .arg("drive")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command.spawn().expect("start kk-test drive")
+    }
+
+    /// Each start of the fake Rex server, oldest first.
+    pub fn rex_starts(&self) -> Vec<Value> {
+        read_lines(&self.layout.rex().join("starts.jsonl"))
+    }
+
+    /// Each terminal the fake Rex server started, oldest first.
+    pub fn rex_blocks(&self) -> Vec<Value> {
+        read_lines(&self.layout.rex().join("blocks.jsonl"))
+    }
+
+    /// What one fake terminal printed.
+    pub fn rex_block_output(&self, block_id: &str) -> String {
+        let name = format!("{}.log", block_id.replace(':', "-"));
+        std::fs::read_to_string(self.layout.rex().join("blocks").join(name)).unwrap_or_default()
+    }
+
+    /// The scripted harnesses that started, one log entry each.
+    pub fn harness_starts(&self) -> Vec<Value> {
+        self.harness_log()
+            .into_iter()
+            .filter(|entry| entry["kind"] == "start")
+            .collect()
+    }
+}
+
+/// Whether a process with this number exists. A zombie counts, so use it
+/// only for processes that something reaps.
+pub fn process_exists(pid: i64) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+/// Waits for a background program to end and returns how it went.
+pub fn finish(child: std::process::Child) -> Run {
+    let started = Instant::now();
+    let output = child.wait_with_output().expect("wait for the program");
+    use std::os::unix::process::ExitStatusExt;
+    Run {
+        code: output.status.code(),
+        signal: output.status.signal(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        took: started.elapsed(),
+    }
+}
+
 impl Drop for Home {
     /// Ends every program the fakes started, so no test leaves one running.
     fn drop(&mut self) {
