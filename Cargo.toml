@@ -25,6 +25,11 @@ required-features = ["fakes"]
 [lib]
 path = "src/lib.rs"
 
+# Times `kk hook` against its budget. Run it with `mise run bench:hook`.
+[[bench]]
+name = "hook"
+harness = false
+
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 libc = "0.2.191"

@@ -334,7 +334,7 @@ impl Home {
     /// Registers `repo` with kiki, as `kk init` would, and returns its id.
     pub fn register(&self, repo: &Path) -> String {
         let root = std::fs::canonicalize(repo).unwrap();
-        let heads = root.join(".jj/repo/op_heads/heads");
+        let heads = kiki::outside::jj::op_heads_dir(&root).expect("a jj repo");
         let repo_id = kiki::store::new_id();
         self.write_db(|tx| {
             tx.execute(
@@ -354,12 +354,8 @@ impl Home {
 
     /// The names of jj's operation heads in `repo`.
     pub fn op_heads(&self, repo: &Path) -> Vec<String> {
-        let mut heads: Vec<String> = std::fs::read_dir(repo.join(".jj/repo/op_heads/heads"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        heads.sort();
-        heads
+        let heads = kiki::outside::jj::op_heads_dir(repo).expect("a jj repo");
+        kiki::outside::jj::list_op_heads(&heads).unwrap()
     }
 
     /// A lock file in the state folder, such as `thread-<id>.lock`.

@@ -229,6 +229,7 @@ locked dependencies. `mise tasks` lists the available commands.
 | Build `kk`                     | `mise run build:kk`   |
 | Run the fast tests             | `mise run test`       |
 | Lint the Rust code             | `mise run lint`       |
+| Time a hook against its budget | `mise run bench:hook` |
 | Serve the documentation        | `mise run dev`        |
 | Build the documentation        | `mise run build`      |
 | Preview the last build         | `mise run preview`    |

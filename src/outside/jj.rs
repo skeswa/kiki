@@ -91,3 +91,68 @@ impl Jj for JjCli {
         )
     }
 }
+
+/// The folder that lists jj's newest operations (its operation "heads")
+/// for the repository that holds `dir`, or `None` if no repository does.
+///
+/// Like Git, jj marks a repository with a hidden folder, `.jj`, at its top.
+/// So kiki looks in `dir` and then in each folder above it. In the main
+/// folder, `.jj/repo` is a folder. In an added workspace it is a small file
+/// that holds the main one's path, written relative to that `.jj` folder.
+///
+/// This reads jj's own file layout, because jj 0.46.0 has no command that
+/// lists every head without changing the repository. See
+/// `docs/reference/book/13-architecture/op-log-watcher.md#reading-jj`.
+pub fn op_heads_dir(dir: &Path) -> Option<PathBuf> {
+    let dot_jj = dir
+        .ancestors()
+        .map(|folder| folder.join(".jj"))
+        .find(|candidate| candidate.is_dir())?;
+    let pointer = dot_jj.join("repo");
+    let repo = if pointer.is_dir() {
+        pointer
+    } else {
+        let text = std::fs::read_to_string(&pointer).ok()?;
+        // `join` keeps an absolute path as it is.
+        dot_jj.join(text.trim())
+    };
+    Some(repo.join("op_heads").join("heads"))
+}
+
+/// The ids of jj's newest operations (its operation "heads"), one for each
+/// file in the `heads` folder, sorted.
+///
+/// There is usually one. Two jj commands that ran at the same moment can
+/// leave two, until the next jj command joins them.
+///
+/// On jj 0.46.0 no command lists every head without changing the repo, so
+/// this one read depends on jj's own file layout. Anything unexpected makes
+/// the repo unreadable instead of being guessed at
+/// (`docs/reference/book/13-architecture/op-log-watcher.md#reading-jj`).
+/// The error is one plain sentence for a person.
+pub fn list_op_heads(heads: &Path) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(heads).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!("jj's operation heads folder {} is missing", heads.display())
+        } else {
+            format!("could not list {}: {error}", heads.display())
+        }
+    })?;
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| format!("could not list {}: {error}", heads.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+        let is_id = !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if !is_file || !is_id {
+            return Err(format!(
+                "jj's operation heads folder {} holds {name:?}, which kiki does not expect",
+                heads.display()
+            ));
+        }
+        ids.push(name);
+    }
+    ids.sort();
+    Ok(ids)
+}

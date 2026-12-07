@@ -28,6 +28,7 @@ use serde_json::json;
 use crate::failure::Failure;
 use crate::operations::locks::{CATCH_UP_WAIT, Held, Taken};
 use crate::operations::{self, Context, Within};
+use crate::outside::jj;
 use crate::store::{Event, Store, record_event};
 
 /// Who is catching up. It decides how much catch-up looks at and does
@@ -245,7 +246,7 @@ const READ_TRIES: usize = 3;
 fn look_at_repo(cx: &Context<'_>, store: &mut Store, repo: &Repo) -> Result<Look, Failure> {
     for _ in 0..READ_TRIES {
         let before = seen(store, &repo.repo_id)?;
-        let heads = match list_heads(&repo.op_heads_path) {
+        let heads = match jj::list_op_heads(&repo.op_heads_path) {
             Ok(heads) if heads.len() == 1 => heads,
             Ok(heads) => match join_heads(cx, store, repo, heads)? {
                 Joined::One(heads) => heads,
@@ -265,7 +266,7 @@ fn look_at_repo(cx: &Context<'_>, store: &mut Store, repo: &Repo) -> Result<Look
                 // The operation may be gone because someone trimmed jj's
                 // operation log after kiki listed it. Then the heads have
                 // changed too, and kiki looks again.
-                if list_heads(&repo.op_heads_path).is_ok_and(|now| now != heads) {
+                if jj::list_op_heads(&repo.op_heads_path).is_ok_and(|now| now != heads) {
                     continue;
                 }
                 return save_problem(cx, store, repo, &before, problem);
@@ -362,42 +363,6 @@ fn save(
     })
 }
 
-/// Lists jj's operation heads: the names of the files in the heads folder.
-///
-/// On jj 0.46.0 no command lists every head without changing the repo, so
-/// this one read depends on jj's own file layout. Anything unexpected makes
-/// the repo unreadable instead of being guessed at
-/// (`docs/reference/book/13-architecture/op-log-watcher.md#reading-jj`).
-pub fn list_heads(folder: &Path) -> Result<Vec<String>, String> {
-    let entries = std::fs::read_dir(folder).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            format!(
-                "jj's operation heads folder {} is missing",
-                folder.display()
-            )
-        } else {
-            format!("could not list {}: {error}", folder.display())
-        }
-    })?;
-    let mut heads = Vec::new();
-    for entry in entries {
-        let entry =
-            entry.map_err(|error| format!("could not list {}: {error}", folder.display()))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
-        let is_id = !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if !is_file || !is_id {
-            return Err(format!(
-                "jj's operation heads folder {} holds {name:?}, which kiki does not expect",
-                folder.display()
-            ));
-        }
-        heads.push(name);
-    }
-    heads.sort();
-    Ok(heads)
-}
-
 /// How many times to list the heads before joining them, and how long to
 /// wait between lists. A list taken while jj swaps heads can show two for
 /// an instant.
@@ -429,7 +394,7 @@ fn join_heads(
             return Ok(Joined::One(heads));
         }
         std::thread::sleep(BETWEEN_LISTS);
-        heads = match list_heads(&repo.op_heads_path) {
+        heads = match jj::list_op_heads(&repo.op_heads_path) {
             Ok(heads) => heads,
             Err(problem) => return Ok(Joined::Problem(problem)),
         };
@@ -444,7 +409,7 @@ fn join_heads(
         Err(Taken::Busy) => return Ok(Joined::Busy),
         Err(Taken::Failed(failure)) => return Err(failure),
     }
-    let found = match list_heads(&repo.op_heads_path) {
+    let found = match jj::list_op_heads(&repo.op_heads_path) {
         Ok(found) if found.len() == 1 => return Ok(Joined::One(found)),
         Ok(found) => found,
         Err(problem) => return Ok(Joined::Problem(problem)),
@@ -459,7 +424,7 @@ fn join_heads(
             found.len()
         )));
     }
-    let after = match list_heads(&repo.op_heads_path) {
+    let after = match jj::list_op_heads(&repo.op_heads_path) {
         Ok(after) => after,
         Err(problem) => return Ok(Joined::Problem(problem)),
     };
@@ -518,5 +483,35 @@ fn db(step: &'static str) -> impl Fn(rusqlite::Error) -> Failure {
             "database",
             format!("the state database failed to {step}: {error}"),
         )
+    }
+}
+
+/// What a look at jj's operation heads found, without running jj.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewestOperation {
+    /// `dir` is not inside a jj repository.
+    NoRepo,
+    /// The one newest operation, by its id.
+    One(String),
+    /// None, or several at once, or a folder kiki could not read.
+    ///
+    /// Several heads are normal for an instant, until the next jj command
+    /// joins them. Only full catch-up joins them itself, under the repo
+    /// lock ([`catch_up`]). A caller that only looks leaves them alone.
+    Unclear,
+}
+
+/// Finds jj's newest operation for the repository that holds `dir`.
+///
+/// It only lists a folder and runs no jj, so a hook with nothing to do
+/// stays fast. See
+/// `docs/reference/book/13-architecture/op-log-watcher.md#cost`.
+pub fn newest_operation(dir: &Path) -> NewestOperation {
+    let Some(heads) = jj::op_heads_dir(dir) else {
+        return NewestOperation::NoRepo;
+    };
+    match jj::list_op_heads(&heads) {
+        Ok(mut ids) if ids.len() == 1 => NewestOperation::One(ids.remove(0)),
+        _ => NewestOperation::Unclear,
     }
 }

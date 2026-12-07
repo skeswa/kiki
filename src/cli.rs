@@ -36,6 +36,19 @@ struct Cli {
 enum Command {
     /// List threads as a tree, each child under its parent.
     Ls,
+
+    /// What a harness runs at its hooks. Hidden, because only programs run
+    /// it; see `docs/reference/book/09-commands.md#hidden-commands`.
+    #[command(hide = true)]
+    Hook {
+        /// The harness's event, such as `Stop`. Missing or unknown names
+        /// are allowed, because a hook must not fail on its arguments.
+        event: Option<String>,
+
+        /// Anything after the event. Ignored for the same reason.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        rest: Vec<String>,
+    },
 }
 
 /// Runs the shipped `kk`, with the real programs outside kiki.
@@ -50,13 +63,21 @@ pub fn main() -> ExitCode {
 /// differ only in the `outside` they pass, so the tests run the same code
 /// that ships (`docs/reference/book/14-testing.md#what-a-fast-end-to-end-test-runs`).
 pub fn run(outside: Outside) -> ExitCode {
-    // Clap prints its own message and ends with code 2 when the command is
-    // typed wrong, which matches kiki's exit codes.
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // A hook must never end with code 2: at some events that stops
+        // the agent or drops its prompt. So a hook with arguments that clap
+        // refuses ends quietly with 0 instead.
+        Err(_) if is_hook_call() => return ExitCode::SUCCESS,
+        // Clap prints its own message and ends with code 2 when the command
+        // is typed wrong, which matches kiki's exit codes.
+        Err(error) => error.exit(),
+    };
     let result = match cli.command {
         // With no command, `kk` will open the TUI (issue #35). Until then it
         // does what it does with no terminal: it prints `kk ls`.
         None | Some(Command::Ls) => ls(&outside),
+        Some(Command::Hook { event, .. }) => return hook(&outside, event.as_deref()),
     };
     match result {
         Ok(output) => {
@@ -68,6 +89,15 @@ pub fn run(outside: Outside) -> ExitCode {
             ExitCode::from(failure.code)
         }
     }
+}
+
+/// Whether the first word that is not a flag is `hook`, as in
+/// `kk --json hook Stop`.
+fn is_hook_call() -> bool {
+    std::env::args_os()
+        .skip(1)
+        .find(|word| !word.to_string_lossy().starts_with('-'))
+        .is_some_and(|word| word == "hook")
 }
 
 /// What a command produced: a JSON value for scripts and text for people.
@@ -125,6 +155,41 @@ fn warn(warnings: &[String]) {
     for warning in warnings {
         let _ = writeln!(stderr, "kk: {warning}");
     }
+}
+
+/// `kk hook <event>`: what a harness runs at its hooks.
+///
+/// It always ends with code 0 and prints nothing, even when something
+/// fails, so the agent's tool call goes on. The next hook or command
+/// catches up. See
+/// `docs/reference/book/13-architecture/harness-adapter.md#hooks-never-block`.
+///
+/// For now a hook has nothing to do. It opens the database and reads jj's
+/// newest operation, which is the work every later hook starts with. Its
+/// speed is measured with `mise run bench:hook` against the budget in
+/// `docs/reference/book/13-architecture/crates.md#time-budgets`.
+fn hook(outside: &Outside, event: Option<&str>) -> ExitCode {
+    // A bug that panics must not print to the agent either. Rust would
+    // print the panic message and end with code 101.
+    std::panic::set_hook(Box::new(|_| {}));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = hook_steps(outside, event);
+    }));
+    ExitCode::SUCCESS
+}
+
+fn hook_steps(_outside: &Outside, _event: Option<&str>) -> Result<(), Failure> {
+    // No file, an older file, or a newer one: the hook does not migrate.
+    // The next command does that, as the schema chapter says.
+    let Some(_store) = Store::open_for_hook(&config::state_dir()?)? else {
+        return Ok(());
+    };
+    // A harness runs its hooks in the agent's folder, so the repo is the
+    // one around the current folder.
+    let here = std::env::current_dir()
+        .map_err(|error| Failure::failed("no_cwd", format!("no current folder: {error}")))?;
+    let _newest = catchup::newest_operation(&here);
+    Ok(())
 }
 
 fn print(as_json: bool, output: &Output) {

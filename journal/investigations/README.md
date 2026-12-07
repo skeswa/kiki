@@ -45,6 +45,12 @@ Current behavior and scope remain in the [reference book](../../docs/reference/R
 | ---------- | ---------------------------------------------------------------------- | ------------------------------------------------------- |
 | 2026-12-07 | Can threads run under several harness accounts, and move between them? | [Harness accounts](2026/2026-12-07-harness-accounts.md) |
 
+## Speed
+
+| Date       | Question                                                       | Investigation                                      |
+| ---------- | -------------------------------------------------------------- | -------------------------------------------------- |
+| 2026-12-07 | Does a Rust `kk hook` with nothing to do meet its time budget? | [Hook time budget](2026/2026-12-07-hook-budget.md) |
+
 ## Remote access
 
 - 2026-11-17 — [How can I pick up my threads from another machine and keep accounts separate?](2026/2026-11-17-multi-machine-access.md)

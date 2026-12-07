@@ -51,6 +51,12 @@ description = "Run the fast test suite: end-to-end and unit tests"
 # of `kk`. The shipped `kk` never has it.
 run = "cargo test --locked --features fakes"
 
+[tasks."bench:hook"]
+description = "Time 40 runs of a release kk hook against its 100 ms / 300 ms budget"
+# Cargo's bench profile uses the release settings. The benchmark makes its
+# scratch home and repository under TMPDIR.
+run = "cargo bench --locked --bench hook"
+
 [tasks."docs:links"]
 description = "Check reference and journal links, anchors, and contract terms"
 run = "bun scripts/check-docs.ts"
