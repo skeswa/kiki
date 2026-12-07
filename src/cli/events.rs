@@ -12,11 +12,12 @@ use std::io::Write;
 use std::time::Duration;
 
 use rusqlite::Connection;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{Output, Started, begin};
 use crate::failure::Failure;
 use crate::outside::clock::utc_text;
+use crate::store::SavedEvent;
 use crate::thread::which;
 
 /// How often `--follow` looks for new events.
@@ -82,9 +83,8 @@ struct Shown {
 /// The events after `after`, oldest first.
 fn read(conn: &Connection, filter: &Filter, after: i64) -> Result<Vec<Shown>, Failure> {
     let mut statement = conn
-        .prepare(
-            "SELECT e.seq, e.at, e.repo_id, e.thread_id, e.actor, e.kind, e.detail,
-                    t.slug, a.slug
+        .prepare(&format!(
+            "SELECT {}, t.slug, a.slug
              FROM events e
              LEFT JOIN threads t ON t.thread_id = e.thread_id
              LEFT JOIN threads a ON a.thread_id = e.actor
@@ -92,41 +92,33 @@ fn read(conn: &Connection, filter: &Filter, after: i64) -> Result<Vec<Shown>, Fa
                AND (?2 IS NULL OR e.repo_id = ?2)
                AND (?3 IS NULL OR e.thread_id = ?3)
              ORDER BY e.seq",
-        )
+            SavedEvent::COLUMNS
+        ))
         .map_err(db("read the events"))?;
     statement
         .query_map(
             rusqlite::params![after, filter.repo_id, filter.thread_id],
             |row| {
-                let seq: i64 = row.get(0)?;
-                let at: i64 = row.get(1)?;
-                let actor: String = row.get(4)?;
-                let kind: String = row.get(5)?;
-                let detail: Value =
-                    serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or(Value::Null);
-                let thread_name: Option<String> = row.get(7)?;
-                let actor_name: Option<String> = row.get(8)?;
-                let time = utc_text(at);
+                let event = SavedEvent::from_row(row)?;
+                let thread_name: Option<String> = row.get(8)?;
+                let actor_name: Option<String> = row.get(9)?;
+                let time = utc_text(event.at);
                 let text = format!(
-                    "{seq:<5} {}  {:<12} {:<10} {:<20} {}",
+                    "{:<5} {}  {:<12} {:<10} {:<20} {}",
+                    event.seq,
                     &time[11..19],
                     thread_name.as_deref().unwrap_or("-"),
-                    actor_name.as_deref().unwrap_or(&actor),
-                    kind,
-                    summary(&detail)
+                    actor_name.as_deref().unwrap_or(&event.actor),
+                    event.kind,
+                    summary(&event.detail)
                 )
                 .trim_end()
                 .to_string();
-                let json = json!({
-                    "seq": seq,
-                    "time": time,
-                    "repo_id": row.get::<_, Option<String>>(2)?,
-                    "thread_id": row.get::<_, Option<String>>(3)?,
-                    "actor": actor,
-                    "kind": kind,
-                    "detail": detail,
-                });
-                Ok(Shown { seq, json, text })
+                Ok(Shown {
+                    seq: event.seq,
+                    json: event.to_json(),
+                    text,
+                })
             },
         )
         .map_err(db("read the events"))?

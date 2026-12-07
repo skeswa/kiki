@@ -4,12 +4,27 @@
 //! clock instead of the system. Then a test can move time forward and never
 //! has to sleep (`docs/reference/book/14-testing.md#speed-rules`).
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A source of the current time.
 pub trait Clock: Send + Sync {
     /// Whole milliseconds since 1970, in UTC, as the schema stores times.
     fn now_ms(&self) -> i64;
+
+    /// The longest real pause a waiter may take before it reads this clock
+    /// again. The system clock moves by itself, so a waiter may sleep the
+    /// whole wait (`None`). A test clock jumps only when the test moves it,
+    /// so a waiter must look again often.
+    fn recheck_every(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Says that this program now waits until `until_ms` for `why`, such
+    /// as `burst`, or that it no longer waits (`None`). The system clock
+    /// ignores it. A test clock writes it down, so the test knows when it
+    /// may move time forward, like a referee who waits for both players to
+    /// be ready.
+    fn waiting(&self, _why: &str, _until_ms: Option<i64>) {}
 }
 
 /// The system's clock.

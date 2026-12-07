@@ -25,8 +25,8 @@ use serde_json::Value;
 
 use super::processes::{Lookup, ProcessId, Signal, Signalled};
 use super::{
-    ClaudeCode, Clock, Codex, CommandNotifier, GhCli, JjCli, OsProcesses, Outside, Processes,
-    RexCli, StopPoints,
+    ClaudeCode, Clock, Codex, GhCli, JjCli, Notification, Notifier, NotifyLevel, OsProcesses,
+    Outside, OutsideError, Processes, RexCli, Starter, StopPoints,
 };
 
 /// The fake clock's time when no test has set it: 2026-12-01T00:00:00Z.
@@ -128,6 +128,17 @@ impl Layout {
         self.root.join("notify")
     }
 
+    /// The watcher's test files. See [`FakeStarter`].
+    pub fn watch(&self) -> PathBuf {
+        self.root.join("watch")
+    }
+
+    /// What each waiting program waits for, one file per process. See
+    /// [`FakeClock`].
+    pub fn waits(&self) -> PathBuf {
+        self.root.join("waits")
+    }
+
     /// The fake clock's time.
     pub fn now_ms(&self) -> i64 {
         std::fs::read_to_string(self.clock())
@@ -155,9 +166,12 @@ pub fn outside(layout: &Layout) -> Outside {
         clock: Box::new(FakeClock {
             layout: layout.clone(),
         }),
-        notifier: Box::new(CommandNotifier::new(vec![
-            layout.program("kiki-notify").display().to_string(),
-        ])),
+        notifier: Box::new(FakeMac {
+            layout: layout.clone(),
+        }),
+        watcher: Box::new(FakeStarter {
+            layout: layout.clone(),
+        }),
         stops: Box::new(FileStops {
             layout: layout.clone(),
         }),
@@ -165,13 +179,106 @@ pub fn outside(layout: &Layout) -> Outside {
 }
 
 /// A clock that reads `$HOME/fakes/clock`, which only the test changes.
+///
+/// A program that waits on it, such as the watcher, writes what it waits
+/// for to `$HOME/fakes/waits/<pid>.json`, like `{"why": "burst", "until":
+/// 1796083200250}`. The test reads that file, then moves the clock. So the
+/// test never moves time before the program has started to wait.
 pub struct FakeClock {
     pub layout: Layout,
 }
 
+/// How often a waiter reads the fake clock again.
+const RECHECK_EVERY: std::time::Duration = std::time::Duration::from_millis(3);
+
 impl Clock for FakeClock {
     fn now_ms(&self) -> i64 {
         self.layout.now_ms()
+    }
+
+    fn recheck_every(&self) -> Option<std::time::Duration> {
+        Some(RECHECK_EVERY)
+    }
+
+    fn waiting(&self, why: &str, until_ms: Option<i64>) {
+        let dir = self.layout.waits();
+        let path = dir.join(format!("{}.json", std::process::id()));
+        match until_ms {
+            None => {
+                let _ = std::fs::remove_file(path);
+            }
+            Some(until) => {
+                // Write a whole new file and rename it into place, so the
+                // test never reads half of one.
+                let _ = std::fs::create_dir_all(&dir);
+                let partial = dir.join(format!(".{}.partial", std::process::id()));
+                let value = serde_json::json!({
+                    "pid": std::process::id(),
+                    "why": why,
+                    "until": until,
+                });
+                if std::fs::write(&partial, value.to_string()).is_ok() {
+                    let _ = std::fs::rename(partial, path);
+                }
+            }
+        }
+    }
+}
+
+/// The `macos` notification provider in tests. It records each
+/// notification in `$HOME/fakes/notify/sent.jsonl` instead of showing it,
+/// and fails while `$HOME/fakes/notify/fail` exists, like the fake command.
+pub struct FakeMac {
+    pub layout: Layout,
+}
+
+impl Notifier for FakeMac {
+    fn notify(&self, notification: &Notification) -> Result<(), OutsideError> {
+        let failing = self.layout.notify().join("fail").exists();
+        append_line(
+            &self.layout.notify().join("sent.jsonl"),
+            &serde_json::json!({
+                "provider": "macos",
+                "title": notification.title,
+                "body": notification.body,
+                "sound": notification.level == NotifyLevel::Loud,
+                "event": notification.event,
+                "failed": failing,
+            }),
+        );
+        if failing {
+            return Err(OutsideError::Failed {
+                program: "osascript".to_string(),
+                code: Some(1),
+                stdout: String::new(),
+                stderr: "failing on purpose".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Starts the watcher only in a test that asks for one, by creating
+/// `$HOME/fakes/watch/autostart`. Other tests would otherwise each get a
+/// watcher that changes things behind their backs.
+///
+/// Each start is logged in `$HOME/fakes/watch/starts.jsonl`, so the test
+/// kit can end every watcher when the test ends.
+pub struct FakeStarter {
+    pub layout: Layout,
+}
+
+impl Starter for FakeStarter {
+    fn start(&self) -> Result<Option<ProcessId>, OutsideError> {
+        if !self.layout.watch().join("autostart").exists() {
+            return Ok(None);
+        }
+        let started = super::watcher::spawn_watcher()?;
+        append_line(
+            &self.layout.watch().join("starts.jsonl"),
+            &serde_json::json!({"pid": started.pid, "start_time": started.start_time}),
+        );
+        Ok(Some(started))
     }
 }
 

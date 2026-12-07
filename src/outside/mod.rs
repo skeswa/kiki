@@ -15,15 +15,16 @@
 //! Most fakes are separate programs that the real code drives, as the
 //! testing chapter asks (`docs/reference/book/14-testing.md#fakes`):
 //!
-//! | Trait       | Real version                 | What tests use                                   |
-//! | ----------- | ---------------------------- | ------------------------------------------------ |
-//! | `Jj`        | [`JjCli`] runs `jj`          | `JjCli`, through a shim that can break one call  |
-//! | `Processes` | [`OsProcesses`]              | `OsProcesses`, with facts changed only on demand |
-//! | `Harness`   | [`ClaudeCode`] and [`Codex`] | the same adapters, running the scripted harness  |
-//! | `Rex`       | [`RexCli`]                   | `RexCli`, talking to a fake Rex server           |
-//! | `GitHub`    | [`GhCli`] runs `gh`          | `GhCli`, running a fake `gh`                     |
-//! | `Clock`     | [`SystemClock`]              | a clock that reads a file the test writes        |
-//! | `Notifier`  | macOS, or your command       | [`CommandNotifier`], running a fake that records |
+//! | Trait       | Real version                 | What tests use                                     |
+//! | ----------- | ---------------------------- | -------------------------------------------------- |
+//! | `Jj`        | [`JjCli`] runs `jj`          | `JjCli`, through a shim that can break one call    |
+//! | `Processes` | [`OsProcesses`]              | `OsProcesses`, with facts changed only on demand   |
+//! | `Harness`   | [`ClaudeCode`] and [`Codex`] | the same adapters, running the scripted harness    |
+//! | `Rex`       | [`RexCli`]                   | `RexCli`, talking to a fake Rex server             |
+//! | `GitHub`    | [`GhCli`] runs `gh`          | `GhCli`, running a fake `gh`                       |
+//! | `Clock`     | [`SystemClock`]              | a clock that reads a file the test writes          |
+//! | `Notifier`  | macOS, or your command       | a macOS fake that records; your command as is      |
+//! | `Starter`   | [`StartWatcher`]             | the same, but only in tests that ask for a watcher |
 //!
 //! So a fast test drives the real adapters, and only the far end is fake.
 //!
@@ -42,11 +43,13 @@ use crate::failure::Failure;
 pub mod clock;
 pub mod github;
 pub mod harness;
+pub mod hints;
 pub mod jj;
 pub mod notifier;
 pub mod processes;
 pub mod rex;
 pub mod stops;
+pub mod watcher;
 
 #[cfg(feature = "fakes")]
 pub mod fake;
@@ -59,6 +62,7 @@ pub use notifier::{CommandNotifier, MacNotifier, NoNotifier, Notification, Notif
 pub use processes::{Liveness, OsProcesses, ProcessId, Processes};
 pub use rex::{Rex, RexCli, RexConnection, RexError};
 pub use stops::{NoStops, StopPoints};
+pub use watcher::{StartWatcher, Starter};
 
 /// One of each interface. Commands get everything outside kiki from here.
 pub struct Outside {
@@ -69,7 +73,11 @@ pub struct Outside {
     pub rex: Box<dyn Rex>,
     pub github: Box<dyn GitHub>,
     pub clock: Box<dyn Clock>,
+    /// The `macos` provider. `[notifications] provider = "command"` runs
+    /// a [`CommandNotifier`] instead, made from the settings.
     pub notifier: Box<dyn Notifier>,
+    /// Starts the watcher, `kk watch`, in the background.
+    pub watcher: Box<dyn Starter>,
     /// Places where the test program may kill itself, for crash tests.
     pub stops: Box<dyn StopPoints>,
 }
@@ -90,6 +98,7 @@ impl Outside {
             github: Box::new(GhCli::new("gh")),
             clock: Box::new(SystemClock),
             notifier: Box::new(MacNotifier),
+            watcher: Box::new(StartWatcher),
             stops: Box::new(NoStops),
         }
     }
@@ -180,6 +189,11 @@ pub struct ProgramCall {
     /// Open files that the program gets a copy of, such as kiki's lock
     /// files. Every other file kiki has open is closed for it.
     pub keep_open: Vec<RawFd>,
+    /// Also close files that this program got from its own parent and
+    /// that are not marked to close. A hook's harness may have left some
+    /// open, and a long-lived program that kept one could make the harness
+    /// wait for its hook's output forever.
+    pub close_inherited: bool,
 }
 
 impl ProgramCall {
@@ -267,6 +281,22 @@ impl ProgramCall {
         }
         command.env_clear();
         command.envs(self.environment());
+        if self.close_inherited {
+            let keep = self.keep_open.clone();
+            // SAFETY: `sysconf` and `fcntl` are safe to call between fork
+            // and exec; they touch no memory of this program.
+            unsafe {
+                command.pre_exec(move || {
+                    let highest = libc::sysconf(libc::_SC_OPEN_MAX).clamp(0, 4096) as RawFd;
+                    for fd in 3..highest {
+                        if !keep.contains(&fd) {
+                            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                        }
+                    }
+                    Ok(())
+                });
+            }
+        }
         if !self.keep_open.is_empty() {
             let fds = self.keep_open.clone();
             // Rust opens every file "close-on-exec": a program that kiki
