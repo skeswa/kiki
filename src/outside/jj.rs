@@ -119,6 +119,40 @@ pub fn op_heads_dir(dir: &Path) -> Option<PathBuf> {
     Some(repo.join("op_heads").join("heads"))
 }
 
+/// Where a folder sits in a jj repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The folder that holds the nearest `.jj`: the main folder, or an
+    /// added workspace.
+    pub workspace: PathBuf,
+    /// The repository's main folder, the one `jj git init` made.
+    pub main: PathBuf,
+}
+
+/// Finds the workspace and the main folder of the jj repository that holds
+/// `dir`, with links resolved, or `None` if no repository does.
+///
+/// Like [`op_heads_dir`], it reads jj's file layout and runs no jj. In an
+/// added workspace, `.jj/repo` holds the path of the main folder's
+/// `.jj/repo`, so the main folder is two levels above that.
+pub fn place(dir: &Path) -> Option<Place> {
+    let workspace = dir
+        .ancestors()
+        .find(|folder| folder.join(".jj").is_dir())?
+        .to_path_buf();
+    let pointer = workspace.join(".jj").join("repo");
+    let repo = if pointer.is_dir() {
+        pointer
+    } else {
+        let text = std::fs::read_to_string(&pointer).ok()?;
+        workspace.join(".jj").join(text.trim())
+    };
+    let repo = std::fs::canonicalize(repo).ok()?;
+    let main = repo.parent()?.parent()?.to_path_buf();
+    let workspace = std::fs::canonicalize(&workspace).unwrap_or(workspace);
+    Some(Place { workspace, main })
+}
+
 /// The ids of jj's newest operations (its operation "heads"), one for each
 /// file in the `heads` folder, sorted.
 ///

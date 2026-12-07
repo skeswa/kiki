@@ -148,6 +148,65 @@ impl Home {
         Run::of(command)
     }
 
+    /// Runs `kk` from `dir` with extra environment variables, such as
+    /// `KIKI_THREAD`.
+    pub fn kk_env(&self, dir: &Path, args: &[&str], extra: &[(&str, &str)]) -> Run {
+        let mut command = self.command(KK_TEST);
+        command.args(args).current_dir(dir);
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        Run::of(command)
+    }
+
+    /// Starts `kk` from `dir` at a terminal, as the owner would run it, so
+    /// it may ask a question. See [`Terminal`].
+    pub fn kk_at_terminal(&self, dir: &Path, args: &[&str]) -> Terminal {
+        let mut command = self.command(KK_TEST);
+        command.args(args).current_dir(dir);
+        Terminal::start(command)
+    }
+
+    /// The settings file, `~/.config/kiki/config.toml`.
+    pub fn config_path(&self) -> PathBuf {
+        self.path().join(".config/kiki/config.toml")
+    }
+
+    /// Writes the settings file.
+    pub fn write_config(&self, text: &str) {
+        let path = self.config_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// Adds a thread row for `repo_id`, as if `kk new` had made it, and
+    /// returns its id. Tests use it where how the thread was made does not
+    /// matter.
+    pub fn add_thread(&self, repo_id: &str, slug: &str, lifecycle: &str) -> String {
+        let thread_id = kiki::store::new_id();
+        let now = self.now_ms();
+        let folder = self.path().join(format!("{slug}-folder"));
+        self.write_db(|tx| {
+            tx.execute(
+                "INSERT INTO threads (thread_id, repo_id, slug, lifecycle, mode, permissions,
+                   harness, workspace_name, workspace_path, synced_base, base_change,
+                   touched_at, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 'autonomous', 'reviewed', 'claude-code', ?3, ?5,
+                   'c0', 'k0', ?6, ?6)",
+                rusqlite::params![
+                    thread_id,
+                    repo_id,
+                    slug,
+                    lifecycle,
+                    folder.to_str().unwrap(),
+                    now
+                ],
+            )
+            .unwrap();
+        });
+        thread_id
+    }
+
     /// Runs the shipped `kk`, which has no fakes.
     pub fn shipped_kk(&self, args: &[&str]) -> Run {
         let mut command = self.command(KK);
@@ -467,6 +526,125 @@ impl Run {
 
     pub fn expect_ok(&self) -> &Run {
         self.expect_code(0)
+    }
+}
+
+/// A `kk` started at a terminal (a "pseudo-terminal", which programs
+/// cannot tell from a real one), so it may ask questions.
+///
+/// Its standard input and standard error are the terminal, where questions
+/// are asked. Standard output is a pipe, so `--json` output can still be
+/// read on its own.
+/// pseudo-terminal: https://en.wikipedia.org/wiki/Pseudoterminal
+pub struct Terminal {
+    child: std::process::Child,
+    /// The test's end of the terminal: what it writes is typed, and what
+    /// `kk` writes can be read from it.
+    keyboard: std::fs::File,
+    screen: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    closed: std::sync::mpsc::Receiver<()>,
+    started: Instant,
+}
+
+impl Terminal {
+    fn start(mut command: Command) -> Terminal {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let (mut main, mut side) = (0, 0);
+        // SAFETY: `openpty` only fills in the two numbers it is given.
+        let opened = unsafe {
+            libc::openpty(
+                &mut main,
+                &mut side,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(opened, 0, "could not open a pseudo-terminal");
+        // SAFETY: `openpty` just opened both, and nothing else owns them.
+        let (main, side) = unsafe { (OwnedFd::from_raw_fd(main), OwnedFd::from_raw_fd(side)) };
+        command
+            .stdin(Stdio::from(side.try_clone().unwrap()))
+            .stderr(Stdio::from(side.try_clone().unwrap()))
+            .stdout(Stdio::piped());
+        let started = Instant::now();
+        let child = command.spawn().expect("start kk at a terminal");
+        // Close our copies of the program's end, so reading ours ends when
+        // the program's copies close.
+        drop(command);
+        drop(side);
+        let keyboard = std::fs::File::from(main);
+        let screen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (done, closed) = std::sync::mpsc::channel();
+        let mut reader = keyboard.try_clone().unwrap();
+        let shown = screen.clone();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buffer = [0u8; 4096];
+            while let Ok(read) = reader.read(&mut buffer) {
+                if read == 0 {
+                    break;
+                }
+                shown.lock().unwrap().extend_from_slice(&buffer[..read]);
+            }
+            let _ = done.send(());
+        });
+        Terminal {
+            child,
+            keyboard,
+            screen,
+            closed,
+            started,
+        }
+    }
+
+    /// Everything shown on the terminal so far.
+    pub fn screen(&self) -> String {
+        String::from_utf8_lossy(&self.screen.lock().unwrap()).replace("\r\n", "\n")
+    }
+
+    /// Waits until the terminal shows `text`, and returns the screen.
+    pub fn wait_for(&self, text: &str) -> String {
+        wait_for(
+            &format!("the terminal to show {text:?}"),
+            Duration::from_secs(10),
+            || {
+                let screen = self.screen();
+                screen.contains(text).then_some(screen)
+            },
+        )
+    }
+
+    /// Types `line` and presses Return.
+    pub fn type_line(&mut self, line: &str) {
+        use std::io::Write;
+        self.keyboard
+            .write_all(format!("{line}\n").as_bytes())
+            .unwrap();
+    }
+
+    /// Waits for `kk` to end. The terminal's text is in `stderr`.
+    pub fn finish(mut self) -> Run {
+        use std::io::Read;
+        use std::os::unix::process::ExitStatusExt;
+        let mut stdout = String::new();
+        self.child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        let status = self.child.wait().unwrap();
+        // A program that `kk` left running may hold the terminal open, so
+        // wait only a little for the last of its text.
+        let _ = self.closed.recv_timeout(Duration::from_secs(2));
+        Run {
+            code: status.code(),
+            signal: status.signal(),
+            stdout,
+            stderr: self.screen(),
+            took: self.started.elapsed(),
+        }
     }
 }
 

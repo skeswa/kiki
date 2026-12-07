@@ -4,7 +4,7 @@
 //! `docs/reference/book/09-commands.md#output-for-scripts`.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -16,6 +16,10 @@ use crate::failure::Failure;
 use crate::operations::Context;
 use crate::outside::Outside;
 use crate::store::Store;
+
+mod confirm;
+mod repo;
+mod settings;
 
 #[derive(Parser)]
 #[command(
@@ -37,6 +41,21 @@ enum Command {
     /// List threads as a tree, each child under its parent.
     Ls,
 
+    /// Tell kiki to manage the jj repo in the current folder.
+    Init,
+
+    /// List the repos kiki manages, or make it forget one.
+    Repo {
+        #[command(subcommand)]
+        command: RepoCommand,
+    },
+
+    /// Read the settings file, ~/.config/kiki/config.toml.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+
     /// What a harness runs at its hooks. Hidden, because only programs run
     /// it; see `docs/reference/book/09-commands.md#hidden-commands`.
     #[command(hide = true)]
@@ -49,6 +68,29 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         rest: Vec<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum RepoCommand {
+    /// List the repos kiki manages.
+    Ls,
+    /// Make kiki forget the repo in the current folder. Its revisions and
+    /// bookmarks stay in jj.
+    Unregister,
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// Print the value used here, such as `kk config get limits.live_agents`.
+    Get {
+        /// A key's dotted name.
+        key: String,
+    },
+    /// Print every key, its value, and where it came from, then any
+    /// mistakes in the file.
+    Show,
+    /// Print the settings file's path.
+    Path,
 }
 
 /// Runs the shipped `kk`, with the real programs outside kiki.
@@ -73,11 +115,36 @@ pub fn run(outside: Outside) -> ExitCode {
         // is typed wrong, which matches kiki's exit codes.
         Err(error) => error.exit(),
     };
+    if let Some(Command::Hook { event, .. }) = &cli.command {
+        return hook(&outside, event.as_deref());
+    }
+    // A mistake in the settings file stops every command with code 2,
+    // except `kk config`, which shows the mistake
+    // (`docs/reference/book/11-configuration.md#where-settings-live`).
+    if !matches!(cli.command, Some(Command::Config { .. })) {
+        match config::Config::load() {
+            Ok(config) => warn(&config.warnings()),
+            Err(failure) => {
+                report(cli.json, &failure);
+                return ExitCode::from(failure.code);
+            }
+        }
+    }
     let result = match cli.command {
         // With no command, `kk` will open the TUI (issue #35). Until then it
         // does what it does with no terminal: it prints `kk ls`.
         None | Some(Command::Ls) => ls(&outside),
-        Some(Command::Hook { event, .. }) => return hook(&outside, event.as_deref()),
+        Some(Command::Init) => repo::init(&outside),
+        Some(Command::Repo { command }) => match command {
+            RepoCommand::Ls => repo::ls(&outside),
+            RepoCommand::Unregister => repo::unregister(&outside),
+        },
+        Some(Command::Config { command }) => match command {
+            ConfigCommand::Get { key } => settings::get(&outside, &key),
+            ConfigCommand::Show => settings::show(&outside),
+            ConfigCommand::Path => settings::path(&outside),
+        },
+        Some(Command::Hook { .. }) => unreachable!("hooks return above"),
     };
     match result {
         Ok(output) => {
@@ -146,6 +213,48 @@ fn ls(outside: &Outside) -> Result<Output, Failure> {
         json: json!({ "repos": listed }),
         text: text.join("\n"),
     })
+}
+
+/// What every command does first: open the state database and catch up.
+struct Started<'a> {
+    cx: Context<'a>,
+    store: Store,
+    /// The folder the command was run in.
+    cwd: PathBuf,
+}
+
+/// Opens the state database and catches up, as every command does first,
+/// even one that only reads
+/// (`docs/reference/book/13-architecture/op-log-watcher.md#what-catch-up-does`).
+/// Catch-up's warnings go to standard error.
+fn begin(outside: &Outside) -> Result<Started<'_>, Failure> {
+    let state_dir = config::state_dir()?;
+    let mut store = Store::open(&state_dir, outside.stops.as_ref())?;
+    let cx = Context::new(outside, state_dir);
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let report = catch_up(&cx, &mut store, &Scope::Command { cwd: cwd.clone() })?;
+    warn(&report.warnings);
+    Ok(Started { cx, store, cwd })
+}
+
+/// A path for people to read, with the home folder written as `~`.
+///
+/// Paths kiki saves have their links resolved, so the home folder is
+/// tried both as written and with its links resolved.
+fn tilde(path: &Path) -> String {
+    let Ok(home) = config::home() else {
+        return path.display().to_string();
+    };
+    let resolved = std::fs::canonicalize(&home).ok();
+    for home in std::iter::once(home).chain(resolved) {
+        if let Ok(rest) = path.strip_prefix(&home) {
+            if rest.as_os_str().is_empty() {
+                return "~".to_string();
+            }
+            return format!("~/{}", rest.display());
+        }
+    }
+    path.display().to_string()
 }
 
 /// Prints catch-up's warnings on standard error, which `--json` leaves
