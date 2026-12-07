@@ -70,6 +70,10 @@ impl ClaudeCode {
 }
 
 impl Harness for ClaudeCode {
+    fn installed(&self) -> bool {
+        crate::outside::program_exists(&self.program)
+    }
+
     fn kind(&self) -> HarnessKind {
         HarnessKind::ClaudeCode
     }

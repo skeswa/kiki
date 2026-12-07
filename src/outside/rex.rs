@@ -62,6 +62,11 @@ pub trait Rex: Send + Sync {
     /// its reply.
     fn connect(&self, socket: &Path, timeout: Duration)
     -> Result<Box<dyn RexConnection>, RexError>;
+
+    /// Opens Rex.app, the viewer, if it is closed: `open -a <app>`. It
+    /// returns once macOS has started the app, which may not have
+    /// attached to the server yet.
+    fn open_app(&self, app: &Path) -> Result<(), OutsideError>;
 }
 
 /// One open control connection.
@@ -119,13 +124,23 @@ impl std::fmt::Display for RexError {
 /// The `rex` program and its control API.
 pub struct RexCli {
     program: PathBuf,
+    /// The program that opens an app, macOS's `open`.
+    opener: PathBuf,
 }
 
 impl RexCli {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         RexCli {
             program: program.into(),
+            opener: PathBuf::from("/usr/bin/open"),
         }
+    }
+
+    /// Uses another program in place of `open`, as the test program does,
+    /// so no test opens a real app.
+    pub fn with_opener(mut self, opener: impl Into<PathBuf>) -> Self {
+        self.opener = opener.into();
+        self
     }
 }
 
@@ -168,6 +183,14 @@ impl Rex for RexCli {
         timeout: Duration,
     ) -> Result<Box<dyn RexConnection>, RexError> {
         Ok(Box::new(Control::open(socket, timeout)?))
+    }
+
+    fn open_app(&self, app: &Path) -> Result<(), OutsideError> {
+        let call = ProgramCall::new(&self.opener)
+            .arg("-a")
+            .arg(app.display().to_string());
+        super::run_program(&call, None, Some(Duration::from_secs(30)))?.check("open")?;
+        Ok(())
     }
 }
 

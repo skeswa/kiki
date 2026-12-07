@@ -149,7 +149,8 @@ pub fn outside(layout: &Layout) -> Outside {
         }),
         claude_code: Box::new(ClaudeCode::new(layout.program("claude"))),
         codex: Box::new(Codex::new(layout.program("codex"))),
-        rex: Box::new(RexCli::new(layout.program("rex"))),
+        // The fake Rex program also plays macOS's `open`.
+        rex: Box::new(RexCli::new(layout.program("rex")).with_opener(layout.program("rex"))),
         github: Box::new(GhCli::new(layout.program("gh"))),
         clock: Box::new(FakeClock {
             layout: layout.clone(),

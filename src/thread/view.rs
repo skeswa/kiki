@@ -1,0 +1,368 @@
+//! How a thread stands, worked out from its rows and its chain in jj, and
+//! the one JSON shape every command prints for a thread.
+//!
+//! The words come from `docs/reference/book/03-threads.md#states`: a
+//! lifecycle state, any number of conditions, and an agent display state.
+//! The shape is in `docs/reference/book/09-commands.md#output-for-scripts`.
+//!
+//! Most conditions are worked out each time from other rows, so they can
+//! never disagree with them (`docs/reference/book/13-architecture/schema.md#threads`).
+//! Reading changes nothing: jj is read at one exact operation, and no
+//! folder is saved.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, Row as SqlRow};
+use serde_json::{Value, json};
+
+use crate::chain::{self, Chain};
+use crate::config::Settings;
+use crate::failure::Failure;
+use crate::operations::Context;
+use crate::outside::clock::utc_text;
+
+/// One `threads` row, with the columns the commands show.
+#[derive(Debug, Clone)]
+pub struct Row {
+    pub thread_id: String,
+    pub repo_id: String,
+    pub slug: String,
+    pub lifecycle: String,
+    pub arrived_how: Option<String>,
+    pub parent_id: Option<String>,
+    pub created_by: Option<String>,
+    pub mode: String,
+    pub permissions: String,
+    pub harness: String,
+    pub account: String,
+    pub pinned: bool,
+    pub workspace_name: String,
+    pub workspace: PathBuf,
+    pub bookmark: Option<String>,
+    pub synced_base: String,
+    pub tip_commit: Option<String>,
+    pub unfinished: i64,
+    pub unsaved: Vec<String>,
+    pub conflicted: bool,
+    pub diverged: Option<String>,
+    pub rex_session: Option<String>,
+    pub result: Value,
+    pub touched_at: i64,
+    pub created_at: i64,
+}
+
+const COLUMNS: &str = "thread_id, repo_id, slug, lifecycle, arrived_how, parent_id, created_by,
+    mode, permissions, harness, account, pinned, workspace_name, workspace_path, bookmark,
+    synced_base, tip_commit, unfinished, unsaved, conflicted, diverged, rex_session, result,
+    touched_at, created_at";
+
+fn from_sql(row: &SqlRow<'_>) -> rusqlite::Result<Row> {
+    Ok(Row {
+        thread_id: row.get(0)?,
+        repo_id: row.get(1)?,
+        slug: row.get(2)?,
+        lifecycle: row.get(3)?,
+        arrived_how: row.get(4)?,
+        parent_id: row.get(5)?,
+        created_by: row.get(6)?,
+        mode: row.get(7)?,
+        permissions: row.get(8)?,
+        harness: row.get(9)?,
+        account: row.get(10)?,
+        pinned: row.get::<_, i64>(11)? == 1,
+        workspace_name: row.get(12)?,
+        workspace: PathBuf::from(row.get::<_, String>(13)?),
+        bookmark: row.get(14)?,
+        synced_base: row.get(15)?,
+        tip_commit: row.get(16)?,
+        unfinished: row.get(17)?,
+        unsaved: serde_json::from_str(&row.get::<_, String>(18)?).unwrap_or_default(),
+        conflicted: row.get::<_, i64>(19)? == 1,
+        diverged: row.get(20)?,
+        rex_session: row.get(21)?,
+        result: row
+            .get::<_, Option<String>>(22)?
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null),
+        touched_at: row.get(23)?,
+        created_at: row.get(24)?,
+    })
+}
+
+/// One thread's row, by id.
+pub fn row(conn: &Connection, thread_id: &str) -> Result<Option<Row>, Failure> {
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM threads WHERE thread_id = ?1"),
+        [thread_id],
+        from_sql,
+    )
+    .optional()
+    .map_err(db("read a thread"))
+}
+
+/// The threads of one repo, oldest first. Closed threads only if
+/// `with_closed`.
+pub fn rows(conn: &Connection, repo_id: &str, with_closed: bool) -> Result<Vec<Row>, Failure> {
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT {COLUMNS} FROM threads
+             WHERE repo_id = ?1 AND (?2 OR lifecycle <> 'closed')
+             ORDER BY created_at, thread_id"
+        ))
+        .map_err(db("list threads"))?;
+    statement
+        .query_map(rusqlite::params![repo_id, with_closed], from_sql)
+        .map_err(db("list threads"))?
+        .collect::<Result<_, _>>()
+        .map_err(db("list threads"))
+}
+
+/// What the agent is doing, from the thread's newest run.
+#[derive(Debug, Clone)]
+pub struct Agent {
+    /// `idle`, `working`, `finished`, `blocked`, or `stopped`.
+    pub display: &'static str,
+    /// When its newest run last ran a hook.
+    pub last_hook_at: Option<i64>,
+    /// Whether a run is planned or live.
+    pub live: bool,
+}
+
+/// Reads the agent display state (`03-threads.md#agent-display`).
+///
+/// With a live run, its turn decides. A run with no turn reported yet is
+/// `working`, because kiki cannot tell. With no live run, the thread is
+/// `blocked` if its last run crashed, and otherwise `stopped`
+/// (`docs/reference/book/13-architecture/schema.md#sessions`).
+pub fn agent(conn: &Connection, thread_id: &str) -> Result<Agent, Failure> {
+    /// A run's state, turn, end reason, and last hook time.
+    type Run = (String, Option<String>, Option<String>, Option<i64>);
+    let newest: Option<Run> = conn
+        .query_row(
+            "SELECT state, turn, end_reason, last_hook_at FROM sessions
+             WHERE thread_id = ?1 ORDER BY attempt DESC LIMIT 1",
+            [thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(db("read a thread's agent"))?;
+    let Some((state, turn, end_reason, last_hook_at)) = newest else {
+        return Ok(Agent {
+            display: "stopped",
+            last_hook_at: None,
+            live: false,
+        });
+    };
+    let live = matches!(state.as_str(), "planned" | "claimed" | "running");
+    let display = if live {
+        match turn.as_deref() {
+            Some("idle") => "idle",
+            Some("finished") => "finished",
+            Some("blocked") => "blocked",
+            _ => "working",
+        }
+    } else if end_reason.as_deref() == Some("crashed") {
+        "blocked"
+    } else {
+        "stopped"
+    };
+    Ok(Agent {
+        display,
+        last_hook_at,
+        live,
+    })
+}
+
+/// A thread with everything worked out.
+#[derive(Debug, Clone)]
+pub struct View {
+    pub row: Row,
+    pub agent: Agent,
+    /// The parent thread's name, if it has one.
+    pub parent_name: Option<String>,
+    pub chain: Option<Chain>,
+    pub conditions: Vec<&'static str>,
+    pub outcome: Option<&'static str>,
+    pub finished_tip: String,
+    pub finished_revisions: usize,
+    pub unfinished_files: usize,
+    /// The update waiting or running, if any: `(state, to_commit)`.
+    pub update: Option<(String, String)>,
+}
+
+impl View {
+    pub fn name(&self) -> &str {
+        &self.row.slug
+    }
+
+    /// The thread shape that every command prints.
+    pub fn shape(&self) -> Value {
+        let row = &self.row;
+        json!({
+            "thread_id": row.thread_id,
+            "name": row.slug,
+            "parent": row.parent_id,
+            "created_by": row.created_by.clone().unwrap_or_else(|| "owner".to_string()),
+            "lifecycle": row.lifecycle,
+            "arrived_how": row.arrived_how,
+            "conditions": self.conditions,
+            "agent": self.agent.display,
+            "last_hook": self.agent.last_hook_at.map(utc_text),
+            "outcome": self.outcome,
+            "harness": row.harness,
+            "account": row.account,
+            "mode": row.mode,
+            "permissions": row.permissions,
+            "pinned": row.pinned,
+            "workspace": row.workspace,
+            "bookmark": row.bookmark,
+            "finished_tip": self.finished_tip,
+            "synced_base": row.synced_base,
+            "finished_revisions": self.finished_revisions,
+            "unfinished_files": self.unfinished_files,
+            "unsaved_files": row.unsaved,
+        })
+    }
+
+    pub fn has(&self, condition: &str) -> bool {
+        self.conditions.contains(&condition)
+    }
+}
+
+/// Works out one thread's view. `op` is the jj operation to read the
+/// chain at, from what catch-up last saw; without one, or for a thread
+/// with no workspace in jj, the saved rows are used instead.
+pub fn view(
+    cx: &Context<'_>,
+    conn: &Connection,
+    settings: &Settings,
+    root: &Path,
+    op: Option<&str>,
+    row: Row,
+) -> Result<View, Failure> {
+    let agent = agent(conn, &row.thread_id)?;
+    let parent_name = match &row.parent_id {
+        Some(parent) => conn
+            .query_row(
+                "SELECT slug FROM threads WHERE thread_id = ?1",
+                [parent],
+                |found| found.get(0),
+            )
+            .optional()
+            .map_err(db("read a parent"))?,
+        None => None,
+    };
+    let has_workspace = !matches!(row.lifecycle.as_str(), "closed" | "failed" | "creating");
+    let chain = match op {
+        Some(op) if has_workspace => {
+            chain::read(cx, root, op, &row.synced_base, &row.workspace_name).ok()
+        }
+        _ => None,
+    };
+    let update: Option<(String, String)> = conn
+        .query_row(
+            "SELECT state, to_commit FROM base_updates
+             WHERE thread_id = ?1 AND state IN ('waiting','updating','recovery')
+             ORDER BY created_at DESC LIMIT 1",
+            [&row.thread_id],
+            |found| Ok((found.get(0)?, found.get(1)?)),
+        )
+        .optional()
+        .map_err(db("read a thread's updates"))?;
+
+    let (finished_tip, finished_revisions, saved_unfinished) = match &chain {
+        Some(chain) => (
+            chain.tip.clone().unwrap_or_else(|| row.synced_base.clone()),
+            chain.finished,
+            chain.unfinished_files.len(),
+        ),
+        None => (
+            row.tip_commit
+                .clone()
+                .unwrap_or_else(|| row.synced_base.clone()),
+            0,
+            row.unfinished.max(0) as usize,
+        ),
+    };
+    let unfinished_files = saved_unfinished + row.unsaved.len();
+
+    let mut conditions = Vec::new();
+    if unfinished_files > 0 {
+        conditions.push("unfinished");
+    }
+    match update.as_ref().map(|(state, _)| state.as_str()) {
+        Some("waiting") => conditions.push("behind"),
+        Some("updating") => conditions.push("updating"),
+        _ => {}
+    }
+    let conflicted = row.conflicted || chain.as_ref().is_some_and(|chain| chain.conflicted);
+    if conflicted {
+        conditions.push("conflicted");
+    }
+    if row.diverged.is_some() || chain.as_ref().is_some_and(|chain| chain.diverged.is_some()) {
+        conditions.push("diverged");
+    }
+    if update
+        .as_ref()
+        .is_some_and(|(state, _)| state == "recovery")
+    {
+        conditions.push("recovery");
+    }
+    if agent.display == "blocked" {
+        conditions.push("blocked");
+    }
+    // Stale: unlanded and untouched for `[cleanup] stale_after`. A hook
+    // counts as a touch.
+    let touched = row.touched_at.max(agent.last_hook_at.unwrap_or(0));
+    let stale_after = settings.cleanup.stale_after.as_millis() as i64;
+    if matches!(row.lifecycle.as_str(), "active" | "proposed") && cx.now() - touched > stale_after {
+        conditions.push("stale");
+    }
+
+    let turn_ended = row.result.get("last_message").is_some();
+    let outcome = if agent.live && agent.display == "blocked" {
+        Some("blocked")
+    } else if turn_ended && conflicted {
+        Some("conflicted")
+    } else if turn_ended {
+        Some("done")
+    } else {
+        None
+    };
+
+    Ok(View {
+        row,
+        agent,
+        parent_name,
+        chain,
+        conditions,
+        outcome,
+        finished_tip,
+        finished_revisions,
+        unfinished_files,
+        update,
+    })
+}
+
+/// How many agents count toward the agent cap in one repo: every planned
+/// or live run, except in threads that are `proposed` or `arrived`
+/// (`docs/reference/book/04-authority.md#the-agent-cap`).
+pub fn live_agents(conn: &Connection, repo_id: &str) -> Result<i64, Failure> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM sessions s JOIN threads t ON t.thread_id = s.thread_id
+         WHERE t.repo_id = ?1 AND s.state IN ('planned','claimed','running')
+           AND t.lifecycle NOT IN ('proposed','arrived')",
+        [repo_id],
+        |row| row.get(0),
+    )
+    .map_err(db("count live agents"))
+}
+
+fn db(step: &'static str) -> impl Fn(rusqlite::Error) -> Failure {
+    move |error| {
+        Failure::failed(
+            "database",
+            format!("the state database failed to {step}: {error}"),
+        )
+    }
+}

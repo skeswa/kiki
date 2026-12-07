@@ -65,6 +65,15 @@ impl Permissions {
             _ => None,
         }
     }
+
+    /// The word the database and `--permissions` use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Permissions::Ask => "ask",
+            Permissions::Reviewed => "reviewed",
+            Permissions::Unchecked => "unchecked",
+        }
+    }
 }
 
 /// Everything an adapter needs to start one thread's harness.
@@ -189,6 +198,10 @@ pub enum WakeRoute {
 /// One harness, as kiki drives it.
 pub trait Harness: Send + Sync {
     fn kind(&self) -> HarnessKind;
+
+    /// Whether the harness's program can be found, so `kk new` can refuse
+    /// with code 5 before it makes anything.
+    fn installed(&self) -> bool;
 
     /// The environment variable that names an account's folder.
     fn account_variable(&self) -> &'static str;

@@ -58,6 +58,9 @@ fn looking_reads_one_operation_and_changes_nothing() {
             "repo_id": repo_id,
             "path": std::fs::canonicalize(&repo).unwrap(),
             "trunk": expected,
+            "live_agents": 0,
+            "live_agents_limit": 5,
+            "threads": [],
         }] })
     );
     // kk ran jj once, naming one exact operation, without a snapshot.

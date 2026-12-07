@@ -38,6 +38,16 @@
 //! | `wrong_cwd`    | start the program in the home folder                    |
 //! | `keep_running` | reply that it closed, but leave the program running     |
 //!
+//! It also plays macOS's `open -a <app>`, which `kk switch` runs to open
+//! Rex.app. It records each call in `opened.jsonl`. If `open-fails` exists
+//! it fails. If `viewer-on-open.json` exists, its list of viewers becomes
+//! `viewers.json`, as if the app had started and attached.
+//!
+//! `client.list` answers with the viewers in `viewers.json`, a list such
+//! as `[{"client_id": "client:1", "kind": "app", "name": "Rex"}]`.
+//! `client.perform` succeeds for a listed viewer, unless a fault fails it,
+//! as a viewer with Remote Control off would.
+//!
 //! While `$HOME/fakes/rex/reuse-ids` exists, ids restart from 1 on every
 //! server start, as if a restarted server reused them. A number in
 //! `$HOME/fakes/rex/api-revision` makes the server speak that older API
@@ -67,6 +77,7 @@ pub fn main(layout: &Layout) -> ExitCode {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let rest = match words.as_slice() {
         ["--autostart=false", "server", "run", rest @ ..] => rest,
+        ["-a", app] => return open_app(layout, app),
         _ => {
             eprintln!("fake rex: only `rex --autostart=false server run ...` is played");
             return ExitCode::from(2);
@@ -352,6 +363,17 @@ impl Server {
                 Ok(json!({}))
             }
             "session.list_clients" | "client.list" => Ok(json!({"clients": viewers(&self.layout)})),
+            "client.perform" => {
+                let client = text("client_id");
+                let listed = viewers(&self.layout).as_array().is_some_and(|list| {
+                    list.iter()
+                        .any(|viewer| viewer["client_id"] == client.as_str())
+                });
+                if !listed {
+                    return Err(("not_found", format!("no client {client}")));
+                }
+                Ok(json!({}))
+            }
             "session.destroy" => {
                 let id = text("session_id");
                 let removed = {
@@ -611,6 +633,23 @@ fn find_session<'a>(state: &'a State, id: &str) -> Result<&'a Session, Refusal> 
         .iter()
         .find(|session| session.id == id)
         .ok_or(("not_found", format!("no session {id}")))
+}
+
+/// Plays `open -a <app>`. See the module's comment.
+fn open_app(layout: &Layout, app: &str) -> ExitCode {
+    let dir = layout.rex();
+    let _ = std::fs::create_dir_all(&dir);
+    append_line(&dir.join("opened.jsonl"), &json!({"app": app}));
+    if dir.join("open-fails").exists() {
+        eprintln!("fake open: Unable to find application named '{app}'");
+        return ExitCode::from(1);
+    }
+    if let Ok(bytes) = std::fs::read(dir.join("viewer-on-open.json")) {
+        let partial = dir.join(".viewers.partial");
+        let _ = std::fs::write(&partial, bytes);
+        let _ = std::fs::rename(&partial, dir.join("viewers.json"));
+    }
+    ExitCode::SUCCESS
 }
 
 /// Viewers that a test says are attached, from `$HOME/fakes/rex/viewers.json`.

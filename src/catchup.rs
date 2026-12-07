@@ -129,7 +129,11 @@ pub fn catch_up(cx: &Context<'_>, store: &mut Store, scope: &Scope) -> Result<Re
 
 /// Every registered repo, oldest first.
 pub fn repos(store: &Store) -> Result<Vec<Repo>, Failure> {
-    let conn = store.reader();
+    repos_with(store.reader())
+}
+
+/// [`repos`], read through an open connection.
+pub fn repos_with(conn: &rusqlite::Connection) -> Result<Vec<Repo>, Failure> {
     let mut statement = conn
         .prepare(
             "SELECT repo_id, root_path, op_heads_path FROM repos
@@ -204,8 +208,12 @@ pub struct Seen {
 
 /// Reads the `jj_seen` row of a repo.
 pub fn seen(store: &Store, repo_id: &str) -> Result<Seen, Failure> {
-    let row = store
-        .reader()
+    seen_with(store.reader(), repo_id)
+}
+
+/// [`seen`], read through an open connection.
+pub fn seen_with(conn: &rusqlite::Connection, repo_id: &str) -> Result<Seen, Failure> {
+    let row = conn
         .query_row(
             "SELECT counter, op_heads, trunk, problem FROM jj_seen WHERE repo_id = ?1",
             [repo_id],

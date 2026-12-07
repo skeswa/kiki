@@ -1,10 +1,11 @@
 //! `kk-test drive`: runs library steps that no `kk` command reaches yet,
 //! so tests can drive them end to end through the real program.
 //!
-//! The dedicated Rex server and the launcher come before `kk new`,
-//! `kk restart`, and `kk switch`, which will call them (Stage 1, steps 4
-//! to 7 of `docs/reference/book/15-build-sequencing.md`). Until those
-//! commands exist, a test uses:
+//! `kk new` and `kk switch` now call the dedicated Rex server and the
+//! launcher. `kk restart`, which starts an agent again on an existing
+//! thread, does not exist yet (Stage 1 of
+//! `docs/reference/book/15-build-sequencing.md`). Until it does, tests
+//! that start an agent on a thread made by the kit use:
 //!
 //! | Command                                 | What it runs                         |
 //! | --------------------------------------- | ------------------------------------ |

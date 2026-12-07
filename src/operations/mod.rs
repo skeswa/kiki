@@ -154,6 +154,7 @@ pub trait Step: Sync {
 pub fn kind(name: &str) -> Option<&'static dyn OperationKind> {
     match name {
         "cleanup" => Some(&crate::cleanup::CLEANUP),
+        "create" => Some(&crate::thread::create::CREATE),
         _ => None,
     }
 }
@@ -320,7 +321,11 @@ pub fn drive(
             "stuck" => return Ok(Outcome::Stuck),
             _ => {}
         }
-        if op.deadline.is_some_and(|deadline| deadline > cx.now()) {
+        // A deadline still to come means someone is waiting on this
+        // operation, such as `kk new` waiting for its agent to report in.
+        // Catch-up leaves it to them until then. The command that began it
+        // goes on.
+        if mode == Mode::Recover && op.deadline.is_some_and(|deadline| deadline > cx.now()) {
             return Ok(Outcome::Waiting);
         }
         let Some(kind) = kind(&op.kind) else {
@@ -341,6 +346,12 @@ pub fn drive(
         }
 
         if mode == Mode::Recover && !past_point(kind, &steps) {
+            // The point itself may have begun before the crash, and may
+            // have happened. Ask the world first, so an agent that did
+            // report in is not undone.
+            if confirm_point(cx, store, kind, &op, &steps)? {
+                continue;
+            }
             // Interrupted before the point: undo, as the book's
             // "Forward or back" table says.
             set_state(cx, store, &op, "running", "undoing", None)?;
@@ -371,6 +382,39 @@ fn past_point(kind: &dyn OperationKind, steps: &[StepRow]) -> bool {
     steps
         .iter()
         .any(|step| step.kind == name && states.contains(&step.state.as_str()))
+}
+
+/// For an operation whose point is a step being done
+/// ([`Point::StepDone`]): if that step began and its effect happened,
+/// marks it done and returns true. Then the operation is past its point
+/// and goes forward.
+fn confirm_point(
+    cx: &Context<'_>,
+    store: &mut Store,
+    kind: &dyn OperationKind,
+    op: &OperationRow,
+    steps: &[StepRow],
+) -> Result<bool, Failure> {
+    let Point::StepDone(name) = kind.point() else {
+        return Ok(false);
+    };
+    let Some(row) = steps
+        .iter()
+        .find(|step| step.kind == name && step.state == "started")
+    else {
+        return Ok(false);
+    };
+    let Some(step) = kind.step(&row.kind) else {
+        return Ok(false);
+    };
+    let before = row.before.clone().unwrap_or_else(|| json!({}));
+    match step.check(cx, op, &before) {
+        Ok(Some(result)) => {
+            mark_done(store, op, row, &result)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 /// Runs one step forward: saves "started", does it, saves "done". A step

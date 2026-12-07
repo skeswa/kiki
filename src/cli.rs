@@ -19,8 +19,11 @@ use crate::store::Store;
 
 mod account;
 mod confirm;
+mod events;
 mod repo;
 mod settings;
+mod switch;
+mod threads;
 
 #[derive(Parser)]
 #[command(
@@ -39,8 +42,79 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Make a thread and start its agent.
+    New {
+        /// The thread's name, which is also its bookmark's. Without one,
+        /// kiki picks `unnamed-` and four letters.
+        name: Option<String>,
+        /// The agent's first prompt.
+        #[arg(short = 'm', long = "message")]
+        message: Option<String>,
+        /// What the thread starts on: `trunk`, or a thread. Only `trunk`
+        /// works in this build.
+        #[arg(long)]
+        base: Option<String>,
+        /// Keep the thread from cleanup.
+        #[arg(long)]
+        pin: bool,
+        /// `claude-code` or `codex`.
+        #[arg(long)]
+        harness: Option<String>,
+        /// The account to run the agent under.
+        #[arg(long)]
+        account: Option<String>,
+        /// `autonomous` or `guarded`.
+        #[arg(long)]
+        mode: Option<String>,
+        /// `ask`, `reviewed`, or `unchecked`.
+        #[arg(long)]
+        permissions: Option<String>,
+        /// Start the agent even when the live-agent cap is reached.
+        #[arg(long)]
+        over_limit: bool,
+    },
+
     /// List threads as a tree, each child under its parent.
-    Ls,
+    Ls {
+        /// Add closed threads.
+        #[arg(long)]
+        all: bool,
+        /// List every repo, from anywhere.
+        #[arg(long)]
+        all_repos: bool,
+    },
+
+    /// Show one thread in detail, or the repo when no thread is meant.
+    Status {
+        /// A thread's name or id. The default is the current thread.
+        thread: Option<String>,
+    },
+
+    /// Show a thread's revisions, then trunk.
+    Log {
+        /// A thread's name or id. The default is the current thread.
+        thread: Option<String>,
+    },
+
+    /// Print kiki's events, oldest first.
+    Events {
+        /// Only this thread's events.
+        #[arg(long)]
+        thread: Option<String>,
+        /// Only events after this `seq` number.
+        #[arg(long)]
+        since: Option<i64>,
+        /// Keep printing new events as they happen.
+        #[arg(long)]
+        follow: bool,
+    },
+
+    /// Show a thread's terminals in Rex.app, opening the app if needed.
+    #[command(visible_alias = "attach")]
+    Switch {
+        /// A thread's name or id. The default is the current thread.
+        thread: Option<String>,
+    },
 
     /// Tell kiki to manage the jj repo in the current folder.
     Init,
@@ -170,7 +244,40 @@ pub fn run(outside: Outside) -> ExitCode {
     let result = match cli.command {
         // With no command, `kk` will open the TUI (issue #35). Until then it
         // does what it does with no terminal: it prints `kk ls`.
-        None | Some(Command::Ls) => ls(&outside),
+        None => threads::ls(&outside, false, false),
+        Some(Command::Ls { all, all_repos }) => threads::ls(&outside, all, all_repos),
+        Some(Command::New {
+            name,
+            message,
+            base,
+            pin,
+            harness,
+            account,
+            mode,
+            permissions,
+            over_limit,
+        }) => threads::new(
+            &outside,
+            &crate::thread::create::Request {
+                name,
+                prompt: message,
+                base,
+                pin,
+                harness,
+                account,
+                mode,
+                permissions,
+                over_limit,
+            },
+        ),
+        Some(Command::Status { thread }) => threads::status(&outside, thread.as_deref()),
+        Some(Command::Log { thread }) => threads::log(&outside, thread.as_deref()),
+        Some(Command::Events {
+            thread,
+            since,
+            follow,
+        }) => events::events(&outside, cli.json, thread.as_deref(), since, follow),
+        Some(Command::Switch { thread }) => switch::switch(&outside, thread.as_deref()),
         Some(Command::Init) => repo::init(&outside),
         Some(Command::Repo { command }) => match command {
             RepoCommand::Ls => repo::ls(&outside),
@@ -222,38 +329,14 @@ struct Output {
     text: String,
 }
 
-fn ls(outside: &Outside) -> Result<Output, Failure> {
-    let Started { store, cwd, .. } = begin(outside)?;
-    let repos = catchup::repos_for(&store, &cwd)?;
-    if repos.is_empty() {
-        return Ok(Output {
-            json: json!({ "repos": [] }),
-            text: "No repos yet. Run `kk init` in a jj repository.".to_string(),
-        });
+impl Output {
+    /// For a command that printed as it went, such as `kk events`.
+    fn nothing() -> Output {
+        Output {
+            json: serde_json::Value::Null,
+            text: String::new(),
+        }
     }
-    // Threads join this list with `kk ls` itself (Stage 1, step 6).
-    let mut listed = Vec::new();
-    let mut text = Vec::new();
-    for repo in &repos {
-        let trunk = catchup::seen(&store, &repo.repo_id)?.trunk;
-        let name = repo.root_path.file_name().map_or_else(
-            || repo.root_path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        let short = trunk
-            .as_deref()
-            .map_or("unknown", |trunk| &trunk[..trunk.len().min(8)]);
-        text.push(format!("{name}  trunk {short}"));
-        listed.push(json!({
-            "repo_id": repo.repo_id,
-            "path": repo.root_path,
-            "trunk": trunk,
-        }));
-    }
-    Ok(Output {
-        json: json!({ "repos": listed }),
-        text: text.join("\n"),
-    })
 }
 
 /// What every command does first: open the state database and catch up.
@@ -371,6 +454,9 @@ fn read_hook_input() -> Vec<u8> {
 }
 
 fn print(as_json: bool, output: &Output) {
+    if output.json.is_null() && output.text.is_empty() {
+        return;
+    }
     let mut stdout = std::io::stdout().lock();
     // A closed pipe, as in `kk ls | head -0`, is not worth a second error.
     let _ = if as_json {

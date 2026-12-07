@@ -456,6 +456,21 @@ pub fn spawn_detached(
     command.spawn().map_err(|error| spawn_error(&name, error))
 }
 
+/// Whether `program` names a file that can be run: a path, or a bare name
+/// found on `PATH`.
+pub fn program_exists(program: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let runnable = |path: &Path| {
+        path.metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    };
+    if program.components().count() > 1 {
+        return runnable(program);
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| runnable(&dir.join(program))))
+}
+
 /// Waits for a detached child on a thread, so it is cleared away when it
 /// ends.
 pub fn reap_later(mut child: std::process::Child) {

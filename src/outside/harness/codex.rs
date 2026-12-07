@@ -50,6 +50,10 @@ impl Codex {
 }
 
 impl Harness for Codex {
+    fn installed(&self) -> bool {
+        crate::outside::program_exists(&self.program)
+    }
+
     fn kind(&self) -> HarnessKind {
         HarnessKind::Codex
     }
