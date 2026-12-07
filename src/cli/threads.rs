@@ -501,7 +501,14 @@ fn repo_status(cx: &Context<'_>, conn: &Connection, repo: &Repo) -> Result<Outpu
         .map_err(db("read stuck operations"))?;
     attention.extend(stuck);
 
-    let mut text = vec![lines[0].clone(), "  watcher   not running".to_string()];
+    let watcher = crate::watch::status(cx, conn)?;
+    let mut text = vec![
+        lines[0].clone(),
+        format!(
+            "  watcher   {}",
+            crate::watch::status_text(&watcher, cx.now())
+        ),
+    ];
     if attention.is_empty() {
         text.push("  attention none".to_string());
     }
@@ -515,7 +522,7 @@ fn repo_status(cx: &Context<'_>, conn: &Connection, repo: &Repo) -> Result<Outpu
     Ok(Output {
         json: json!({
             "repo": repo_json,
-            "watcher": { "running": false },
+            "watcher": super::watch::status_json(&watcher),
             "attention": attention,
         }),
         text: text.join("\n"),

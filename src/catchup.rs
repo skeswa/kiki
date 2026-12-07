@@ -14,8 +14,8 @@
 //!    transaction.
 //! 4. Finish or undo interrupted work ([`crate::operations::recover`]).
 //! 5. Start work that is due, if this caller may. Nothing is due-able yet.
-//! 6. Start the watcher if it is missing. Not built yet: `kk watch` comes
-//!    in Stage 1, step 8.
+//! 6. Start the watcher if it is missing ([`crate::watch::start_if_missing`]).
+//!    Only a command or a hook does this; the watcher is already running.
 //!
 //! Catch-up is safe to repeat. A problem with one repo or thread never
 //! stops the rest; it becomes a warning in the [`Report`].
@@ -64,8 +64,25 @@ pub struct Repo {
     pub op_heads_path: PathBuf,
 }
 
-/// Runs catch-up for `scope`.
+/// Runs catch-up for `scope`, then starts the watcher if a command or hook
+/// finds it missing.
 pub fn catch_up(cx: &Context<'_>, store: &mut Store, scope: &Scope) -> Result<Report, Failure> {
+    let report = catch_up_only(cx, store, scope)?;
+    if !matches!(scope, Scope::Watcher) {
+        crate::watch::start_if_missing(cx);
+    }
+    Ok(report)
+}
+
+/// Catch-up without its last step: it never starts the watcher.
+/// `kk watch --status` and `--stop` use it, so asking about the watcher,
+/// or stopping it, does not start a new one
+/// (`docs/reference/book/09-commands.md#kk-watch`).
+pub fn catch_up_only(
+    cx: &Context<'_>,
+    store: &mut Store,
+    scope: &Scope,
+) -> Result<Report, Failure> {
     let mut report = Report::default();
     let (repos, within) = match scope {
         Scope::Command { cwd } => {

@@ -117,6 +117,86 @@ impl Store {
     pub fn reader(&self) -> &Connection {
         &self.conn
     }
+
+    /// A number that changes when another connection saves a change.
+    /// This connection's own writes leave it alone, so the watcher can
+    /// tell its own writes from everyone else's.
+    /// <https://www.sqlite.org/pragma.html#pragma_data_version>
+    pub fn data_version(&self) -> Result<i64, Failure> {
+        self.conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .map_err(db("read its data version"))
+    }
+}
+
+/// Reads one value from the `meta` table.
+pub fn meta(conn: &Connection, key: &str) -> Result<Option<String>, Failure> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+        row.get(0)
+    })
+    .optional()
+    .map_err(db("read the meta table"))
+}
+
+/// Saves one value in the `meta` table, inside a write.
+pub fn set_meta(tx: &Transaction<'_>, key: &str, value: &str) -> Result<(), Failure> {
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )
+    .map_err(db("save to the meta table"))?;
+    Ok(())
+}
+
+/// One saved event, as `kk events --json` prints it. A notification
+/// command gets the same object.
+#[derive(Debug, Clone)]
+pub struct SavedEvent {
+    pub seq: i64,
+    pub at: i64,
+    pub repo_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub actor: String,
+    pub kind: String,
+    pub level: String,
+    pub detail: serde_json::Value,
+}
+
+impl SavedEvent {
+    /// The columns [`SavedEvent::from_row`] reads, in order, from `events`
+    /// named `e`.
+    pub const COLUMNS: &'static str =
+        "e.seq, e.at, e.repo_id, e.thread_id, e.actor, e.kind, e.level, e.detail";
+
+    /// Reads the first eight columns of a row selected with
+    /// [`SavedEvent::COLUMNS`].
+    pub fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SavedEvent> {
+        Ok(SavedEvent {
+            seq: row.get(0)?,
+            at: row.get(1)?,
+            repo_id: row.get(2)?,
+            thread_id: row.get(3)?,
+            actor: row.get(4)?,
+            kind: row.get(5)?,
+            level: row.get(6)?,
+            detail: serde_json::from_str(&row.get::<_, String>(7)?)
+                .unwrap_or(serde_json::Value::Null),
+        })
+    }
+
+    /// The object `kk events --json` prints.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "seq": self.seq,
+            "time": crate::outside::clock::utc_text(self.at),
+            "repo_id": self.repo_id,
+            "thread_id": self.thread_id,
+            "actor": self.actor,
+            "kind": self.kind,
+            "detail": self.detail,
+        })
+    }
 }
 
 /// A new id for a row, as text. Ids are [UUIDs] of version 7, which begin
