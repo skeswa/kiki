@@ -153,6 +153,8 @@ A program that fails in its first quarter second leaves its terminal open with t
 
 `client.perform` works only if the app's Remote Control setting is on. It is off by default (manual).
 
+**On a home Mac**, nobody sits at the screen, and you reach it over [SSH](../appendix-a-glossary.md#ext-ssh). The plan is to see its terminals in Rex.app on the laptop, connected to that Mac's dedicated server through Rex's own list of hosts. The owner called this probable, not final ([D-0029](https://github.com/skeswa/kiki/blob/main/journal/decisions/0029-run-v1-on-three-macs.md)). None of it is tested; [home Mac probe](../15-build-sequencing.md#home-mac-probes) M3 comes first. Until then, `kk switch` over SSH finds no viewer and prints the session's label.
+
 Nothing else needs a viewer. A thread with no running [agent](../appendix-a-glossary.md#ext-agent) still has its session, and `kk switch` names [`kk restart`](../09-commands.md#kk-restart).
 
 **Is someone looking?** A [wake](../appendix-a-glossary.md#wake) that must restart the [harness](../appendix-a-glossary.md#harness) waits while Rex.app shows that terminal, up to [`[wake] restart_after`](../11-configuration.md#notes-and-wakes). A viewed terminal has an owner, and an unviewed one had none (measured with a test client, not with Rex.app). If kiki cannot tell, it waits the full time.
@@ -229,7 +231,7 @@ The stream probe of the same day also measured typing, resizing, and reading a s
 - A [process](../appendix-a-glossary.md#ext-process) keeps its start time when `kk launch` replaces itself, and `kk` can read start times, arguments, and current folders of your processes on macOS.
 - A block closed with "undo" in Rex.app keeps running, hidden, for about a minute (server document). Whether `session.list_blocks` shows it is unknown. Steps 3 to 5 of [ending](#ending-a-terminal) do not depend on it.
 - A terminal on this server can reach the [Keychain](../appendix-a-glossary.md#ext-keychain), where [Claude Code](../appendix-a-glossary.md#claude-code) keeps its login. A home Mac has nobody at its screen, so this must hold there; see the [account probes](../15-build-sequencing.md#account-probes).
-- Rex.app on one Mac can show the dedicated server of another. Rex keeps a list of other servers, which it calls hosts (read from the help of `rex hosts`). Nothing more is known.
+- Rex.app on the laptop can show, and type into, a terminal of the dedicated server on a home Mac. Rex keeps a list of other servers, which it calls hosts (read from the help of `rex hosts`). Nothing more is known.
 - A newer Rex may have request keys.
 
 If the first two fail, kiki builds its own terminal client, as [D-0018](https://github.com/skeswa/kiki/blob/main/journal/decisions/0018-use-rex-as-terminal-runtime.md) planned. It does not go back to [tmux](../appendix-a-glossary.md#ext-tmux).

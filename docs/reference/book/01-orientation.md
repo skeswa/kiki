@@ -101,7 +101,7 @@ Build [Stage 1](15-build-sequencing.md#stage-1-one-hosted-thread):
 - Find [unsaved files](02-invariants.md#unsaved-files), which jj will not save, such as very large new ones. A thread that has one cannot be closed, folded, or cleaned up.
 - Run the [watcher](appendix-a-glossary.md#watcher) and send [notifications](12-observability.md#notifications).
 - Give scripts [`--json` output](09-commands.md#output-for-scripts), fixed [exit codes](09-commands.md#exit-codes), [`kk events`](09-commands.md#kk-events), and no questions when there is no terminal.
-- Run on each of your Macs by itself. Each Mac has its own [database](appendix-a-glossary.md#ext-sqlite), threads, terminals, and logins, and knows nothing of the others. A home Mac must work with nobody at its screen: you reach it over [SSH](appendix-a-glossary.md#ext-ssh), start threads, and log out (not yet tested; see the [home Mac probes](15-build-sequencing.md#home-mac-probes)).
+- Run on each of your Macs by itself. Each Mac has its own [database](appendix-a-glossary.md#ext-sqlite), threads, terminals, and logins, and knows nothing of the others. A home Mac must work with nobody at its screen: you reach it over [SSH](appendix-a-glossary.md#ext-ssh), start threads, and log out. You see its terminals in [Rex.app](appendix-a-glossary.md#rex-app) on the laptop (not yet tested; see the [home Mac probes](15-build-sequencing.md#home-mac-probes)).
 
 ### Keep threads up to date
 
