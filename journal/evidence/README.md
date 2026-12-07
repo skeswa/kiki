@@ -35,3 +35,4 @@ The [research tools index](../tools/README.md) links the corresponding probes.
 | 2026-11-30 | [jj, Codex sandbox, and startup probes](design-interview/2026-11-30/README.md) | [2026-11-30 design interview](../investigations/2026/2026-11-30-design-interview.md) |
 | 2026-11-30 | [Claude Code, Codex, and jj runs for the cascade observations](cascade-probe/2026-11-30/README.md) | [2026-11-30 cascade probe](../investigations/2026/2026-11-30-cascade-probe.md) |
 | 2026-12-07 | [Quotes from the Claude Code and Codex documentation about logins and usage limits](harness-accounts/2026-12-07/README.md) | [2026-12-07 harness accounts](../investigations/2026/2026-12-07-harness-accounts.md) |
+| 2026-12-07 | [Release `kk hook` with nothing to do: 3 runs of 40, against the 100 ms / 300 ms budget](hook-budget/2026-12-07/README.md) | [2026-12-07 hook time budget](../investigations/2026/2026-12-07-hook-budget.md) |
