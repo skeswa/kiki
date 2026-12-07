@@ -2,10 +2,9 @@
 //! so tests can drive them end to end through the real program.
 //!
 //! `kk new` and `kk switch` now call the dedicated Rex server and the
-//! launcher. `kk restart`, which starts an agent again on an existing
-//! thread, does not exist yet (Stage 1 of
-//! `docs/reference/book/15-build-sequencing.md`). Until it does, tests
-//! that start an agent on a thread made by the kit use:
+//! launcher. `kk restart` starts an agent again, but only to resume a
+//! conversation, and a thread made by the kit has none. So tests that
+//! start a first agent on such a thread use:
 //!
 //! | Command                                 | What it runs                         |
 //! | --------------------------------------- | ------------------------------------ |

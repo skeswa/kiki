@@ -58,3 +58,33 @@ pub(crate) fn plan_changed(new_plan: &str) -> Failure {
         ),
     )
 }
+
+/// Shows `plan`, then asks for one of `choices` by name, and returns it.
+/// Anything else, or the end of the input, is `None`. With no terminal on
+/// standard input it refuses with exit code 3, naming `--choose`.
+pub(crate) fn choose(plan: &str, choices: &[&str]) -> Result<Option<String>, Failure> {
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        return Err(Failure::new(
+            3,
+            "needs_terminal",
+            format!(
+                "{plan}\nthis needs your choice at a terminal, and there is none. \
+                 Pass --choose <choice> to choose"
+            ),
+        ));
+    }
+    let mut stderr = std::io::stderr().lock();
+    let _ = write!(stderr, "{plan}\nChoice: ");
+    let _ = stderr.flush();
+    drop(stderr);
+    let mut answer = String::new();
+    if stdin.lock().read_line(&mut answer).is_err() {
+        return Ok(None);
+    }
+    let answer = answer.trim();
+    Ok(choices
+        .iter()
+        .find(|choice| **choice == answer)
+        .map(|choice| choice.to_string()))
+}

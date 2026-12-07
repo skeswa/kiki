@@ -124,6 +124,20 @@ pub fn catch_up(cx: &Context<'_>, store: &mut Store, scope: &Scope) -> Result<Re
             "operation {operation_id} is stuck: {message}; run `kk repair`"
         ));
     }
+
+    // The trash: delete entries past their day, and keep and report those
+    // that changed after they were moved there.
+    let ids: Vec<String> = repos.iter().map(|repo| repo.repo_id.clone()).collect();
+    let in_repos = match within {
+        Within::Everywhere => None,
+        _ => Some(ids.as_slice()),
+    };
+    match crate::cleanup::trash::look(cx, store, in_repos) {
+        Ok(warnings) => report.warnings.extend(warnings),
+        Err(failure) => report
+            .warnings
+            .push(format!("could not look at the trash: {}", failure.message)),
+    }
     Ok(report)
 }
 

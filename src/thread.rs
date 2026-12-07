@@ -5,13 +5,19 @@
 //! agent once ([`launch`]), choosing its account ([`accounts`]), recording
 //! what its hooks report ([`hooks`]), finding unsaved files ([`unsaved`]),
 //! creating a root thread ([`create`]), working out how a thread stands
-//! ([`view`]), and which thread a command means ([`which`]).
-//! Closing and the rest come in later steps of Stage 1.
+//! ([`view`]), which thread a command means ([`which`]), closing
+//! ([`close`]), ending terminals ([`ending`]), reopening ([`reopen`]),
+//! restarting an agent ([`restart`]), and repair ([`repair`]).
 
 pub mod accounts;
+pub mod close;
 pub mod create;
+pub mod ending;
 pub mod hooks;
 pub mod launch;
+pub mod reopen;
+pub mod repair;
+pub mod restart;
 pub mod rex_server;
 pub mod unsaved;
 pub mod view;

@@ -1,0 +1,410 @@
+//! `kk close`, `kk reopen`, `kk restart`, `kk repair`, and `kk trash`: the
+//! commands that end, bring back, and mend threads. The rules are in
+//! `docs/reference/book/09-commands.md`, and the work is done in
+//! [`crate::thread`] and [`crate::cleanup`].
+
+use serde_json::json;
+
+use super::{Output, Started, begin, confirm, tilde};
+use crate::caller;
+use crate::cleanup::{restore, trash};
+use crate::failure::Failure;
+use crate::operations::{self, Outcome};
+use crate::outside::Outside;
+use crate::outside::clock::utc_text;
+use crate::thread::close::{self, Request};
+
+/// `kk close`.
+pub(super) fn close(outside: &Outside, request: &Request) -> Result<Output, Failure> {
+    let Started { cx, mut store, cwd } = begin(outside)?;
+    let mut ask =
+        |plan: &str, question: &str, flag: Option<&str>| confirm::ask(plan, question, flag);
+    let closed = close::close(&cx, &mut store, &cwd, request, &mut ask)?;
+    super::warn(&closed.warnings);
+    let mut lines = vec![match closed.how.as_str() {
+        "kept" => format!(
+            "kept      {} finished revision(s){}",
+            closed.kept.len(),
+            closed
+                .bookmark
+                .as_ref()
+                .map_or_else(String::new, |b| format!(" and bookmark {b}"))
+        ),
+        "unfinished_only" => format!(
+            "kept      {} unfinished revision(s) in jj",
+            closed.unfinished.len()
+        ),
+        "arrived" => "closed    its work is on trunk".to_string(),
+        _ => "closed    it had no changes".to_string(),
+    }];
+    if closed.how == "kept" && !closed.unfinished.is_empty() {
+        lines.push(format!(
+            "kept      {} unfinished revision(s) in jj",
+            closed.unfinished.len()
+        ));
+    }
+    if let Some(path) = &closed.trash_path {
+        let until = closed
+            .delete_after
+            .map(|day| format!(" (until {})", &utc_text(day)[..10]))
+            .unwrap_or_default();
+        lines.push(format!("trash     {}{until}", tilde(path)));
+    }
+    Ok(Output {
+        json: json!({
+            "thread_id": closed.thread_id,
+            "name": closed.name,
+            "lifecycle": "closed",
+            "how": closed.how,
+            "kept": closed.kept,
+            "unfinished": closed.unfinished,
+            "bookmark": closed.bookmark,
+            "trash_path": closed.trash_path,
+            "delete_after": closed.delete_after.map(utc_text),
+        }),
+        text: lines.join("\n"),
+    })
+}
+
+/// `kk reopen`.
+pub(super) fn reopen(outside: &Outside, thread: &str, over_limit: bool) -> Result<Output, Failure> {
+    let Started { cx, mut store, cwd } = begin(outside)?;
+    let done = crate::thread::reopen::reopen(&cx, &mut store, &cwd, thread, over_limit)?;
+    super::warn(&done.warnings);
+    let mut lines = vec![format!(
+        "reopened  {} at {}\n  {}",
+        done.name,
+        close::short(&done.start),
+        tilde(&done.workspace)
+    )];
+    if !done.copied.is_empty() {
+        lines.push(format!(
+            "copied    {} ignored file(s) back from the trash",
+            done.copied.len()
+        ));
+    }
+    if !done.kept.is_empty() {
+        let ids: Vec<&str> = done.kept.iter().map(|id| close::short(id)).collect();
+        lines.push(format!("old       revisions {}", ids.join(", ")));
+    }
+    lines.push(format!("Show it: kk switch {}", done.name));
+    Ok(Output {
+        json: json!({
+            "thread_id": done.thread_id,
+            "name": done.name,
+            "lifecycle": "active",
+            "workspace": done.workspace,
+            "start": done.start,
+            "closed_how": done.how,
+            "old_kept": done.kept,
+            "old_unfinished": done.unfinished,
+            "copied": done.copied,
+        }),
+        text: lines.join("\n"),
+    })
+}
+
+/// `kk restart`, for one thread or with `--all`.
+pub(super) fn restart(
+    outside: &Outside,
+    thread: Option<&str>,
+    all: bool,
+    account: Option<&str>,
+    over_limit: bool,
+) -> Result<Output, Failure> {
+    use crate::thread::restart;
+    let Started { cx, mut store, cwd } = begin(outside)?;
+    if !all {
+        let done = restart::restart(&cx, &mut store, &cwd, thread, account, over_limit)?;
+        super::warn(&done.warnings);
+        return Ok(Output {
+            json: json!({ "thread_id": done.thread_id, "name": done.name, "account": done.account }),
+            text: format!("restarted {} under account {}", done.name, done.account),
+        });
+    }
+    let done = restart::restart_all(&cx, &mut store, account, over_limit)?;
+    for one in &done.restarted {
+        super::warn(&one.warnings);
+    }
+    let names: Vec<&str> = done.restarted.iter().map(|one| one.name.as_str()).collect();
+    let mut lines = vec![if names.is_empty() {
+        "restarted none".to_string()
+    } else {
+        format!("restarted {}", names.join(", "))
+    }];
+    for (name, why) in &done.failed {
+        lines.push(format!("failed    {name}: {why}"));
+    }
+    if !done.left.is_empty() {
+        lines.push(format!(
+            "left      {} (the agent cap is reached)",
+            done.left.join(", ")
+        ));
+        return Err(Failure::new(4, "agent_cap", lines.join("\n"))
+            .with_next("kk restart --all --over-limit"));
+    }
+    if !done.failed.is_empty() {
+        return Err(Failure::failed("restart_failed", lines.join("\n")));
+    }
+    Ok(Output {
+        json: json!({ "restarted": names, "left": done.left }),
+        text: lines.join("\n"),
+    })
+}
+
+/// `kk repair`: lists, asks, or takes the chosen choice.
+pub(super) fn repair(
+    outside: &Outside,
+    json_out: bool,
+    thread: Option<&str>,
+    choose: Option<&str>,
+) -> Result<Output, Failure> {
+    use crate::thread::{repair, which};
+    let Started { cx, mut store, cwd } = begin(outside)?;
+    let repos = match crate::catchup::repos_for(&store, &cwd)? {
+        here if !here.is_empty() => here,
+        _ => crate::catchup::repos(&store)?,
+    };
+    let thread_id = match thread {
+        Some(word) => Some(which::one(&store, Some(word), &cwd, "kk repair")?),
+        None => None,
+    };
+    let found = repair::problems(&store, &repos, thread_id.as_deref())?;
+    let listing = |found: &[repair::Problem]| -> String {
+        if found.is_empty() {
+            "no problems found".to_string()
+        } else {
+            found
+                .iter()
+                .map(repair::Problem::text)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    };
+    let shapes = |found: &[repair::Problem]| json!({ "problems": found.iter().map(repair::Problem::shape).collect::<Vec<_>>() });
+    let Some(thread_id) = thread_id else {
+        if choose.is_some() {
+            return Err(Failure::new(2, "needs_thread", "--choose needs a thread"));
+        }
+        return Ok(Output {
+            json: shapes(&found),
+            text: listing(&found),
+        });
+    };
+    let choice = match choose {
+        Some(choice) => choice.to_string(),
+        None => {
+            let names: Vec<&str> = found
+                .iter()
+                .flat_map(|problem| problem.choices.iter().map(|choice| choice.name))
+                .collect();
+            if names.is_empty() {
+                return Ok(Output {
+                    json: shapes(&found),
+                    text: listing(&found),
+                });
+            }
+            if json_out {
+                return Err(Failure::new(
+                    3,
+                    "needs_terminal",
+                    "pass --choose <choice> with --json",
+                ));
+            }
+            match confirm::choose(&listing(&found), &names)? {
+                Some(choice) => choice,
+                None => return Err(confirm::declined()),
+            }
+        }
+    };
+    let applied = repair::apply(&cx, &mut store, &repos, &thread_id, &choice)?;
+    Ok(Output {
+        json: json!({
+            "problem": applied.problem.shape(),
+            "choice": applied.choice,
+            "message": applied.message,
+        }),
+        text: format!("{}: {}", applied.choice, applied.message),
+    })
+}
+
+/// `kk trash ls`: every entry, oldest first.
+pub(super) fn trash_ls(outside: &Outside) -> Result<Output, Failure> {
+    caller::require_owner("kk trash")?;
+    let Started { store, .. } = begin(outside)?;
+    let entries = trash::entries(store.reader(), None)?;
+    let mut lines = vec!["ENTRY     THREAD          SIZE      DELETED ON".to_string()];
+    let mut shapes = Vec::new();
+    for entry in &entries {
+        let bytes = trash::size(&entry.trash_path);
+        let day = if entry.late_edit.is_some() {
+            "late edit".to_string()
+        } else {
+            entry
+                .delete_after
+                .map_or_else(String::new, |day| utc_text(day)[..10].to_string())
+        };
+        lines.push(format!(
+            "{:<9} {:<15} {:<9} {day}",
+            entry.short(),
+            entry.thread_name,
+            human_size(bytes)
+        ));
+        shapes.push(json!({
+            "entry": entry.short(),
+            "entry_id": entry.entry_id,
+            "thread_id": entry.thread_id,
+            "thread": entry.thread_name,
+            "original_path": entry.original_path,
+            "trash_path": entry.trash_path,
+            "bytes": bytes,
+            "state": entry.state,
+            "late_edit": entry.late_edit,
+            "moved_at": entry.moved_at.map(utc_text),
+            "delete_after": entry.delete_after.map(utc_text),
+        }));
+    }
+    if entries.is_empty() {
+        lines = vec!["the trash is empty".to_string()];
+    }
+    Ok(Output {
+        json: json!({ "entries": shapes }),
+        text: lines.join("\n"),
+    })
+}
+
+/// `kk trash restore <entry>`: moves a folder back to its old path, as a
+/// plain folder.
+pub(super) fn trash_restore(outside: &Outside, word: &str) -> Result<Output, Failure> {
+    caller::require_owner("kk trash restore")?;
+    let Started { cx, mut store, .. } = begin(outside)?;
+    let entry = trash::find(store.reader(), word)?;
+    if entry.state != "held" {
+        return Err(Failure::new(
+            4,
+            "entry_busy",
+            format!("trash entry {word} is {}", entry.state),
+        ));
+    }
+    if entry.original_path.symlink_metadata().is_ok() {
+        return Err(Failure::new(
+            4,
+            "path_taken",
+            format!(
+                "{} is taken, so the folder stays in the trash",
+                tilde(&entry.original_path)
+            ),
+        ));
+    }
+    let to = entry.original_path.clone();
+    let actor = crate::thread::create::caller_name();
+    let now = cx.now();
+    let operation_id = store.write(|tx| restore::begin(tx, &entry, &to, &actor, now))?;
+    let mut held = operations::locks::Held::new(&cx.locks);
+    let depth = operations::depth(&store, &entry.thread_id)?;
+    close::lock_thread(&mut held, &entry.thread_id, depth)?;
+    match operations::drive(
+        &cx,
+        &mut store,
+        &operation_id,
+        &mut held,
+        operations::Mode::Live,
+    )? {
+        Outcome::Done => {}
+        Outcome::Failed(failure) => return Err(failure),
+        _ => {
+            let error: Option<String> = store
+                .reader()
+                .query_row(
+                    "SELECT error FROM operations WHERE operation_id = ?1",
+                    [&operation_id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| Failure::failed("database", error.to_string()))?;
+            return Err(Failure::new(
+                4,
+                "restore_failed",
+                format!("the folder was not restored: {}", error.unwrap_or_default()),
+            ));
+        }
+    }
+    Ok(Output {
+        json: json!({ "entry_id": entry.entry_id, "path": to }),
+        text: format!(
+            "restored  {} to {}, as a plain folder. kk reopen {} makes it a thread again",
+            entry.short(),
+            tilde(&to),
+            entry.thread_name
+        ),
+    })
+}
+
+/// `kk trash empty`: deletes every entry now, after it asks.
+pub(super) fn trash_empty(outside: &Outside) -> Result<Output, Failure> {
+    caller::require_owner("kk trash empty")?;
+    let Started { cx, mut store, .. } = begin(outside)?;
+    let shown = empty_plan(&trash::entries(store.reader(), None)?);
+    let Some(plan) = shown else {
+        return Ok(Output {
+            json: json!({ "deleted": [] }),
+            text: "the trash is empty".to_string(),
+        });
+    };
+    if !confirm::ask(&plan, "Delete them all now?", None)? {
+        return Err(confirm::declined());
+    }
+    let entries = trash::entries(store.reader(), None)?;
+    let again = empty_plan(&entries);
+    if again.as_deref() != Some(plan.as_str()) {
+        return Err(confirm::plan_changed(&again.unwrap_or_default()));
+    }
+    let mut deleted = Vec::new();
+    for entry in &entries {
+        if entry.state == "held" && trash::claim_delete(&mut store, entry)? {
+            trash::delete(&cx, &mut store, entry, "owner")?;
+            deleted.push(entry.short().to_string());
+        }
+    }
+    Ok(Output {
+        json: json!({ "deleted": deleted }),
+        text: format!("deleted   {} trash entr(ies)", deleted.len()),
+    })
+}
+
+/// The plan `kk trash empty` shows, or `None` when nothing is held.
+fn empty_plan(entries: &[trash::Entry]) -> Option<String> {
+    let held: Vec<&trash::Entry> = entries.iter().filter(|e| e.state == "held").collect();
+    if held.is_empty() {
+        return None;
+    }
+    let mut lines = vec![format!("delete {} trash entr(ies) now:", held.len())];
+    for entry in held {
+        let late = entry
+            .late_edit
+            .as_ref()
+            .map_or_else(String::new, |what| format!("  late edit: {what}"));
+        lines.push(format!(
+            "  {}  {}  {}{late}",
+            entry.short(),
+            entry.thread_name,
+            tilde(&entry.trash_path)
+        ));
+    }
+    Some(lines.join("\n"))
+}
+
+/// A size for people: `212 MB`.
+fn human_size(bytes: u64) -> String {
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit + 1 < units.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.0} {}", units[unit])
+    }
+}

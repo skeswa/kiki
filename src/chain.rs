@@ -157,6 +157,6 @@ pub fn read(
 }
 
 /// A workspace name as a jj revset string, so any character in it is safe.
-fn quote(name: &str) -> String {
+pub(crate) fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }

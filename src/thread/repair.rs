@@ -1,0 +1,1247 @@
+//! `kk repair`: lists problems and the choices for each, and applies the
+//! one somebody picks. Kiki never guesses. See
+//! `docs/reference/book/03-threads.md#repair`.
+//!
+//! Built so far, for the problems that can happen in this build:
+//!
+//! | Problem                          | Choices                                    |
+//! | -------------------------------- | ------------------------------------------ |
+//! | an operation is stuck            | `retry` its next step, or `undo` it        |
+//! | creating the thread failed       | `adopt` it as active, or `clean-up`        |
+//! | reopening failed and left edits  | `adopt` the folder as active, or `leave`   |
+//! | the workspace folder is missing  | `restore`, `recreate`, or `close`          |
+//! | a trash entry has a late edit    | `restore-beside` the workspace, or `leave` |
+//! | the chain is diverged            | the jj commands to straighten it           |
+//! | the Rex server restarted         | `kk restart --all`                         |
+//!
+//! Before it applies a choice, repair looks again. If the problem it
+//! showed is gone or changed, it stops with exit code 4. A choice that
+//! starts other work, such as a cleanup or a restore, runs it as that
+//! operation in the journal. Making a folder again is its own `repair`
+//! operation, with three steps: `check_still_true`, `apply`, and `prove`.
+//!
+//! An agent may take only the choices that discard nothing, and only for
+//! threads in its reach. The rest are the owner's
+//! (`docs/reference/book/04-authority.md#what-an-agent-may-do`).
+
+use std::os::fd::RawFd;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
+
+use super::{close, view};
+use crate::catchup::Repo;
+use crate::chain;
+use crate::cleanup::{self, Plan, restore, trash};
+use crate::config;
+use crate::failure::Failure;
+use crate::operations::locks::Held;
+use crate::operations::{self, Context, Mode, OperationKind, OperationRow, Outcome, Point, Step};
+use crate::store::{Event, Store, record_event};
+
+/// One problem, and what may be done about it.
+#[derive(Debug, Clone)]
+pub struct Problem {
+    /// A stable name for the problem, used to check that it is still
+    /// there before a choice is applied.
+    pub key: String,
+    pub kind: &'static str,
+    pub thread_id: Option<String>,
+    pub thread_name: Option<String>,
+    pub what: String,
+    pub choices: Vec<Choice>,
+    /// Advice when there is nothing to choose, such as jj commands.
+    pub advice: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Choice {
+    pub name: &'static str,
+    pub text: String,
+    /// Only the owner may take it, because it may discard something.
+    pub owner_only: bool,
+}
+
+impl Problem {
+    pub fn shape(&self) -> Value {
+        json!({
+            "key": self.key,
+            "kind": self.kind,
+            "thread_id": self.thread_id,
+            "thread": self.thread_name,
+            "what": self.what,
+            "choices": self.choices.iter().map(|choice| json!({
+                "name": choice.name,
+                "text": choice.text,
+                "owner_only": choice.owner_only,
+            })).collect::<Vec<_>>(),
+            "advice": self.advice,
+        })
+    }
+
+    /// The problem and its choices, as people read them.
+    pub fn text(&self) -> String {
+        let mut lines = vec![format!(
+            "{}{}",
+            self.thread_name
+                .as_ref()
+                .map_or_else(String::new, |name| format!("{name}: ")),
+            self.what
+        )];
+        for choice in &self.choices {
+            lines.push(format!(
+                "  {:<15} {}{}",
+                choice.name,
+                choice.text,
+                if choice.owner_only {
+                    "    owner only"
+                } else {
+                    ""
+                }
+            ));
+        }
+        for line in &self.advice {
+            lines.push(format!("  {line}"));
+        }
+        lines.join("\n")
+    }
+}
+
+/// Every problem in `repos`, or only those of one thread.
+pub fn problems(
+    store: &Store,
+    repos: &[Repo],
+    thread: Option<&str>,
+) -> Result<Vec<Problem>, Failure> {
+    let ids: Vec<String> = repos.iter().map(|repo| repo.repo_id.clone()).collect();
+    let mut found = Vec::new();
+    let conn = store.reader();
+    let wanted = |thread_id: &str, repo_id: &str| {
+        ids.contains(&repo_id.to_string()) && thread.is_none_or(|id| id == thread_id)
+    };
+    let name_of = |thread_id: &str| -> Option<String> {
+        conn.query_row(
+            "SELECT slug FROM threads WHERE thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .ok()
+    };
+
+    // Stuck operations.
+    let stuck: Vec<(String, String, String, String, Option<String>)> = query(
+        store,
+        "SELECT operation_id, thread_id, repo_id, kind, error FROM operations
+         WHERE state = 'stuck' ORDER BY operation_id",
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        },
+    )?;
+    for (operation_id, thread_id, repo_id, kind, error) in stuck {
+        if !wanted(&thread_id, &repo_id) {
+            continue;
+        }
+        let mut choices = vec![Choice {
+            name: "retry",
+            text: "try its next step again".to_string(),
+            owner_only: false,
+        }];
+        if can_undo(store, &operation_id, &kind)? {
+            choices.push(Choice {
+                name: "undo",
+                text: "undo the steps it took".to_string(),
+                owner_only: true,
+            });
+        }
+        found.push(Problem {
+            key: format!("stuck:{operation_id}"),
+            kind: "operation_stuck",
+            thread_name: name_of(&thread_id),
+            thread_id: Some(thread_id),
+            what: format!(
+                "the {kind} operation is stuck: {}",
+                error.unwrap_or_default()
+            ),
+            choices,
+            advice: Vec::new(),
+        });
+    }
+
+    // Threads, by state and folder.
+    let threads: Vec<view::Row> = ids
+        .iter()
+        .map(|repo_id| view::rows(conn, repo_id, true))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .filter(|row| thread.is_none_or(|id| id == row.thread_id))
+        .collect();
+    for row in &threads {
+        let present = row.workspace.symlink_metadata().is_ok();
+        let busy = running(store, &row.thread_id)?;
+        match row.lifecycle.as_str() {
+            "failed" if present && !busy => found.push(Problem {
+                key: format!("failed:{}", row.thread_id),
+                kind: "creation_failed",
+                thread_id: Some(row.thread_id.clone()),
+                thread_name: Some(row.slug.clone()),
+                what: format!(
+                    "creating it failed, and its folder {} was kept because it has edits",
+                    row.workspace.display()
+                ),
+                choices: vec![
+                    Choice {
+                        name: "adopt",
+                        text: "make it an active thread; kk restart starts its agent".to_string(),
+                        owner_only: false,
+                    },
+                    Choice {
+                        name: "clean-up",
+                        text: "move its folder to the trash and close it".to_string(),
+                        owner_only: true,
+                    },
+                ],
+                advice: Vec::new(),
+            }),
+            "closed" if present && !busy => {
+                let key = format!(
+                    "reopen_left:{}:{}",
+                    row.thread_id,
+                    last_event(store, &row.thread_id, "reopen_failed")?.unwrap_or(0)
+                );
+                if !left(store, &key)? {
+                    found.push(Problem {
+                        key,
+                        kind: "reopen_left_edits",
+                        thread_id: Some(row.thread_id.clone()),
+                        thread_name: Some(row.slug.clone()),
+                        what: format!(
+                            "reopening failed and left a folder with edits at {}",
+                            row.workspace.display()
+                        ),
+                        choices: vec![
+                            Choice {
+                                name: "adopt",
+                                text: "make it an active thread with this folder".to_string(),
+                                owner_only: false,
+                            },
+                            Choice {
+                                name: "leave",
+                                text: "leave the folder, and stop listing it".to_string(),
+                                owner_only: false,
+                            },
+                        ],
+                        advice: Vec::new(),
+                    });
+                }
+            }
+            "active" | "proposed" | "arrived" if !present && !busy => {
+                let mut choices = Vec::new();
+                if held_entry_for(store, row)?.is_some() {
+                    choices.push(Choice {
+                        name: "restore",
+                        text: "move it back from the trash".to_string(),
+                        owner_only: false,
+                    });
+                }
+                choices.push(Choice {
+                    name: "recreate",
+                    text: "make it again at the last working revision; edits jj had not \
+                           saved cannot come back"
+                        .to_string(),
+                    owner_only: true,
+                });
+                choices.push(Choice {
+                    name: "close",
+                    text: "close the thread; its revisions stay in jj".to_string(),
+                    owner_only: true,
+                });
+                found.push(Problem {
+                    key: format!("missing:{}", row.thread_id),
+                    kind: "folder_missing",
+                    thread_id: Some(row.thread_id.clone()),
+                    thread_name: Some(row.slug.clone()),
+                    what: format!("its folder {} is missing", row.workspace.display()),
+                    choices,
+                    advice: Vec::new(),
+                });
+            }
+            _ => {}
+        }
+        if let Some(why) = &row.diverged
+            && !matches!(row.lifecycle.as_str(), "closed" | "failed")
+        {
+            found.push(Problem {
+                key: format!("diverged:{}", row.thread_id),
+                kind: "diverged",
+                thread_id: Some(row.thread_id.clone()),
+                thread_name: Some(row.slug.clone()),
+                what: format!("its chain is diverged: {why}"),
+                choices: Vec::new(),
+                advice: vec![
+                    format!(
+                        "look:  jj log -r '{}::{}@'",
+                        close::short(&row.synced_base),
+                        row.workspace_name
+                    ),
+                    "fix:   jj abandon <the extra copy>, or jj rebase it back onto the chain"
+                        .to_string(),
+                    "the next catch-up clears this once the chain is straight".to_string(),
+                ],
+            });
+        }
+    }
+
+    // Trash entries with a late edit.
+    for entry in trash::entries(conn, Some(&ids))? {
+        let Some(edit) = &entry.late_edit else {
+            continue;
+        };
+        if entry.state != "held" || thread.is_some_and(|id| id != entry.thread_id) {
+            continue;
+        }
+        let key = format!("late_edit:{}", entry.entry_id);
+        if left(store, &key)? {
+            continue;
+        }
+        found.push(Problem {
+            key,
+            kind: "trash_late_edit",
+            thread_id: Some(entry.thread_id.clone()),
+            thread_name: Some(entry.thread_name.clone()),
+            what: format!(
+                "trash entry {} changed after cleanup: {edit}",
+                entry.short()
+            ),
+            choices: vec![
+                Choice {
+                    name: "restore-beside",
+                    text: format!(
+                        "move it back beside the workspace, to {}",
+                        beside(&entry).display()
+                    ),
+                    owner_only: false,
+                },
+                Choice {
+                    name: "leave",
+                    text: "leave it in the trash until kk trash empty".to_string(),
+                    owner_only: false,
+                },
+            ],
+            advice: Vec::new(),
+        });
+    }
+
+    // Agents that a Rex restart ended.
+    if thread.is_none() {
+        let ended: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM threads t
+                 WHERE t.lifecycle IN ('active','proposed','arrived')
+                   AND (SELECT s.end_reason FROM sessions s WHERE s.thread_id = t.thread_id
+                        ORDER BY s.attempt DESC LIMIT 1) = 'server_restart'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db("look for a Rex restart"))?;
+        if ended > 0 {
+            found.push(Problem {
+                key: "rex_restarted".to_string(),
+                kind: "rex_restarted",
+                thread_id: None,
+                thread_name: None,
+                what: format!("the Rex server restarted, and {ended} agent(s) ended with it"),
+                choices: Vec::new(),
+                advice: vec!["kk restart --all".to_string()],
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// What applying a choice did.
+#[derive(Debug, Clone)]
+pub struct Applied {
+    pub problem: Problem,
+    pub choice: &'static str,
+    pub message: String,
+}
+
+/// Applies `choice` to the problem of `thread_id` that offers it.
+pub fn apply(
+    cx: &Context<'_>,
+    store: &mut Store,
+    repos: &[Repo],
+    thread_id: &str,
+    choice: &str,
+) -> Result<Applied, Failure> {
+    let agent = std::env::var("KIKI_THREAD")
+        .ok()
+        .filter(|id| !id.is_empty());
+    if let Some(agent) = &agent
+        && !close::in_reach(store, agent, thread_id)?
+    {
+        return Err(Failure::new(
+            3,
+            "not_in_reach",
+            "an agent may repair only the threads it, or an agent below it, created",
+        ));
+    }
+    // Look again, just before acting.
+    let found = problems(store, repos, Some(thread_id))?;
+    let Some((problem, picked)) = found.iter().find_map(|problem| {
+        problem
+            .choices
+            .iter()
+            .find(|c| c.name == choice)
+            .map(|c| (problem.clone(), c.clone()))
+    }) else {
+        return Err(Failure::new(
+            4,
+            "no_such_choice",
+            format!("no problem of this thread offers {choice} now; it may be gone or changed"),
+        )
+        .with_next("kk repair"));
+    };
+    if picked.owner_only && agent.is_some() {
+        return Err(Failure::new(
+            3,
+            "owner_only",
+            format!("only the owner may choose {choice}, because it may discard something"),
+        ));
+    }
+    let actor = super::create::caller_name();
+    let message = match (problem.kind, picked.name) {
+        ("operation_stuck", "retry" | "undo") => {
+            let operation_id = problem.key.trim_start_matches("stuck:").to_string();
+            resume(
+                cx,
+                store,
+                &operation_id,
+                picked.name == "undo",
+                &problem.key,
+            )?
+        }
+        ("creation_failed", "adopt") => {
+            adopt(cx, store, thread_id, "failed", None, &actor, &problem.key)?;
+            "it is active; start its agent with kk restart".to_string()
+        }
+        ("reopen_left_edits", "adopt") => {
+            let plan = last_plan(store, thread_id, "reopen")?;
+            adopt(
+                cx,
+                store,
+                thread_id,
+                "closed",
+                plan.as_ref(),
+                &actor,
+                &problem.key,
+            )?;
+            "it is active with the folder it had; start its agent with kk restart".to_string()
+        }
+        ("reopen_left_edits" | "trash_late_edit", "leave") => {
+            leave(cx, store, thread_id, &problem.key, &actor)?;
+            "left as it is".to_string()
+        }
+        ("creation_failed", "clean-up") => {
+            close_by_repair(cx, store, thread_id, false, &actor)?;
+            "its folder is in the trash, and it is closed".to_string()
+        }
+        ("folder_missing", "close") => {
+            close_by_repair(cx, store, thread_id, true, &actor)?;
+            "it is closed; its revisions stay in jj".to_string()
+        }
+        ("folder_missing", "restore") => {
+            let row = row(store, thread_id)?;
+            let entry = held_entry_for(store, &row)?
+                .ok_or_else(|| Failure::new(4, "changed", "the trash entry is gone"))?;
+            restore_to(cx, store, &entry, &row.workspace, &actor)?;
+            format!("{} is back", row.workspace.display())
+        }
+        ("folder_missing", "recreate") => {
+            recreate(cx, store, thread_id, &problem.key, &actor)?;
+            "its folder is made again at the last working revision".to_string()
+        }
+        ("trash_late_edit", "restore-beside") => {
+            let entry_id = problem.key.trim_start_matches("late_edit:");
+            let entry = trash::find(store.reader(), entry_id)?;
+            let to = beside(&entry);
+            restore_to(cx, store, &entry, &to, &actor)?;
+            format!("the entry is at {}", to.display())
+        }
+        _ => {
+            return Err(Failure::failed(
+                "not_built",
+                format!("kiki cannot apply {choice} to this problem yet"),
+            ));
+        }
+    };
+    Ok(Applied {
+        problem,
+        choice: picked.name,
+        message,
+    })
+}
+
+/// Sets a stuck operation going again, forward or back, and drives it.
+fn resume(
+    cx: &Context<'_>,
+    store: &mut Store,
+    operation_id: &str,
+    undo: bool,
+    key: &str,
+) -> Result<String, Failure> {
+    let now = cx.now();
+    let (thread_id, kind): (String, String) = store
+        .reader()
+        .query_row(
+            "SELECT thread_id, kind FROM operations WHERE operation_id = ?1",
+            [operation_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(db("read the operation"))?;
+    let was_undoing = store
+        .reader()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE kind = 'operation_undoing'
+               AND json_extract(detail, '$.operation_id') = ?1)",
+            [operation_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(db("read the operation's events"))?;
+    let state = if undo || was_undoing {
+        "undoing"
+    } else {
+        "running"
+    };
+    let threads = operations::kind(&kind)
+        .map(|kind| {
+            let (op, _) = operations::load(store, operation_id)?
+                .ok_or_else(|| Failure::new(4, "changed", "the operation is gone"))?;
+            Ok::<_, Failure>(kind.threads(&op))
+        })
+        .transpose()?
+        .unwrap_or_else(|| vec![thread_id.clone()]);
+    let mut ordered: Vec<(usize, String)> = threads
+        .into_iter()
+        .map(|id| Ok((operations::depth(store, &id)?, id)))
+        .collect::<Result<_, Failure>>()?;
+    ordered.sort();
+    let mut held = Held::new(&cx.locks);
+    for (depth, id) in &ordered {
+        close::lock_thread(&mut held, id, *depth)?;
+    }
+    store.write(|tx| {
+        let changed = tx
+            .execute(
+                "UPDATE operations SET state = ?1, error = NULL
+                 WHERE operation_id = ?2 AND state = 'stuck'",
+                params![state, operation_id],
+            )
+            .map_err(db("set the operation going"))?;
+        if changed == 0 {
+            return Err(Failure::new(
+                4,
+                "changed",
+                "the operation is no longer stuck",
+            ));
+        }
+        tx.execute(
+            "UPDATE operation_steps SET tries = 0
+             WHERE operation_id = ?1 AND state IN ('planned','started')",
+            [operation_id],
+        )
+        .map_err(db("reset the tries"))?;
+        if undo && !was_undoing {
+            tx.execute(
+                "UPDATE operations SET error = 'undone by kk repair' WHERE operation_id = ?1",
+                [operation_id],
+            )
+            .map_err(db("record why"))?;
+        }
+        repair_event(
+            tx,
+            &thread_id,
+            key,
+            if undo { "undo" } else { "retry" },
+            "kiki",
+            now,
+        )
+    })?;
+    match operations::drive(cx, store, operation_id, &mut held, Mode::Live)? {
+        Outcome::Done => Ok(format!("the {kind} operation finished")),
+        Outcome::Undone => Ok(format!("the {kind} operation was undone")),
+        Outcome::Stuck => {
+            let error: Option<String> = store
+                .reader()
+                .query_row(
+                    "SELECT error FROM operations WHERE operation_id = ?1",
+                    [operation_id],
+                    |row| row.get(0),
+                )
+                .map_err(db("read the operation"))?;
+            Err(Failure::failed(
+                "operation_stuck",
+                format!(
+                    "the {kind} operation is stuck again: {}",
+                    error.unwrap_or_default()
+                ),
+            ))
+        }
+        Outcome::Failed(failure) => Err(failure),
+        Outcome::Waiting | Outcome::Busy => Err(Failure::new(
+            6,
+            "repo_lock_busy",
+            "another kk kept the repo lock; catch-up goes on with it",
+        )),
+    }
+}
+
+/// Makes a `failed` or `closed` thread active, with the folder it has.
+fn adopt(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    from: &str,
+    reopen_plan: Option<&Value>,
+    actor: &str,
+    key: &str,
+) -> Result<(), Failure> {
+    let now = cx.now();
+    let row = row(store, thread_id)?;
+    let bookmark = reopen_plan.and_then(|plan| plan["bookmark"].as_str());
+    let synced = reopen_plan.and_then(|plan| plan["synced_base"].as_str());
+    let change = reopen_plan.and_then(|plan| plan["base_change"].as_str());
+    store.write(|tx| {
+        let changed = tx
+            .execute(
+                "UPDATE threads SET lifecycle = 'active', arrived_how = NULL, closed_at = NULL,
+                   bookmark = COALESCE(bookmark, ?1),
+                   synced_base = COALESCE(?2, synced_base),
+                   base_change = COALESCE(?3, base_change), touched_at = ?4
+                 WHERE thread_id = ?5 AND lifecycle = ?6",
+                params![bookmark, synced, change, now, thread_id, from],
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::SqliteFailure(e, _)
+                    if e.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    Failure::new(
+                        4,
+                        "name_taken",
+                        format!("another open thread is named {}", row.slug),
+                    )
+                }
+                other => db("adopt the thread")(other),
+            })?;
+        if changed == 0 {
+            return Err(Failure::new(4, "changed", "the thread changed; look again"));
+        }
+        repair_event(tx, thread_id, key, "adopt", actor, now)
+    })
+}
+
+/// Stops listing a problem, and changes nothing else.
+fn leave(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    key: &str,
+    actor: &str,
+) -> Result<(), Failure> {
+    let now = cx.now();
+    store.write(|tx| repair_event(tx, thread_id, key, "leave", actor, now))
+}
+
+/// Closes a thread through cleanup: a failed creation's (`clean-up`), or
+/// an open thread whose folder is missing (`close`).
+fn close_by_repair(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    folder_missing: bool,
+    actor: &str,
+) -> Result<(), Failure> {
+    let row = row(store, thread_id)?;
+    let repo = close::repo_of(store, &row.repo_id)?;
+    let settings = config::Config::load()?.settings(Some(&repo.root_path));
+    if !folder_missing {
+        trash::check_same_disk(&row.workspace, &settings.paths.trash_dir)?;
+    }
+    let depth = operations::depth(store, thread_id)?;
+    let mut held = Held::new(&cx.locks);
+    close::lock_thread(&mut held, thread_id, depth)?;
+    let mut plan = Plan {
+        from: row.lifecycle.clone(),
+        folder_missing,
+        ..Plan::default()
+    };
+    if folder_missing {
+        // The revisions stay in jj. Only a thread with none loses its
+        // bookmark.
+        let seen = crate::catchup::seen(store, &repo.repo_id)?;
+        let op = seen
+            .op_heads
+            .first()
+            .cloned()
+            .ok_or_else(|| Failure::new(4, "no_trunk", "kiki has not read this repo yet"))?;
+        let read = chain::read(
+            cx,
+            &repo.root_path,
+            &op,
+            &row.synced_base,
+            &row.workspace_name,
+        );
+        let (kept, unfinished, tip) = match read {
+            Ok(chain) => (
+                chain
+                    .revisions
+                    .iter()
+                    .filter(|rev| rev.finished)
+                    .map(|rev| rev.commit.clone())
+                    .collect::<Vec<_>>(),
+                chain
+                    .revisions
+                    .iter()
+                    .filter(|rev| !rev.finished && !rev.empty)
+                    .map(|rev| json!({ "commit": rev.commit, "change": rev.change }))
+                    .collect::<Vec<_>>(),
+                chain.tip,
+            ),
+            Err(_) => (Vec::new(), vec![json!({ "unknown": true })], None),
+        };
+        plan.how = if !kept.is_empty() {
+            "kept"
+        } else if !unfinished.is_empty() {
+            "unfinished_only"
+        } else {
+            "no_changes"
+        }
+        .to_string();
+        plan.delete_bookmark = plan.how == "no_changes";
+        plan.kept = kept;
+        plan.unfinished = unfinished;
+        plan.tip = tip;
+    } else {
+        plan.how = "failed".to_string();
+    }
+    let now = cx.now();
+    let trash_dir = settings.paths.trash_dir.clone();
+    let days = settings.cleanup.trash_days;
+    let operation_id = store
+        .write(|tx| cleanup::begin(tx, thread_id, actor, &plan, &trash_dir, days, now))?
+        .ok_or_else(|| Failure::new(4, "changed", "the thread changed; look again"))?;
+    match cleanup::drive(cx, store, &operation_id, &mut held)? {
+        Outcome::Done => Ok(()),
+        Outcome::Failed(failure) => Err(failure),
+        _ => {
+            let error: Option<String> = store
+                .reader()
+                .query_row(
+                    "SELECT error FROM operations WHERE operation_id = ?1",
+                    [&operation_id],
+                    |row| row.get(0),
+                )
+                .map_err(db("read the operation"))?;
+            Err(Failure::failed(
+                "cleanup_failed",
+                format!("the cleanup did not finish: {}", error.unwrap_or_default()),
+            ))
+        }
+    }
+}
+
+/// Moves a trash entry's folder to `to`, as a restore operation.
+fn restore_to(
+    cx: &Context<'_>,
+    store: &mut Store,
+    entry: &trash::Entry,
+    to: &Path,
+    actor: &str,
+) -> Result<(), Failure> {
+    if to.symlink_metadata().is_ok() {
+        return Err(Failure::new(
+            4,
+            "path_taken",
+            format!("{} is taken", to.display()),
+        ));
+    }
+    let depth = operations::depth(store, &entry.thread_id)?;
+    let mut held = Held::new(&cx.locks);
+    close::lock_thread(&mut held, &entry.thread_id, depth)?;
+    let now = cx.now();
+    let operation_id = store.write(|tx| restore::begin(tx, entry, to, actor, now))?;
+    match operations::drive(cx, store, &operation_id, &mut held, Mode::Live)? {
+        Outcome::Done => Ok(()),
+        Outcome::Failed(failure) => Err(failure),
+        _ => Err(Failure::new(
+            4,
+            "restore_failed",
+            "the folder was not restored",
+        )),
+    }
+}
+
+/// Makes a missing workspace folder again, as a `repair` operation.
+fn recreate(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    key: &str,
+    actor: &str,
+) -> Result<(), Failure> {
+    let row = row(store, thread_id)?;
+    let depth = operations::depth(store, thread_id)?;
+    let mut held = Held::new(&cx.locks);
+    close::lock_thread(&mut held, thread_id, depth)?;
+    let now = cx.now();
+    let plan = json!({
+        "choice": "recreate",
+        "key": key,
+        "workspace_name": row.workspace_name,
+        "workspace_path": row.workspace,
+    });
+    let operation_id = store.write(|tx| {
+        let id = operations::begin(tx, &REPAIR, &row.repo_id, thread_id, actor, &plan, now)?;
+        repair_event(tx, thread_id, key, "recreate", actor, now)?;
+        Ok(id)
+    })?;
+    let started = std::time::Instant::now();
+    loop {
+        match operations::drive(cx, store, &operation_id, &mut held, Mode::Live)? {
+            Outcome::Done => return Ok(()),
+            Outcome::Busy if started.elapsed() < operations::locks::COMMAND_WAIT => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Outcome::Failed(failure) => return Err(failure),
+            _ => {
+                let error: Option<String> = store
+                    .reader()
+                    .query_row(
+                        "SELECT error FROM operations WHERE operation_id = ?1",
+                        [&operation_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(db("read the operation"))?;
+                let error = error.unwrap_or_default();
+                let code = if error.contains("no longer") { 4 } else { 1 };
+                return Err(Failure::new(
+                    code,
+                    "repair_failed",
+                    format!("the folder was not made again: {error}"),
+                ));
+            }
+        }
+    }
+}
+
+/// The `repair` operation: one choice that is not itself another
+/// operation. Only `recreate` is one so far.
+pub struct Repair;
+
+pub static REPAIR: Repair = Repair;
+
+const STEPS: &[&str] = &["check_still_true", "apply", "prove"];
+
+impl OperationKind for Repair {
+    fn name(&self) -> &'static str {
+        "repair"
+    }
+
+    fn steps(&self) -> &'static [&'static str] {
+        STEPS
+    }
+
+    fn point(&self) -> Point {
+        Point::StepStarted("apply")
+    }
+
+    fn step(&self, name: &str) -> Option<&'static dyn Step> {
+        match name {
+            "check_still_true" => Some(&StillTrue),
+            "apply" => Some(&Recreate),
+            "prove" => Some(&Prove),
+            _ => None,
+        }
+    }
+
+    fn finish(&self, tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failure> {
+        record_event(
+            tx,
+            &Event {
+                at: now,
+                repo_id: Some(&op.repo_id),
+                thread_id: Some(&op.thread_id),
+                actor: &op.actor,
+                kind: "repair_done",
+                level: "silent",
+                detail: json!({ "choice": op.plan["choice"], "key": op.plan["key"] }),
+            },
+        )?;
+        Ok(())
+    }
+
+    fn undone(&self, _tx: &Transaction<'_>, _op: &OperationRow, _now: i64) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+/// Step 1: the folder is still missing.
+struct StillTrue;
+
+impl Step for StillTrue {
+    fn needs_repo_lock(&self) -> bool {
+        false
+    }
+
+    fn run(
+        &self,
+        _cx: &Context<'_>,
+        op: &OperationRow,
+        _before: &Value,
+        _locks: &[RawFd],
+    ) -> Result<Value, Failure> {
+        if folder(op).symlink_metadata().is_ok() {
+            return Err(Failure::new(
+                4,
+                "changed",
+                "the folder is no longer missing, so nothing was done",
+            ));
+        }
+        Ok(json!({}))
+    }
+
+    fn check(
+        &self,
+        _cx: &Context<'_>,
+        _op: &OperationRow,
+        _before: &Value,
+    ) -> Result<Option<Value>, Failure> {
+        Ok(None)
+    }
+
+    fn undo(
+        &self,
+        _cx: &Context<'_>,
+        _op: &OperationRow,
+        _before: &Value,
+        _locks: &[RawFd],
+    ) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+/// Step 2: forget the workspace and add it again at the last working
+/// revision. jj keeps that revision, so the new `@` sits on it.
+struct Recreate;
+
+impl Step for Recreate {
+    /// The commit to make it again on: the last `@`, or its parent if it
+    /// was empty.
+    fn before(&self, cx: &Context<'_>, op: &OperationRow) -> Result<Value, Failure> {
+        let name = op.plan["workspace_name"].as_str().unwrap_or_default();
+        let output = cx.outside.jj.run(
+            &op.root_path,
+            &[
+                "--ignore-working-copy",
+                "log",
+                "--no-graph",
+                "-r",
+                &format!("{}@", chain::quote(name)),
+                "-T",
+                r#"if(empty, parents.map(|c| c.commit_id()).join(","), commit_id) ++ "\n""#,
+            ],
+            &[],
+        );
+        let at = output
+            .ok()
+            .and_then(|out| out.stdout_text().lines().next().map(str::to_string))
+            .and_then(|line| line.split(',').next().map(str::to_string));
+        Ok(json!({ "at": at }))
+    }
+
+    fn run(
+        &self,
+        cx: &Context<'_>,
+        op: &OperationRow,
+        before: &Value,
+        locks: &[RawFd],
+    ) -> Result<Value, Failure> {
+        let name = op.plan["workspace_name"].as_str().unwrap_or_default();
+        let folder = folder(op);
+        let listed = super::create::workspace_names(cx, &op.root_path)?.contains(&name.to_string());
+        if listed && folder.is_dir() {
+            return Ok(json!({ "workspace": folder }));
+        }
+        let Some(at) = before["at"].as_str() else {
+            return Err(Failure::failed(
+                "no_revision",
+                "kiki could not find the workspace's last working revision",
+            ));
+        };
+        if listed {
+            cx.outside
+                .jj
+                .run(
+                    &op.root_path,
+                    &["--ignore-working-copy", "workspace", "forget", name],
+                    locks,
+                )
+                .map_err(|error| error.into_failure("jj_failed"))?;
+        }
+        crate::cleanup::prune_worktrees(cx, op);
+        cx.outside
+            .jj
+            .run(
+                &op.root_path,
+                &[
+                    "workspace",
+                    "add",
+                    "--name",
+                    name,
+                    "-r",
+                    at,
+                    &folder.to_string_lossy(),
+                ],
+                locks,
+            )
+            .map_err(|error| error.into_failure("jj_failed"))?;
+        Ok(json!({ "workspace": folder, "at": at }))
+    }
+
+    fn check(
+        &self,
+        cx: &Context<'_>,
+        op: &OperationRow,
+        _before: &Value,
+    ) -> Result<Option<Value>, Failure> {
+        let name = op.plan["workspace_name"].as_str().unwrap_or_default();
+        let done = folder(op).is_dir()
+            && super::create::workspace_names(cx, &op.root_path)?.contains(&name.to_string());
+        Ok(done.then(|| json!({ "workspace": folder(op) })))
+    }
+
+    fn undo(
+        &self,
+        _cx: &Context<'_>,
+        _op: &OperationRow,
+        _before: &Value,
+        _locks: &[RawFd],
+    ) -> Result<(), Failure> {
+        Err(Failure::failed(
+            "cannot_undo",
+            "a made folder is not taken away again",
+        ))
+    }
+}
+
+/// Step 3: proves the folder and the workspace are there.
+struct Prove;
+
+impl Step for Prove {
+    fn run(
+        &self,
+        cx: &Context<'_>,
+        op: &OperationRow,
+        before: &Value,
+        _locks: &[RawFd],
+    ) -> Result<Value, Failure> {
+        Recreate.check(cx, op, before)?.ok_or_else(|| {
+            Failure::failed("not_proved", "the folder or the workspace is still missing")
+        })
+    }
+
+    fn check(
+        &self,
+        cx: &Context<'_>,
+        op: &OperationRow,
+        before: &Value,
+    ) -> Result<Option<Value>, Failure> {
+        Recreate.check(cx, op, before)
+    }
+
+    fn undo(
+        &self,
+        _cx: &Context<'_>,
+        _op: &OperationRow,
+        _before: &Value,
+        _locks: &[RawFd],
+    ) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+fn folder(op: &OperationRow) -> PathBuf {
+    PathBuf::from(op.plan["workspace_path"].as_str().unwrap_or_default())
+}
+
+/// Whether a stuck operation may still be undone: it was going forward,
+/// and had not yet passed the step after which it only goes forward.
+fn can_undo(store: &Store, operation_id: &str, kind: &str) -> Result<bool, Failure> {
+    let Some(kind) = operations::kind(kind) else {
+        return Ok(false);
+    };
+    let (name, needs) = match kind.point() {
+        Point::StepStarted(name) => (name, "started"),
+        Point::StepDone(name) => (name, "done"),
+    };
+    let state: Option<String> = store
+        .reader()
+        .query_row(
+            "SELECT state FROM operation_steps WHERE operation_id = ?1 AND kind = ?2",
+            params![operation_id, name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read the operation's steps"))?;
+    let passed = matches!(
+        (state.as_deref(), needs),
+        (Some("done"), _) | (Some("started"), "started")
+    );
+    let undoing: bool = store
+        .reader()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE kind = 'operation_undoing'
+               AND json_extract(detail, '$.operation_id') = ?1)",
+            [operation_id],
+            |row| row.get(0),
+        )
+        .map_err(db("read the operation's events"))?;
+    Ok(!passed && !undoing)
+}
+
+fn running(store: &Store, thread_id: &str) -> Result<bool, Failure> {
+    store
+        .reader()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM operations WHERE thread_id = ?1
+               AND state IN ('running','undoing','stuck'))",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .map_err(db("look for a running operation"))
+}
+
+fn last_event(store: &Store, thread_id: &str, kind: &str) -> Result<Option<i64>, Failure> {
+    store
+        .reader()
+        .query_row(
+            "SELECT MAX(seq) FROM events WHERE thread_id = ?1 AND kind = ?2",
+            params![thread_id, kind],
+            |row| row.get(0),
+        )
+        .map_err(db("read the events"))
+}
+
+fn left(store: &Store, key: &str) -> Result<bool, Failure> {
+    store
+        .reader()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE kind = 'repair_applied'
+               AND json_extract(detail, '$.key') = ?1
+               AND json_extract(detail, '$.choice') = 'leave')",
+            [key],
+            |row| row.get(0),
+        )
+        .map_err(db("read the events"))
+}
+
+fn last_plan(store: &Store, thread_id: &str, kind: &str) -> Result<Option<Value>, Failure> {
+    let text: Option<String> = store
+        .reader()
+        .query_row(
+            "SELECT plan FROM operations WHERE thread_id = ?1 AND kind = ?2
+             ORDER BY operation_id DESC LIMIT 1",
+            params![thread_id, kind],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read the operation"))?;
+    Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+/// A held trash entry that was this thread's folder, if any.
+fn held_entry_for(store: &Store, row: &view::Row) -> Result<Option<trash::Entry>, Failure> {
+    Ok(trash::entries(store.reader(), None)?
+        .into_iter()
+        .filter(|entry| {
+            entry.thread_id == row.thread_id
+                && entry.state == "held"
+                && entry.original_path == row.workspace
+        })
+        .max_by_key(|entry| entry.moved_at))
+}
+
+/// Where `restore-beside` puts an entry: next to its old path, with the
+/// entry's short name added.
+fn beside(entry: &trash::Entry) -> PathBuf {
+    let mut path = entry.original_path.clone().into_os_string();
+    path.push(format!("-late-{}", entry.short()));
+    PathBuf::from(path)
+}
+
+fn row(store: &Store, thread_id: &str) -> Result<view::Row, Failure> {
+    view::row(store.reader(), thread_id)?
+        .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))
+}
+
+fn repair_event(
+    tx: &Transaction<'_>,
+    thread_id: &str,
+    key: &str,
+    choice: &str,
+    actor: &str,
+    now: i64,
+) -> Result<(), Failure> {
+    let repo_id: Option<String> = tx
+        .query_row(
+            "SELECT repo_id FROM threads WHERE thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read the thread"))?;
+    record_event(
+        tx,
+        &Event {
+            at: now,
+            repo_id: repo_id.as_deref(),
+            thread_id: Some(thread_id),
+            actor,
+            kind: "repair_applied",
+            level: "silent",
+            detail: json!({ "key": key, "choice": choice }),
+        },
+    )?;
+    Ok(())
+}
+
+fn query<T>(
+    store: &Store,
+    sql: &str,
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, Failure> {
+    let conn = store.reader();
+    let mut statement = conn.prepare(sql).map_err(db("read the journal"))?;
+    statement
+        .query_map([], map)
+        .map_err(db("read the journal"))?
+        .collect::<Result<_, _>>()
+        .map_err(db("read the journal"))
+}
+
+fn db(step: &'static str) -> impl Fn(rusqlite::Error) -> Failure {
+    move |error| {
+        Failure::failed(
+            "database",
+            format!("the state database failed to {step}: {error}"),
+        )
+    }
+}

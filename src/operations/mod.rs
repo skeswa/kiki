@@ -155,6 +155,10 @@ pub fn kind(name: &str) -> Option<&'static dyn OperationKind> {
     match name {
         "cleanup" => Some(&crate::cleanup::CLEANUP),
         "create" => Some(&crate::thread::create::CREATE),
+        "trash_restore" => Some(&crate::cleanup::restore::RESTORE),
+        "reopen" => Some(&crate::thread::reopen::REOPEN),
+        "restart" => Some(&crate::thread::restart::RESTART),
+        "repair" => Some(&crate::thread::repair::REPAIR),
         _ => None,
     }
 }

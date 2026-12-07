@@ -20,6 +20,7 @@ use crate::store::Store;
 mod account;
 mod confirm;
 mod events;
+mod lifecycle;
 mod repo;
 mod settings;
 mod switch;
@@ -116,6 +117,71 @@ enum Command {
         thread: Option<String>,
     },
 
+    /// End a thread. What happens to its work depends on the thread.
+    Close {
+        /// A thread's name or id. The default is the current thread.
+        thread: Option<String>,
+        /// Fold into the parent thread.
+        #[arg(long)]
+        fold: bool,
+        /// Keep the revisions and the bookmark, and run no gates.
+        #[arg(long)]
+        keep: bool,
+        /// Propose to trunk through a pull request.
+        #[arg(long)]
+        pr: bool,
+        /// Keep unfinished work in jj as its own revision.
+        #[arg(long)]
+        unfinished: bool,
+        /// Drop the wish to arrive.
+        #[arg(long)]
+        cancel: bool,
+        /// Close the children too, deepest first.
+        #[arg(long)]
+        with_children: bool,
+    },
+
+    /// Bring back a closed thread: a new workspace at the same path, and
+    /// the same agent conversation.
+    Reopen {
+        /// A thread's name or id.
+        thread: String,
+        /// Start the agent even when the live-agent cap is reached.
+        #[arg(long)]
+        over_limit: bool,
+    },
+
+    /// Start a stopped or crashed agent again, in the same workspace and
+    /// conversation.
+    Restart {
+        /// A thread's name or id. The default is the current thread.
+        thread: Option<String>,
+        /// Every thread whose agent is stopped or crashed.
+        #[arg(long, conflicts_with = "thread")]
+        all: bool,
+        /// Move the thread to this account and resume there.
+        #[arg(long)]
+        account: Option<String>,
+        /// Start the agent even when the live-agent cap is reached.
+        #[arg(long)]
+        over_limit: bool,
+    },
+
+    /// List problems and the choices for each, or take one.
+    Repair {
+        /// A thread's name or id. Without one, it only lists.
+        thread: Option<String>,
+        /// Take this choice without asking.
+        #[arg(long)]
+        choose: Option<String>,
+    },
+
+    /// Work with folders that cleanup put away.
+    Trash {
+        #[command(subcommand)]
+        command: TrashCommand,
+    },
+
     /// Tell kiki to manage the jj repo in the current folder.
     Init,
 
@@ -160,6 +226,19 @@ enum Command {
         /// The attempt number from the session row.
         attempt: i64,
     },
+}
+
+#[derive(Subcommand)]
+enum TrashCommand {
+    /// List entries, their sizes, and the day each is deleted.
+    Ls,
+    /// Move a folder back to its old path, as a plain folder.
+    Restore {
+        /// The entry, as `kk trash ls` names it.
+        entry: String,
+    },
+    /// Delete every entry now, after asking.
+    Empty,
 }
 
 #[derive(Subcommand)]
@@ -278,6 +357,49 @@ pub fn run(outside: Outside) -> ExitCode {
             follow,
         }) => events::events(&outside, cli.json, thread.as_deref(), since, follow),
         Some(Command::Switch { thread }) => switch::switch(&outside, thread.as_deref()),
+        Some(Command::Close {
+            thread,
+            fold,
+            keep,
+            pr,
+            unfinished,
+            cancel,
+            with_children,
+        }) => lifecycle::close(
+            &outside,
+            &crate::thread::close::Request {
+                thread,
+                fold,
+                keep,
+                pr,
+                unfinished,
+                cancel,
+                with_children,
+            },
+        ),
+        Some(Command::Reopen { thread, over_limit }) => {
+            lifecycle::reopen(&outside, &thread, over_limit)
+        }
+        Some(Command::Restart {
+            thread,
+            all,
+            account,
+            over_limit,
+        }) => lifecycle::restart(
+            &outside,
+            thread.as_deref(),
+            all,
+            account.as_deref(),
+            over_limit,
+        ),
+        Some(Command::Repair { thread, choose }) => {
+            lifecycle::repair(&outside, cli.json, thread.as_deref(), choose.as_deref())
+        }
+        Some(Command::Trash { command }) => match command {
+            TrashCommand::Ls => lifecycle::trash_ls(&outside),
+            TrashCommand::Restore { entry } => lifecycle::trash_restore(&outside, &entry),
+            TrashCommand::Empty => lifecycle::trash_empty(&outside),
+        },
         Some(Command::Init) => repo::init(&outside),
         Some(Command::Repo { command }) => match command {
             RepoCommand::Ls => repo::ls(&outside),

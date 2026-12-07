@@ -44,7 +44,6 @@ use crate::operations::{
     self, Context, Mode as Drive, OperationKind, OperationRow, Outcome, Point, Step,
 };
 use crate::outside::harness::{HarnessKind, Permissions};
-use crate::outside::processes::Signal;
 use crate::outside::{Liveness, ProcessId};
 use crate::store::{Event, Store, new_id, record_event};
 
@@ -54,10 +53,6 @@ pub const REPORT_DEADLINE_MS: i64 = 60_000;
 
 /// How often a waiting `kk new` looks again.
 const POLL: Duration = Duration::from_millis(5);
-
-/// How long kiki waits after asking Rex to close a terminal, and again
-/// after each signal (`terminal-runtime.md#ending-a-terminal`).
-const END_WAIT: Duration = Duration::from_secs(5);
 
 /// What `kk new` was asked for.
 #[derive(Debug, Clone, Default)]
@@ -475,7 +470,12 @@ fn check_name_free(
     Ok(())
 }
 
-fn check_cap(store: &Store, repo: &Repo, settings: &Settings, over: bool) -> Result<(), Failure> {
+pub(crate) fn check_cap(
+    store: &Store,
+    repo: &Repo,
+    settings: &Settings,
+    over: bool,
+) -> Result<(), Failure> {
     let live = view::live_agents(store.reader(), &repo.repo_id)?;
     let limit = i64::from(settings.limits.live_agents);
     if live >= limit && !over {
@@ -494,7 +494,12 @@ fn check_cap(store: &Store, repo: &Repo, settings: &Settings, over: bool) -> Res
 }
 
 /// The change id of `commit`, read at operation `op`.
-fn change_of(cx: &Context<'_>, root: &Path, op: &str, commit: &str) -> Result<String, Failure> {
+pub(crate) fn change_of(
+    cx: &Context<'_>,
+    root: &Path,
+    op: &str,
+    commit: &str,
+) -> Result<String, Failure> {
     let output = cx
         .outside
         .jj
@@ -569,7 +574,7 @@ fn free_folder(
 }
 
 /// The names of the workspaces jj knows in this repo.
-fn workspace_names(cx: &Context<'_>, root: &Path) -> Result<Vec<String>, Failure> {
+pub(crate) fn workspace_names(cx: &Context<'_>, root: &Path) -> Result<Vec<String>, Failure> {
     let output = cx
         .outside
         .jj
@@ -598,7 +603,7 @@ pub fn folder_name(path: &Path) -> String {
 
 /// Who is acting, for the journal and the events: `owner` or the agent's
 /// thread id.
-fn caller_name() -> String {
+pub(crate) fn caller_name() -> String {
     std::env::var("KIKI_THREAD")
         .ok()
         .filter(|id| !id.is_empty())
@@ -726,7 +731,7 @@ impl OperationKind for Create {
 
 /// Step 1: `jj workspace add` at the base. Already done if jj lists the
 /// workspace and its folder exists.
-struct AddWorkspace;
+pub(crate) struct AddWorkspace;
 
 impl Step for AddWorkspace {
     fn run(
@@ -858,7 +863,7 @@ fn changed(
 /// Step 2: the thread's bookmark at the base, only if the name is free.
 /// If someone made one elsewhere meanwhile, kiki leaves it, and the thread
 /// has no bookmark.
-struct CreateBookmark;
+pub(crate) struct CreateBookmark;
 
 impl Step for CreateBookmark {
     fn before(&self, _cx: &Context<'_>, op: &OperationRow) -> Result<Value, Failure> {
@@ -976,7 +981,7 @@ fn bookmark_at(
 
 /// Step 3: the Rex session and `kk launch`, through [`launch::start_agent_as`].
 /// Already done if the attempt was claimed.
-struct StartAgent;
+pub(crate) struct StartAgent;
 
 impl Step for StartAgent {
     fn needs_repo_lock(&self) -> bool {
@@ -995,7 +1000,7 @@ impl Step for StartAgent {
             cx,
             &mut store,
             &op.thread_id,
-            "new",
+            op.plan["reason"].as_str().unwrap_or("new"),
             op.plan["account"].as_str(),
         )?;
         Ok(json!({
@@ -1019,8 +1024,9 @@ impl Step for StartAgent {
             .query_row(
                 "SELECT session_id FROM sessions
                  WHERE thread_id = ?1 AND state IN ('claimed','running','ended')
+                   AND attempt >= ?2
                  ORDER BY attempt DESC LIMIT 1",
-                [&op.thread_id],
+                params![op.thread_id, min_attempt(op)],
                 |row| row.get(0),
             )
             .optional()
@@ -1041,7 +1047,7 @@ impl Step for StartAgent {
 
 /// Step 4: waits until the session-start hook reports in. This is the
 /// point after which creating only goes forward.
-struct SessionStarted;
+pub(crate) struct SessionStarted;
 
 impl Step for SessionStarted {
     fn needs_repo_lock(&self) -> bool {
@@ -1088,9 +1094,9 @@ impl Step for SessionStarted {
             .query_row(
                 "SELECT session_id FROM sessions
                  WHERE thread_id = ?1 AND harness_session_id IS NOT NULL
-                   AND state IN ('running','ended')
+                   AND state IN ('running','ended') AND attempt >= ?2
                  ORDER BY attempt DESC LIMIT 1",
-                [&op.thread_id],
+                params![op.thread_id, min_attempt(op)],
                 |row| row.get(0),
             )
             .optional()
@@ -1141,268 +1147,49 @@ fn launch_ended(cx: &Context<'_>, thread_id: &str) -> Result<Option<String>, Fai
 }
 
 /// Ends the thread's terminal and harness, as cleanup does
-/// (`docs/reference/book/13-architecture/terminal-runtime.md#ending-a-terminal`):
-/// cancel a planned attempt, ask Rex to close the session, wait, then
-/// signal what remains. A harness that outlives `SIGKILL` makes this fail,
-/// so the folder is not moved.
-pub(crate) fn end_agent(cx: &Context<'_>, thread_id: &str, repo_id: &str) -> Result<(), Failure> {
-    let mut store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
-    let now = cx.now();
-    // 1. Cancel, so a late `kk launch` cannot claim the attempt.
-    store.write(|tx| {
-        tx.execute(
-            "UPDATE sessions SET state = 'failed', end_reason = 'failed', ended_at = ?1
-             WHERE thread_id = ?2 AND state = 'planned'",
-            params![now, thread_id],
-        )
-        .map_err(db("cancel the attempt"))
-    })?;
-    // 2. List the live processes first.
-    let processes: Vec<(String, ProcessId)> = {
-        let conn = store.reader();
-        let mut statement = conn
-            .prepare(
-                "SELECT session_id, pid, start_time FROM sessions
-                 WHERE thread_id = ?1 AND state IN ('claimed','running')",
-            )
-            .map_err(db("list the thread's harnesses"))?;
-        statement
-            .query_map([thread_id], |row| {
-                Ok((
-                    row.get(0)?,
-                    ProcessId {
-                        pid: row.get::<_, i64>(1)? as i32,
-                        start_time: row.get(2)?,
-                    },
-                ))
-            })
-            .map_err(db("list the thread's harnesses"))?
-            .collect::<Result<_, _>>()
-            .map_err(db("list the thread's harnesses"))?
-    };
-    let rex_session: Option<String> = store
-        .reader()
-        .query_row(
-            "SELECT rex_session FROM threads WHERE thread_id = ?1",
-            [thread_id],
-            |row| row.get(0),
-        )
-        .map_err(db("read the thread's Rex session"))?;
-    // 3. Ask Rex. A session that is already gone counts as closed.
-    if let Some(rex_session) = &rex_session {
-        let socket = rex_server::spec(&cx.state_dir).socket;
-        if let Ok(mut connection) = cx.outside.rex.connect(&socket, END_WAIT) {
-            let _ = connection.call("session.destroy", json!({ "session_id": rex_session }));
-        }
-    }
-    // 4. Wait, then signal what remains.
-    let alive = |list: &[(String, ProcessId)]| {
-        list.iter()
-            .filter(|(_, process)| cx.outside.processes.liveness(*process) == Liveness::Running)
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let wait = |list: &[(String, ProcessId)]| {
-        let until = Instant::now() + END_WAIT;
-        loop {
-            let left = alive(list);
-            if left.is_empty() || Instant::now() >= until {
-                return left;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    };
-    let mut left = wait(&processes);
-    for signal in [Signal::Terminate, Signal::Kill] {
-        if left.is_empty() {
-            break;
-        }
-        for (_, process) in &left {
-            cx.outside.processes.signal(*process, signal);
-        }
-        left = wait(&left);
-    }
-    if let Some((_, process)) = left.first() {
-        return Err(Failure::failed(
-            "harness_alive",
-            format!("the harness, process {}, is still running", process.pid),
-        ));
-    }
-    let now = cx.now();
-    store.write(|tx| {
-        for (session_id, process) in &processes {
-            let changed = tx
-                .execute(
-                    "UPDATE sessions SET state = 'failed', end_reason = 'failed', ended_at = ?1
-                     WHERE session_id = ?2 AND state IN ('claimed','running')",
-                    params![now, session_id],
-                )
-                .map_err(db("end the session"))?;
-            if changed == 1 {
-                record_event(
-                    tx,
-                    &Event {
-                        at: now,
-                        repo_id: Some(repo_id),
-                        thread_id: Some(thread_id),
-                        actor: "kiki",
-                        kind: "agent_ended",
-                        level: "silent",
-                        detail: json!({
-                            "session_id": session_id,
-                            "pid": process.pid,
-                            "why": "creating the thread was undone",
-                        }),
-                    },
-                )?;
-            }
-        }
-        Ok(())
-    })
+/// (`docs/reference/book/13-architecture/terminal-runtime.md#ending-a-terminal`).
+/// A harness that outlives `SIGKILL` makes this fail, so the folder is not
+/// moved.
+pub(crate) fn end_agent(cx: &Context<'_>, thread_id: &str, _repo_id: &str) -> Result<(), Failure> {
+    super::ending::end_terminals(
+        cx,
+        thread_id,
+        super::ending::Which::Session,
+        "failed",
+        "creating the thread was undone",
+    )?;
+    Ok(())
 }
 
-/// Moves a folder into the trash with a `trash` row, as cleanup will
-/// (`docs/reference/book/03-threads.md#cleanup-and-trash`): the row and its
-/// file record first, then the rename, then `held`.
-///
-/// The cleanup slice owns the trash. This is the small part that undoing
-/// a create needs (issue #32).
-fn to_trash(cx: &Context<'_>, op: &OperationRow, folder: &Path) -> Result<(), Failure> {
-    let settings = config::Config::load()?.settings(None);
-    let trash = &settings.paths.trash_dir;
-    std::fs::create_dir_all(trash).map_err(|error| {
-        Failure::failed(
-            "trash",
-            format!("could not make the trash {}: {error}", trash.display()),
-        )
-    })?;
-    let entry_id = new_id();
-    let target = trash.join(format!("{entry_id}-{}", folder_name(folder)));
-    let record = file_record(folder);
-    let mut store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
-    let now = cx.now();
-    store.write(|tx| {
-        tx.execute(
-            "INSERT INTO trash (entry_id, repo_id, thread_id, kind, original_path, trash_path,
-               file_record, state, created_at)
-             VALUES (?1, ?2, ?3, 'workspace', ?4, ?5, ?6, 'planned', ?7)",
-            params![
-                entry_id,
-                op.repo_id,
-                op.thread_id,
-                folder.to_string_lossy(),
-                target.to_string_lossy(),
-                record.to_string(),
-                now
-            ],
-        )
-        .map_err(db("plan a trash entry"))
-    })?;
-    std::fs::rename(folder, &target).map_err(|error| {
-        Failure::failed(
-            "trash",
-            format!(
-                "could not move {} into the trash: {error}",
-                folder.display()
-            ),
-        )
-    })?;
-    settle_trash(cx, op, folder)
+/// Moves a folder into the trash with a `trash` row: the row and its
+/// file record first, then the rename, then `held`
+/// (`docs/reference/book/03-threads.md#cleanup-and-trash`).
+pub(crate) fn to_trash(cx: &Context<'_>, op: &OperationRow, folder: &Path) -> Result<(), Failure> {
+    let settings = config::Config::load()?.settings(Some(&op.root_path));
+    crate::cleanup::trash::move_in(
+        cx,
+        &op.repo_id,
+        &op.thread_id,
+        folder,
+        &settings.paths.trash_dir,
+        settings.cleanup.trash_days,
+        None,
+    )?;
+    Ok(())
 }
 
 /// Marks planned trash entries of this folder `held` once their folder is
 /// in the trash and gone from its old path.
 fn settle_trash(cx: &Context<'_>, op: &OperationRow, folder: &Path) -> Result<(), Failure> {
-    let settings = config::Config::load()?.settings(None);
-    let mut store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
-    let now = cx.now();
-    let keep = i64::from(settings.cleanup.trash_days) * 86_400_000;
-    let planned: Vec<(String, String)> = {
-        let conn = store.reader();
-        let mut statement = conn
-            .prepare(
-                "SELECT entry_id, trash_path FROM trash
-                 WHERE thread_id = ?1 AND original_path = ?2 AND state = 'planned'",
-            )
-            .map_err(db("read the trash"))?;
-        statement
-            .query_map(params![op.thread_id, folder.to_string_lossy()], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .map_err(db("read the trash"))?
-            .collect::<Result<_, _>>()
-            .map_err(db("read the trash"))?
-    };
-    store.write(|tx| {
-        for (entry_id, path) in &planned {
-            if !Path::new(path).exists() || folder.symlink_metadata().is_ok() {
-                continue;
-            }
-            tx.execute(
-                "UPDATE trash SET state = 'held', moved_at = ?1, delete_after = ?2
-                 WHERE entry_id = ?3 AND state = 'planned'",
-                params![now, now + keep, entry_id],
-            )
-            .map_err(db("hold a trash entry"))?;
-            record_event(
-                tx,
-                &Event {
-                    at: now,
-                    repo_id: Some(&op.repo_id),
-                    thread_id: Some(&op.thread_id),
-                    actor: "kiki",
-                    kind: "trash_moved_in",
-                    level: "silent",
-                    detail: json!({ "entry_id": entry_id, "from": folder, "to": path }),
-                },
-            )?;
-        }
-        Ok(())
-    })
+    let settings = config::Config::load()?.settings(Some(&op.root_path));
+    crate::cleanup::trash::settle(cx, &op.thread_id, folder, settings.cleanup.trash_days)
 }
 
-/// Every file below `folder`, with its size and a hash of its bytes, so a
-/// later change can be noticed. jj's and Git's own records are left out.
-///
-/// The hash is [FNV-1a], a simple, fast fingerprint. It is not meant to
-/// stop someone who wants to fool it; it only notices a change.
-///
-/// [FNV-1a]: https://en.wikipedia.org/wiki/Fowler%E2%80%93Noll%E2%80%93Vo_hash_function
-fn file_record(folder: &Path) -> Value {
-    fn walk(dir: &Path, root: &Path, files: &mut serde_json::Map<String, Value>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            if dir == root && (name == ".jj" || name == ".git") {
-                continue;
-            }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            let relative = path
-                .strip_prefix(root)
-                .map_or_else(|_| path.display().to_string(), |p| p.display().to_string());
-            if kind.is_dir() {
-                walk(&path, root, files);
-            } else if let Ok(bytes) = std::fs::read(&path) {
-                let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-                for byte in &bytes {
-                    hash ^= u64::from(*byte);
-                    hash = hash.wrapping_mul(0x0100_0000_01b3);
-                }
-                files.insert(
-                    relative,
-                    json!({ "size": bytes.len(), "fnv1a": format!("{hash:016x}") }),
-                );
-            }
-        }
-    }
-    let mut files = serde_json::Map::new();
-    walk(folder, folder, &mut files);
-    json!({ "files": files })
+/// The first attempt that belongs to this operation. A reopen or a
+/// restart plans it as one more than the thread's newest, so that an older
+/// run, which also reported in once, is not taken for the new one.
+fn min_attempt(op: &OperationRow) -> i64 {
+    op.plan["min_attempt"].as_i64().unwrap_or(0)
 }
 
 fn text(value: &Value, key: &str) -> Result<String, Failure> {
