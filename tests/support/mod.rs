@@ -492,8 +492,9 @@ impl Home {
     /// Adds thread `slug` to a registered repo, as `kk new` will leave it:
     /// a jj workspace on trunk in `<home>/<repo>-kiki-<slug>`, named the
     /// same as its folder, and an `active` row for Claude Code under the
-    /// account `default`. Tests use it until `kk new` exists. The folder
-    /// name follows `docs/reference/book/03-threads.md`.
+    /// account `default`, with no agent. It is faster than `kk new`, so
+    /// tests that need no agent use it. The folder name follows
+    /// `docs/reference/book/03-threads.md`.
     pub fn add_thread(&self, repo: &Path, repo_id: &str, slug: &str) -> Thread {
         let name = format!(
             "{}-kiki-{slug}",

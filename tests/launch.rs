@@ -4,10 +4,10 @@
 //! and the "Creating and launching" table in
 //! `docs/reference/book/14-testing.md`.
 //!
-//! `kk new` does not exist yet, so these tests start an agent with
-//! `kk-test drive start`, which runs the same library step that `kk new`
-//! will run. The fake Rex server, the real `kk launch`, and the scripted
-//! harness do the rest.
+//! These tests start an agent with `kk-test drive start`, which runs the
+//! library step that `kk new` runs, so each case can start from a thread
+//! row made by the kit. The fake Rex server, the real `kk launch`, and the
+//! scripted harness do the rest. `tests/new.rs` tests `kk new` itself.
 
 mod support;
 
