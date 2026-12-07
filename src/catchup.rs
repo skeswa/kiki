@@ -6,8 +6,9 @@
 //! The steps, in order:
 //!
 //! 1. Read what changed in jj ([`look_at_repo`]).
-//! 2. Look at processes, Rex terminals, and the trash. Not built yet: the
-//!    launcher, Rex, and trash steps of Stage 1 add them
+//! 2. Look at processes, Rex terminals, and the trash. [`agents`] looks
+//!    at the Rex server, launch attempts, and harness processes. The trash
+//!    is not built yet
 //!    (`docs/reference/book/15-build-sequencing.md#stage-1-one-hosted-thread`).
 //! 3. Record what it saw, one event for each change, in one short
 //!    transaction.
@@ -30,6 +31,8 @@ use crate::operations::locks::{CATCH_UP_WAIT, Held, Taken};
 use crate::operations::{self, Context, Within};
 use crate::outside::jj;
 use crate::store::{Event, Store, record_event};
+
+pub mod agents;
 
 /// Who is catching up. It decides how much catch-up looks at and does
 /// (the table in `op-log-watcher.md#what-catch-up-does`).
@@ -97,6 +100,12 @@ pub fn catch_up(cx: &Context<'_>, store: &mut Store, scope: &Scope) -> Result<Re
                 repo.root_path.display()
             )),
         }
+    }
+
+    if let Err(failure) = agents::look(cx, store, &within) {
+        report
+            .warnings
+            .push(format!("could not look at agents: {}", failure.message));
     }
 
     let recovered = operations::recover(cx, store, &within)?;

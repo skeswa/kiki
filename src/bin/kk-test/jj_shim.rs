@@ -76,7 +76,16 @@ pub fn main(layout: &Layout) -> ExitCode {
     let seed = bump_counter(&dir.join("seed"));
     let stamp = utc_text(layout.now_ms());
     let mut command = Command::new(real);
+    // jj also reads Git's settings from the home folder, such as a global
+    // ignore file (`core.excludesFile`). So jj gets the test's home folder
+    // even when the caller is a test itself, whose `HOME` is the
+    // developer's, and a developer's settings cannot change what jj saves.
+    if let Some(home) = layout.root.parent() {
+        command.env("HOME", home);
+    }
     command
+        .env_remove("XDG_CONFIG_HOME")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(&args)
         .env("JJ_USER", "Kiki Test")
         .env("JJ_EMAIL", "test@kiki.invalid")

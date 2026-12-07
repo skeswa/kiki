@@ -149,7 +149,7 @@ fn repo_ls_lists_every_managed_repo() {
             .as_str()
             .unwrap()
             .to_string();
-    home.add_thread(&repo_id, "cart", "active");
+    home.add_thread_row(&repo_id, "cart", "active");
 
     let listed = home.kk(&["repo", "ls", "--json"]);
     listed.expect_ok();
@@ -194,7 +194,7 @@ fn unregister_refuses_while_a_thread_is_open() {
         .as_str()
         .unwrap()
         .to_string();
-    home.add_thread(&repo_id, "cart", "proposed");
+    home.add_thread_row(&repo_id, "cart", "proposed");
 
     // It refuses before it would ask, so even with no terminal the answer
     // is code 4.
@@ -222,7 +222,7 @@ fn unregister_at_a_terminal_forgets_the_repo_and_keeps_its_revisions() {
         .as_str()
         .unwrap()
         .to_string();
-    let closed = home.add_thread(&repo_id, "old", "closed");
+    let closed = home.add_thread_row(&repo_id, "old", "closed");
     home.jj(&repo, &["bookmark", "create", "old", "-r", "main"]);
     let bookmarks = home.jj(&repo, &["bookmark", "list"]);
     home.set_clock(1_800_000_000_000);
@@ -299,7 +299,7 @@ fn unregister_refuses_when_a_thread_starts_while_the_owner_reads() {
     let screen = terminal.wait_for("[y/N]");
     assert!(screen.contains("its 0 closed threads"), "{screen}");
     // An agent starts a thread before the owner answers.
-    home.add_thread(&repo_id, "late", "creating");
+    home.add_thread_row(&repo_id, "late", "creating");
     terminal.type_line("y");
     let run = terminal.finish();
     run.expect_code(4);
@@ -317,7 +317,7 @@ fn unregister_refuses_when_a_thread_starts_while_the_owner_reads() {
     });
     let mut terminal = home.kk_at_terminal(&repo, &["repo", "unregister"]);
     terminal.wait_for("its 1 closed thread\n");
-    home.add_thread(&repo_id, "later", "closed");
+    home.add_thread_row(&repo_id, "later", "closed");
     terminal.type_line("yes");
     let run = terminal.finish();
     run.expect_code(4);

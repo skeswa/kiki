@@ -53,7 +53,7 @@ const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// The folder's path is kept short on purpose. Kiki's Rex socket lives at
 /// `$HOME/.local/share/kiki/rex/server.sock`, and macOS allows a socket
 /// path of at most 104 bytes. With a long `TMPDIR`, set `KIKI_TEST_TMPDIR`
-/// to a shorter folder.
+/// to a shorter folder, or let [`short_base`] pick one.
 pub struct Home {
     dir: tempfile::TempDir,
     layout: Layout,
@@ -179,10 +179,11 @@ impl Home {
         std::fs::write(path, text).unwrap();
     }
 
-    /// Adds a thread row for `repo_id`, as if `kk new` had made it, and
-    /// returns its id. Tests use it where how the thread was made does not
-    /// matter.
-    pub fn add_thread(&self, repo_id: &str, slug: &str, lifecycle: &str) -> String {
+    /// Adds only a thread row for `repo_id`, in state `lifecycle`, and
+    /// returns its id. It makes no jj workspace, so use it where only the
+    /// row matters, such as counting open threads. [`Home::add_thread`]
+    /// makes a whole thread.
+    pub fn add_thread_row(&self, repo_id: &str, slug: &str, lifecycle: &str) -> String {
         let thread_id = kiki::store::new_id();
         let now = self.now_ms();
         let folder = self.path().join(format!("{slug}-folder"));
@@ -411,6 +412,19 @@ impl Home {
         repo_id
     }
 
+    /// kiki's view of the outside in this home, as `kk-test` builds it:
+    /// real jj through the shim, and the fakes. A test uses it to call a
+    /// part of kiki that no command reaches yet.
+    pub fn outside(&self) -> kiki::outside::Outside {
+        kiki::outside::fake::outside(&self.layout)
+    }
+
+    /// Opens the state database with kiki's own store.
+    pub fn store(&self) -> kiki::store::Store {
+        kiki::store::Store::open(&self.state_dir(), &kiki::outside::NoStops)
+            .expect("open the store")
+    }
+
     /// The names of jj's operation heads in `repo`.
     pub fn op_heads(&self, repo: &Path) -> Vec<String> {
         let heads = kiki::outside::jj::op_heads_dir(repo).expect("a jj repo");
@@ -438,6 +452,161 @@ impl Home {
         // SAFETY: `flock` only changes the lock on this open file.
         let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
         taken.then_some(file)
+    }
+}
+
+/// A thread made for a test: its row and its jj workspace.
+pub struct Thread {
+    pub id: String,
+    pub slug: String,
+    /// The workspace folder, with links resolved, as kiki records it.
+    pub workspace: PathBuf,
+}
+
+impl Home {
+    /// Adds thread `slug` to a registered repo, as `kk new` will leave it:
+    /// a jj workspace on trunk in `<home>/<repo>-kiki-<slug>`, named the
+    /// same as its folder, and an `active` row for Claude Code under the
+    /// account `default`. Tests use it until `kk new` exists. The folder
+    /// name follows `docs/reference/book/03-threads.md`.
+    pub fn add_thread(&self, repo: &Path, repo_id: &str, slug: &str) -> Thread {
+        let name = format!(
+            "{}-kiki-{slug}",
+            repo.file_name().unwrap().to_string_lossy()
+        );
+        let folder = self.path().join(&name);
+        self.jj(
+            repo,
+            &[
+                "workspace",
+                "add",
+                "--name",
+                &name,
+                "-r",
+                "main",
+                folder.to_str().unwrap(),
+            ],
+        );
+        let workspace = std::fs::canonicalize(&folder).unwrap();
+        let ids = self.jj(
+            repo,
+            &[
+                "log",
+                "-r",
+                "main",
+                "--no-graph",
+                "-T",
+                "commit_id ++ \" \" ++ change_id",
+            ],
+        );
+        let (commit, change) = ids.trim().split_once(' ').unwrap();
+        let id = kiki::store::new_id();
+        let now = self.now_ms();
+        self.write_db(|tx| {
+            tx.execute(
+                "INSERT INTO threads (thread_id, repo_id, slug, lifecycle, mode, permissions,
+                   harness, workspace_name, workspace_path, synced_base, base_change,
+                   touched_at, created_at)
+                 VALUES (?1, ?2, ?3, 'active', 'autonomous', 'reviewed', 'claude-code',
+                   ?4, ?5, ?6, ?7, ?8, ?8)",
+                rusqlite::params![
+                    id,
+                    repo_id,
+                    slug,
+                    name,
+                    workspace.to_str().unwrap(),
+                    commit,
+                    change,
+                    now
+                ],
+            )
+            .unwrap();
+        });
+        Thread {
+            id,
+            slug: slug.to_string(),
+            workspace,
+        }
+    }
+
+    /// Saves a `prompt` note for a thread. The next new harness gets the
+    /// oldest waiting one as its first prompt.
+    pub fn add_prompt(&self, thread_id: &str, text: &str) {
+        let now = self.now_ms();
+        self.write_db(|tx| {
+            tx.execute(
+                "INSERT INTO notes (note_id, thread_id, kind, text, cause, created_at)
+                 VALUES (?1, ?2, 'prompt', ?3, ?1, ?4)",
+                rusqlite::params![kiki::store::new_id(), thread_id, text, now],
+            )
+            .unwrap();
+        });
+    }
+
+    /// Runs `kk-test drive`, which reaches library steps that no command
+    /// reaches yet. See `src/bin/kk-test/drive.rs`.
+    pub fn drive(&self, args: &[&str]) -> Run {
+        let mut command = self.command(KK_TEST);
+        command.arg("drive").args(args);
+        Run::of(command)
+    }
+
+    /// Starts `kk-test drive` and returns at once, for a test that must
+    /// act while it waits.
+    pub fn drive_in_background(&self, args: &[&str]) -> std::process::Child {
+        let mut command = self.command(KK_TEST);
+        command
+            .arg("drive")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command.spawn().expect("start kk-test drive")
+    }
+
+    /// Each start of the fake Rex server, oldest first.
+    pub fn rex_starts(&self) -> Vec<Value> {
+        read_lines(&self.layout.rex().join("starts.jsonl"))
+    }
+
+    /// Each terminal the fake Rex server started, oldest first.
+    pub fn rex_blocks(&self) -> Vec<Value> {
+        read_lines(&self.layout.rex().join("blocks.jsonl"))
+    }
+
+    /// What one fake terminal printed.
+    pub fn rex_block_output(&self, block_id: &str) -> String {
+        let name = format!("{}.log", block_id.replace(':', "-"));
+        std::fs::read_to_string(self.layout.rex().join("blocks").join(name)).unwrap_or_default()
+    }
+
+    /// The scripted harnesses that started, one log entry each.
+    pub fn harness_starts(&self) -> Vec<Value> {
+        self.harness_log()
+            .into_iter()
+            .filter(|entry| entry["kind"] == "start")
+            .collect()
+    }
+}
+
+/// Whether a process with this number exists. A zombie counts, so use it
+/// only for processes that something reaps.
+pub fn process_exists(pid: i64) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+/// Waits for a background program to end and returns how it went.
+pub fn finish(child: std::process::Child) -> Run {
+    let started = Instant::now();
+    let output = child.wait_with_output().expect("wait for the program");
+    use std::os::unix::process::ExitStatusExt;
+    Run {
+        code: output.status.code(),
+        signal: output.status.signal(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        took: started.elapsed(),
     }
 }
 
@@ -694,19 +863,37 @@ paginate = "never"
 color = "never"
 "#;
 
+/// The longest path a test home holds below itself, the Rex socket:
+/// `k` and 4 random characters, then `/.local/share/kiki/rex/server.sock`.
+const SOCKET_TAIL: usize = "/kxxxx/.local/share/kiki/rex/server.sock".len();
+
+/// macOS allows a socket path of at most 104 bytes, counting the ending
+/// zero byte.
+const SOCKET_LIMIT: usize = 103;
+
 /// Where test homes go: `KIKI_TEST_TMPDIR`, or else the system's temporary
 /// folder. On macOS `/tmp` is a link to `/private/tmp`, so the shorter
 /// spelling names the same folder.
+///
+/// If that folder is still too long for the Rex socket, homes go in the
+/// nearest folder above it that is short enough. A deep scratch `TMPDIR`
+/// would otherwise fail every Rex test with `rex_socket_too_long`.
 fn short_base() -> PathBuf {
     let base = std::env::var_os("KIKI_TEST_TMPDIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    if let Ok(rest) = base.strip_prefix("/private/tmp")
-        && std::fs::canonicalize("/tmp").is_ok_and(|tmp| tmp == Path::new("/private/tmp"))
-    {
-        return Path::new("/tmp").join(rest);
-    }
-    base
+    let base = match base.strip_prefix("/private/tmp") {
+        Ok(rest)
+            if std::fs::canonicalize("/tmp").is_ok_and(|tmp| tmp == Path::new("/private/tmp")) =>
+        {
+            Path::new("/tmp").join(rest)
+        }
+        _ => base,
+    };
+    let fits = |dir: &Path| dir.as_os_str().len() + SOCKET_TAIL <= SOCKET_LIMIT;
+    base.ancestors()
+        .find(|dir| fits(dir))
+        .map_or(base.clone(), Path::to_path_buf)
 }
 
 /// The real jj, found once on the `PATH` that the tests started with.

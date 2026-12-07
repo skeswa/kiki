@@ -39,7 +39,9 @@
 //! | `keep_running` | reply that it closed, but leave the program running     |
 //!
 //! While `$HOME/fakes/rex/reuse-ids` exists, ids restart from 1 on every
-//! server start, as if a restarted server reused them.
+//! server start, as if a restarted server reused them. A number in
+//! `$HOME/fakes/rex/api-revision` makes the server speak that older API
+//! revision.
 
 use std::collections::HashMap;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -178,10 +180,11 @@ impl Server {
         if hello["type"] != "hello" {
             return;
         }
-        let revision = hello["api_revision"]
-            .as_i64()
-            .unwrap_or(API_REVISION)
-            .min(API_REVISION);
+        let spoken = std::fs::read_to_string(self.layout.rex().join("api-revision"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(API_REVISION);
+        let revision = hello["api_revision"].as_i64().unwrap_or(spoken).min(spoken);
         let welcome = json!({
             "type": "welcome",
             "protocol": "rex.control.v1",

@@ -21,6 +21,9 @@
 //! | `kiki-notify` | the fake notification command                          |
 //! | anything else | `kk`, with the fakes in `kiki::outside::fake`          |
 //!
+//! As `kk`, its first word may also be `drive`, which runs library steps
+//! that no command reaches yet (see `drive.rs`).
+//!
 //! The test kit links those names to this program in `$HOME/fakes/bin`.
 //! Each part keeps its state in files there; `kiki::outside::fake::Layout`
 //! lists them.
@@ -30,6 +33,7 @@ use std::process::ExitCode;
 
 use kiki::outside::fake::{self, Layout};
 
+mod drive;
 mod fake_gh;
 mod fake_notify;
 mod fake_rex;
@@ -63,6 +67,10 @@ fn main() -> ExitCode {
     let layout = Layout::from_env().unwrap_or(Layout {
         root: PathBuf::from("/nonexistent/fakes"),
     });
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|word| word == "drive") {
+        return drive::main(fake::outside(&layout), &args[1..]);
+    }
     kiki::cli::run(fake::outside(&layout))
 }
 

@@ -68,6 +68,17 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         rest: Vec<String>,
     },
+
+    /// What Rex runs in a new agent terminal: claims one launch attempt
+    /// and becomes the harness. Hidden, because only kiki asks for it; see
+    /// `docs/reference/book/13-architecture/terminal-runtime.md#launching-an-agent-once`.
+    #[command(hide = true)]
+    Launch {
+        /// The thread's id.
+        thread: String,
+        /// The attempt number from the session row.
+        attempt: i64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -144,6 +155,10 @@ pub fn run(outside: Outside) -> ExitCode {
             ConfigCommand::Show => settings::show(&outside),
             ConfigCommand::Path => settings::path(&outside),
         },
+        // On success it has become the harness and never returns here.
+        Some(Command::Launch { thread, attempt }) => {
+            Err(crate::thread::launch::launcher(&outside, &thread, attempt))
+        }
         Some(Command::Hook { .. }) => unreachable!("hooks return above"),
     };
     match result {
@@ -174,15 +189,7 @@ struct Output {
 }
 
 fn ls(outside: &Outside) -> Result<Output, Failure> {
-    let state_dir = config::state_dir()?;
-    let mut store = Store::open(&state_dir, outside.stops.as_ref())?;
-    let cx = Context::new(outside, state_dir);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    // Every command catches up first, even one that only reads
-    // (`docs/reference/book/13-architecture/op-log-watcher.md#what-catch-up-does`).
-    let report = catch_up(&cx, &mut store, &Scope::Command { cwd: cwd.clone() })?;
-    warn(&report.warnings);
-
+    let Started { store, cwd, .. } = begin(outside)?;
     let repos = catchup::repos_for(&store, &cwd)?;
     if repos.is_empty() {
         return Ok(Output {

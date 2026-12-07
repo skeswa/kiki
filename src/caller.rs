@@ -9,10 +9,16 @@
 
 use crate::failure::Failure;
 
+/// Whether `kk` runs inside an agent. `kk launch` sets `KIKI_THREAD` for
+/// the harness, and the agent's commands inherit it.
+pub fn is_agent() -> bool {
+    std::env::var_os("KIKI_THREAD").is_some_and(|thread| !thread.is_empty())
+}
+
 /// Refuses with exit code 3 unless the owner is calling. `command` names
 /// the command for the message, such as `kk init`.
 pub fn require_owner(command: &str) -> Result<(), Failure> {
-    if std::env::var_os("KIKI_THREAD").is_some_and(|thread| !thread.is_empty()) {
+    if is_agent() {
         return Err(Failure::new(
             3,
             "owner_only",
