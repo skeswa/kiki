@@ -10,6 +10,7 @@
 //! | --------------------------------------- | ------------------------------------ |
 //! | `kk-test drive server`                  | `thread::rex_server::ensure`         |
 //! | `kk-test drive start <thread> [reason]` | `thread::launch::start_agent`        |
+//! | `kk-test drive start <thread> <reason> <account>` | `thread::launch::start_agent_as` |
 //!
 //! Each prints one JSON object, or a failure with `kk`'s exit codes.
 //! Move a test to the real command once it exists, and remove its line.
@@ -29,10 +30,11 @@ pub fn main(outside: Outside, args: &[String]) -> ExitCode {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match words.as_slice() {
         ["server"] => server(&outside),
-        ["start", thread] => start(&outside, thread, "new"),
-        ["start", thread, reason] => start(&outside, thread, reason),
+        ["start", thread] => start(&outside, thread, "new", None),
+        ["start", thread, reason] => start(&outside, thread, reason, None),
+        ["start", thread, reason, account] => start(&outside, thread, reason, Some(account)),
         _ => {
-            eprintln!("kk-test drive: use `server` or `start <thread> [reason]`");
+            eprintln!("kk-test drive: use `server` or `start <thread> [reason [account]]`");
             return ExitCode::from(2);
         }
     };
@@ -65,11 +67,16 @@ fn server(outside: &Outside) -> Result<Value, Failure> {
     }))
 }
 
-fn start(outside: &Outside, thread: &str, reason: &str) -> Result<Value, Failure> {
+fn start(
+    outside: &Outside,
+    thread: &str,
+    reason: &str,
+    account: Option<&str>,
+) -> Result<Value, Failure> {
     let state_dir = config::state_dir()?;
     let mut store = Store::open(&state_dir, outside.stops.as_ref())?;
     let cx = Context::new(outside, state_dir);
-    let started = launch::start_agent(&cx, &mut store, thread, reason)?;
+    let started = launch::start_agent_as(&cx, &mut store, thread, reason, account)?;
     Ok(json!({
         "session_id": started.session_id,
         "attempt": started.attempt,

@@ -33,6 +33,9 @@ pub(crate) struct Ended {
     pub process: ProcessId,
     /// The process started before the machine did, so a reboot ended it.
     pub reboot: bool,
+    /// Its last hook was `SessionEnd`: the harness said it was ending, so
+    /// this was no crash.
+    pub said_goodbye: bool,
 }
 
 /// Looks at the server, then at every launch attempt and harness process
@@ -51,7 +54,13 @@ pub(crate) fn look(cx: &Context<'_>, store: &mut Store, within: &Within) -> Resu
             expire_attempt(tx, session_id, thread_id, repo_id, now)?;
         }
         for row in &ended {
-            let reason = if row.reboot { "reboot" } else { "crashed" };
+            let reason = if row.said_goodbye {
+                "ended"
+            } else if row.reboot {
+                "reboot"
+            } else {
+                "crashed"
+            };
             end_session(tx, row, reason, now)?;
         }
         Ok(())
@@ -169,7 +178,8 @@ pub(crate) fn ended(
 fn live_rows(conn: &Connection, within: &Within) -> Result<Vec<Ended>, Failure> {
     let (filter, value) = scope(within);
     let sql = format!(
-        "SELECT s.session_id, s.thread_id, t.repo_id, s.pid, s.start_time
+        "SELECT s.session_id, s.thread_id, t.repo_id, s.pid, s.start_time,
+                s.last_hook IS 'SessionEnd'
          FROM sessions s JOIN threads t ON t.thread_id = s.thread_id
          WHERE s.state IN ('claimed','running') AND {filter}"
     );
@@ -185,6 +195,7 @@ fn live_rows(conn: &Connection, within: &Within) -> Result<Vec<Ended>, Failure> 
                     start_time: row.get(4)?,
                 },
                 reboot: false,
+                said_goodbye: row.get(5)?,
             })
         })
         .map_err(db("list live sessions"))?

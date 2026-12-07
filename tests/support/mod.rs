@@ -162,9 +162,34 @@ impl Home {
     /// Starts `kk` from `dir` at a terminal, as the owner would run it, so
     /// it may ask a question. See [`Terminal`].
     pub fn kk_at_terminal(&self, dir: &Path, args: &[&str]) -> Terminal {
+        self.kk_at_terminal_env(dir, args, &[])
+    }
+
+    /// [`Home::kk_at_terminal`] with extra environment variables.
+    pub fn kk_at_terminal_env(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        extra: &[(&str, &str)],
+    ) -> Terminal {
         let mut command = self.command(KK_TEST);
         command.args(args).current_dir(dir);
+        for (name, value) in extra {
+            command.env(name, value);
+        }
         Terminal::start(command)
+    }
+
+    /// Runs `kk hook <event>` in `dir` as a harness would: with the event's
+    /// details as JSON on standard input, and extra variables such as
+    /// `KIKI_THREAD`.
+    pub fn hook(&self, dir: &Path, event: &str, payload: &Value, extra: &[(&str, &str)]) -> Run {
+        let mut command = self.command(KK_TEST);
+        command.args(["hook", event]).current_dir(dir);
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        Run::with_input(command, payload.to_string().as_bytes())
     }
 
     /// The settings file, `~/.config/kiki/config.toml`.
@@ -551,6 +576,16 @@ impl Home {
         Run::of(command)
     }
 
+    /// [`Home::drive`] with extra environment variables.
+    pub fn drive_env(&self, args: &[&str], extra: &[(&str, &str)]) -> Run {
+        let mut command = self.command(KK_TEST);
+        command.arg("drive").args(args);
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        Run::of(command)
+    }
+
     /// Starts `kk-test drive` and returns at once, for a test that must
     /// act while it waits.
     pub fn drive_in_background(&self, args: &[&str]) -> std::process::Child {
@@ -669,6 +704,22 @@ impl Run {
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             took: started.elapsed(),
         }
+    }
+
+    /// Runs `command` with `input` on its standard input.
+    pub fn with_input(mut command: Command, input: &[u8]) -> Run {
+        use std::io::Write;
+        let started = Instant::now();
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|error| panic!("could not start {command:?}: {error}"));
+        let _ = child.stdin.take().unwrap().write_all(input);
+        let mut run = finish(child);
+        run.took = started.elapsed();
+        run
     }
 
     /// Standard output as one JSON object, as `--json` promises.

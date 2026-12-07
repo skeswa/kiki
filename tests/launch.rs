@@ -38,6 +38,12 @@ fn kinds(home: &Home) -> Vec<String> {
         .collect()
 }
 
+/// A claimed attempt. Its harness may already have reported in through the
+/// session-start hook, which makes the row `running`.
+fn assert_claimed(state: &Value) {
+    assert!(state == "claimed" || state == "running", "{state}");
+}
+
 fn creates(home: &Home) -> usize {
     home.rex_requests()
         .iter()
@@ -53,7 +59,7 @@ fn a_new_agent_starts_once_in_its_own_terminal_with_its_first_prompt() {
     let run = home.drive(&["start", &thread.id]);
     run.expect_ok();
     let out = run.json();
-    assert_eq!(out["state"], "claimed");
+    assert_claimed(&out["state"]);
     assert_eq!(out["attempt"], 1);
     assert_eq!(out["reply_lost"], false);
 
@@ -78,7 +84,7 @@ fn a_new_agent_starts_once_in_its_own_terminal_with_its_first_prompt() {
 
     // The claim names the launcher's process and its terminal.
     let session = &session_rows(&home)[0];
-    assert_eq!(session["state"], "claimed");
+    assert_claimed(&session["state"]);
     assert_eq!(session["reason"], "new");
     assert_eq!(session["rex_block"], out["rex_block"]);
     let server = &home.rows("SELECT * FROM rex_server")[0];
@@ -140,7 +146,7 @@ fn a_lost_reply_is_not_sent_again_and_starts_one_harness() {
     run.expect_ok();
     let out = run.json();
     assert_eq!(out["reply_lost"], true);
-    assert_eq!(out["state"], "claimed");
+    assert_claimed(&out["state"]);
     assert_eq!(creates(&home), 1, "kiki called Rex again");
     assert_eq!(home.rex_blocks().len(), 1);
 

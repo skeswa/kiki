@@ -23,7 +23,7 @@ use std::time::Duration;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
 
-use super::rex_server;
+use super::{accounts, rex_server};
 use crate::catchup::agents;
 use crate::config;
 use crate::failure::Failure;
@@ -101,7 +101,20 @@ pub fn start_agent(
     thread_id: &str,
     reason: &str,
 ) -> Result<Started, Failure> {
-    let mut server = rex_server::ensure(cx, store)?;
+    start_agent_as(cx, store, thread_id, reason, None)
+}
+
+/// [`start_agent`], under the account `account` if one is given, as
+/// `kk new --account` and `kk restart --account` ask. Without one, kiki
+/// chooses (`harness-adapter.md#choosing-an-account`). The choice is
+/// saved on the thread and on the new session row.
+pub fn start_agent_as(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    reason: &str,
+    account: Option<&str>,
+) -> Result<Started, Failure> {
     let thread = read_thread(store.reader(), thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
     if matches!(thread.lifecycle.as_str(), "closed" | "failed") {
@@ -111,6 +124,27 @@ pub fn start_agent(
             format!("thread {} is {}", thread.slug, thread.lifecycle),
         ));
     }
+    // The account comes first: with none signed in, nothing else starts.
+    let kind = HarnessKind::parse(&thread.harness).ok_or_else(|| {
+        Failure::failed(
+            "bad_harness",
+            format!(
+                "thread {} names an unknown harness {}",
+                thread.slug, thread.harness
+            ),
+        )
+    })?;
+    let settings = config::Config::load()?.settings(Some(&thread.repo_root));
+    let account = accounts::choose(
+        cx,
+        store.reader(),
+        &settings,
+        kind,
+        // A new thread has never run, so it has no account of its own yet.
+        (reason != "new").then_some(thread.account.as_str()),
+        account,
+    )?;
+    let mut server = rex_server::ensure(cx, store)?;
 
     // 1. Plan the attempt.
     let now = cx.now();
@@ -147,7 +181,7 @@ pub fn start_agent(
                 session_id,
                 thread_id,
                 attempt,
-                thread.account,
+                account,
                 reason,
                 server.instance_id,
                 now + LAUNCH_DEADLINE_MS,
@@ -155,6 +189,11 @@ pub fn start_agent(
             ],
         )
         .map_err(db("plan the attempt"))?;
+        tx.execute(
+            "UPDATE threads SET account = ?1 WHERE thread_id = ?2",
+            params![account, thread_id],
+        )
+        .map_err(db("record the thread's account"))?;
         Ok(attempt)
     })?;
 
@@ -525,6 +564,14 @@ fn claim(outside: &Outside, thread_id: &str, attempt: i64) -> Result<Claimed, Fa
             format!("thread {} has an unknown permission setting", thread.slug),
         )
     })?;
+    // The settings apply at each launch, and are read before the claim so
+    // that a mistake in them claims nothing (`11-configuration.md#harnesses`).
+    let settings = config::Config::load()?.settings(Some(&thread.repo_root));
+    let accounts_listed = accounts::listed(&settings, kind).len();
+    let extra_args = match kind {
+        HarnessKind::ClaudeCode => settings.claude_code.args.clone(),
+        HarnessKind::Codex => settings.codex.args.clone(),
+    };
     // Every reason but `new` continues the thread's conversation. Kiki
     // never starts a new conversation in place of one it cannot resume.
     let resume = if reason == "new" {
@@ -658,10 +705,8 @@ fn claim(outside: &Outside, thread_id: &str, attempt: i64) -> Result<Claimed, Fa
             state_dir,
             permissions,
             account,
-            // The settings file is not read yet (issue #27), so only the
-            // account `default` is listed.
-            accounts_listed: 1,
-            extra_args: Vec::new(),
+            accounts_listed,
+            extra_args,
         },
         resume,
         prompt,
@@ -702,19 +747,25 @@ fn give_prompt(
 /// Writes the harness's settings and becomes it. Returns only on failure.
 fn become_harness(outside: &Outside, claimed: Claimed) -> Failure {
     let harness = outside.harness(claimed.kind);
-    let result = harness.settings(&claimed.spec).map(|()| {
-        let call = match &claimed.resume {
-            Some(conversation) => harness.resume(
-                &claimed.spec,
-                conversation,
-                claimed.prompt.as_deref().unwrap_or(RESUME_TEXT),
-            ),
-            None => harness.launch(&claimed.spec, claimed.prompt.as_deref()),
-        };
-        // Replacing keeps the process id and start time, so the claim
-        // stays true for the harness.
-        outside.processes.exec(&call)
-    });
+    // The account folder normally exists from `kk account login`. Making
+    // any missing link here costs little and never touches a login.
+    let home = config::home().unwrap_or_else(|_| PathBuf::from("/"));
+    let result = harness
+        .prepare_account(&claimed.spec.state_dir, &home, &claimed.spec.account)
+        .and_then(|_| harness.settings(&claimed.spec))
+        .map(|()| {
+            let call = match &claimed.resume {
+                Some(conversation) => harness.resume(
+                    &claimed.spec,
+                    conversation,
+                    claimed.prompt.as_deref().unwrap_or(RESUME_TEXT),
+                ),
+                None => harness.launch(&claimed.spec, claimed.prompt.as_deref()),
+            };
+            // Replacing keeps the process id and start time, so the claim
+            // stays true for the harness.
+            outside.processes.exec(&call)
+        });
     let error = match result {
         Ok(error) | Err(error) => error,
     };

@@ -17,6 +17,7 @@ use crate::operations::Context;
 use crate::outside::Outside;
 use crate::store::Store;
 
+mod account;
 mod confirm;
 mod repo;
 mod settings;
@@ -56,6 +57,12 @@ enum Command {
         command: ConfigCommand,
     },
 
+    /// List the accounts your harnesses may run under, or sign in to one.
+    Account {
+        #[command(subcommand)]
+        command: AccountCommand,
+    },
+
     /// What a harness runs at its hooks. Hidden, because only programs run
     /// it; see `docs/reference/book/09-commands.md#hidden-commands`.
     #[command(hide = true)]
@@ -88,6 +95,25 @@ enum RepoCommand {
     /// Make kiki forget the repo in the current folder. Its revisions and
     /// bookmarks stay in jj.
     Unregister,
+}
+
+#[derive(Subcommand)]
+enum AccountCommand {
+    /// List each account, whether it is signed in on this Mac, and until
+    /// when.
+    Ls,
+    /// Sign in to one account with the harness's own command, such as
+    /// `claude auth login`.
+    Login {
+        /// The account's name from `[harness.<name>] accounts`.
+        name: String,
+        /// `claude-code` or `codex`. The default is `[defaults] harness`.
+        #[arg(long)]
+        harness: Option<String>,
+        /// Words after `--` go to the harness's own command.
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -154,6 +180,14 @@ pub fn run(outside: Outside) -> ExitCode {
             ConfigCommand::Get { key } => settings::get(&outside, &key),
             ConfigCommand::Show => settings::show(&outside),
             ConfigCommand::Path => settings::path(&outside),
+        },
+        Some(Command::Account { command }) => match command {
+            AccountCommand::Ls => account::ls(&outside),
+            AccountCommand::Login {
+                name,
+                harness,
+                args,
+            } => account::login(&outside, &name, harness.as_deref(), &args),
         },
         // On success it has become the harness and never returns here.
         Some(Command::Launch { thread, attempt }) => {
@@ -275,37 +309,65 @@ fn warn(warnings: &[String]) {
 
 /// `kk hook <event>`: what a harness runs at its hooks.
 ///
-/// It always ends with code 0 and prints nothing, even when something
-/// fails, so the agent's tool call goes on. The next hook or command
+/// It always lets the agent's tool call go on. When something fails, it
+/// ends with code 0 and prints nothing, and the next hook or command
 /// catches up. See
 /// `docs/reference/book/13-architecture/harness-adapter.md#hooks-never-block`.
 ///
-/// For now a hook has nothing to do. It opens the database and reads jj's
-/// newest operation, which is the work every later hook starts with. Its
-/// speed is measured with `mise run bench:hook` against the budget in
+/// For one of kiki's agents it records what the event says
+/// ([`crate::thread::hooks`]). Its speed is measured with
+/// `mise run bench:hook` against the budget in
 /// `docs/reference/book/13-architecture/crates.md#time-budgets`.
 fn hook(outside: &Outside, event: Option<&str>) -> ExitCode {
     // A bug that panics must not print to the agent either. Rust would
     // print the panic message and end with code 101.
     std::panic::set_hook(Box::new(|_| {}));
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = hook_steps(outside, event);
-    }));
-    ExitCode::SUCCESS
+    let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        hook_steps(outside, event).ok()
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    // Only the adapter's own answer may use another code, such as the 2
+    // that wakes an agent from `kk hook wait`.
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.write_all(output.stdout.as_bytes());
+    let mut stderr = std::io::stderr().lock();
+    let _ = stderr.write_all(output.stderr.as_bytes());
+    ExitCode::from(u8::try_from(output.exit_code).unwrap_or(0))
 }
 
-fn hook_steps(_outside: &Outside, _event: Option<&str>) -> Result<(), Failure> {
+fn hook_steps(
+    outside: &Outside,
+    event: Option<&str>,
+) -> Result<crate::outside::harness::HookOutput, Failure> {
     // No file, an older file, or a newer one: the hook does not migrate.
     // The next command does that, as the schema chapter says.
-    let Some(_store) = Store::open_for_hook(&config::state_dir()?)? else {
-        return Ok(());
+    let state_dir = config::state_dir()?;
+    let Some(mut store) = Store::open_for_hook(&state_dir)? else {
+        return Ok(Default::default());
     };
     // A harness runs its hooks in the agent's folder, so the repo is the
     // one around the current folder.
     let here = std::env::current_dir()
         .map_err(|error| Failure::failed("no_cwd", format!("no current folder: {error}")))?;
     let _newest = catchup::newest_operation(&here);
-    Ok(())
+    let Some(event) = event else {
+        return Ok(Default::default());
+    };
+    crate::thread::hooks::record(outside, &state_dir, &mut store, event, read_hook_input)
+}
+
+/// The event's details, which the harness writes to standard input. A
+/// terminal is never read, because nobody would type the end of it.
+fn read_hook_input() -> Vec<u8> {
+    use std::io::{IsTerminal, Read};
+    let mut input = Vec::new();
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        let _ = stdin.lock().read_to_end(&mut input);
+    }
+    input
 }
 
 fn print(as_json: bool, output: &Output) {

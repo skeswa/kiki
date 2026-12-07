@@ -153,6 +153,6 @@ fn catch_up_if_readable(outside: &Outside, config: &Config) -> Result<PathBuf, F
 /// The main folder of the jj repo that holds `cwd`, whose repo table
 /// applies here. A repo table applies by its path, whether or not kiki
 /// manages that repo yet.
-fn repo_here(cwd: &Path) -> Option<PathBuf> {
+pub(super) fn repo_here(cwd: &Path) -> Option<PathBuf> {
     jj::place(cwd).map(|place| place.main)
 }
