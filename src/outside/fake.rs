@@ -32,6 +32,11 @@ use super::{
 /// The fake clock's time when no test has set it: 2026-12-01T00:00:00Z.
 pub const DEFAULT_NOW_MS: i64 = 1_796_083_200_000;
 
+/// The file that marks a folder as a test home's fakes folder. A fake
+/// program refuses to run without it, so it can never write into a real
+/// home folder.
+pub const MARKER: &str = "kiki-test-home";
+
 /// Where each fake keeps its files, under `$HOME/fakes`.
 #[derive(Debug, Clone)]
 pub struct Layout {
@@ -49,6 +54,34 @@ impl Layout {
         Layout {
             root: home.join("fakes"),
         }
+    }
+
+    /// The layout of the fake program started as `argv0`, such as
+    /// `/tmp/k1a2b/fakes/bin/gh`: two folders up from the link.
+    ///
+    /// A fake finds its files this way rather than from `HOME`, because a
+    /// test may run an adapter inside the test process, whose `HOME` is the
+    /// developer's own. A bare name, as a shell passes after searching
+    /// `PATH`, is looked up on `PATH` the same way. Only a folder with the
+    /// [`MARKER`] counts.
+    pub fn for_program(argv0: &str) -> Option<Layout> {
+        let program = Path::new(argv0);
+        let found = if argv0.contains('/') {
+            Some(program.to_path_buf())
+        } else {
+            std::env::var_os("PATH").and_then(|path| {
+                std::env::split_paths(&path)
+                    .map(|dir| dir.join(program))
+                    .find(|candidate| candidate.exists())
+            })
+        };
+        let root = found?.parent()?.parent()?.to_path_buf();
+        root.join(MARKER).is_file().then_some(Layout { root })
+    }
+
+    /// Whether this is a real test home's fakes folder.
+    pub fn is_marked(&self) -> bool {
+        self.root.join(MARKER).is_file()
     }
 
     /// Links to `kk-test`, one for each program it plays.

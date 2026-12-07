@@ -32,7 +32,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-pub use kiki::outside::fake::{Layout, read_lines};
+pub use kiki::outside::fake::{Layout, MARKER, bump_counter, read_lines};
 use serde_json::{Value, json};
 
 /// The test program: `kk` with fakes, and the fake programs.
@@ -68,6 +68,7 @@ impl Home {
             .expect("create a temporary home folder");
         let layout = Layout::for_home(dir.path());
         std::fs::create_dir_all(layout.bin()).unwrap();
+        std::fs::write(layout.root.join(MARKER), "").unwrap();
         for name in FAKE_PROGRAMS {
             std::os::unix::fs::symlink(KK_TEST, layout.program(name)).unwrap();
         }
@@ -236,14 +237,15 @@ impl Home {
         std::fs::write(dir.join(format!("{name}.json")), script.to_string()).unwrap();
     }
 
-    /// Sends a prompt to a scripted harness's session, as if typed.
+    /// Sends a prompt to a scripted harness's session, as if typed. It
+    /// shares one counter with `codex queue`, so prompts keep their order.
     pub fn send_prompt(&self, session: &str, text: &str) {
         let inbox = self.layout.harness().join("inbox").join(session);
         std::fs::create_dir_all(&inbox).unwrap();
-        let partial = inbox.join(".prompt.partial");
+        let number = bump_counter(&self.layout.harness().join("inbox-counter"));
+        let partial = inbox.join(format!(".{number:08}.partial"));
         std::fs::write(&partial, text).unwrap();
-        let count = std::fs::read_dir(&inbox).unwrap().count();
-        std::fs::rename(&partial, inbox.join(format!("t{count:07}.txt"))).unwrap();
+        std::fs::rename(&partial, inbox.join(format!("{number:08}.txt"))).unwrap();
     }
 
     /// What the scripted harnesses did, one entry per line.

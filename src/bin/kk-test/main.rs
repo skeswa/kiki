@@ -37,22 +37,34 @@ mod jj_shim;
 mod scripted_harness;
 
 fn main() -> ExitCode {
-    let name = std::env::args_os()
-        .next()
-        .and_then(|arg| Some(Path::new(&arg).file_name()?.to_string_lossy().into_owned()))
+    let argv0 = std::env::args().next().unwrap_or_default();
+    let name = Path::new(&argv0)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    // Without a home folder there is no test folder. `kk` then fails with
-    // its own message about `HOME`.
+    if FAKES.contains(&name.as_str()) {
+        // A fake finds its test folder from the link it was started by.
+        // Outside a marked test home it does nothing at all.
+        let Some(layout) = Layout::for_program(&argv0) else {
+            eprintln!("kk-test: {argv0} is not in a test home's fakes/bin; refusing to run");
+            return ExitCode::from(127);
+        };
+        return match name.as_str() {
+            "jj" => jj_shim::main(&layout),
+            "rex" => fake_rex::main(&layout),
+            "claude" => scripted_harness::main(&layout, scripted_harness::Plays::ClaudeCode),
+            "codex" => scripted_harness::main(&layout, scripted_harness::Plays::Codex),
+            "gh" => fake_gh::main(&layout),
+            _ => fake_notify::main(&layout),
+        };
+    }
+    // As `kk`, the test folder is the home folder's. Without a home folder
+    // `kk` fails with its own message about `HOME`.
     let layout = Layout::from_env().unwrap_or(Layout {
         root: PathBuf::from("/nonexistent/fakes"),
     });
-    match name.as_str() {
-        "jj" => jj_shim::main(&layout),
-        "rex" => fake_rex::main(&layout),
-        "claude" => scripted_harness::main(&layout, scripted_harness::Plays::ClaudeCode),
-        "codex" => scripted_harness::main(&layout, scripted_harness::Plays::Codex),
-        "gh" => fake_gh::main(&layout),
-        "kiki-notify" => fake_notify::main(&layout),
-        _ => kiki::cli::run(fake::outside(&layout)),
-    }
+    kiki::cli::run(fake::outside(&layout))
 }
+
+/// The names under which `kk-test` plays a fake program.
+const FAKES: &[&str] = &["jj", "rex", "claude", "codex", "gh", "kiki-notify"];
