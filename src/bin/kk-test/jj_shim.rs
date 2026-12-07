@@ -15,10 +15,17 @@
 //! {"match": ["rebase"], "action": "fail", "exit_code": 1, "stderr": "boom"}
 //! {"match": ["rebase"], "action": "write", "when": "before", "path": "/abs/b.txt", "text": "hi"}
 //! {"match": ["rebase"], "action": "flip_byte", "path": "/abs/f.txt", "offset": 0}
+//! {"match": ["log"], "action": "run", "argv": ["/abs/kk-test", "ls"]}
+//! {"match": ["forget"], "action": "wait", "until": "/abs/go"}
 //! ```
 //!
 //! `flip_byte` happens after jj ends, as if a byte changed after a move.
-//! Every call is logged to `$HOME/fakes/jj/calls.jsonl`.
+//! `run` starts another program and waits for it before jj runs. A test
+//! uses it to put a second caller exactly in the middle of the first, so a
+//! race happens the same way every time. `wait` writes `<until>.waiting`,
+//! then holds jj back until the file `until` exists, so a test can act
+//! while jj is still running. Every call is logged to
+//! `$HOME/fakes/jj/calls.jsonl`.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -58,6 +65,12 @@ pub fn main(layout: &Layout) -> ExitCode {
     }
     if action == "write" && fault.as_ref().is_some_and(|f| f["when"] != "after") {
         write(fault.as_ref().unwrap_or(&Value::Null));
+    }
+    if action == "run" {
+        run(fault.as_ref().unwrap_or(&Value::Null));
+    }
+    if action == "wait" {
+        wait(fault.as_ref().unwrap_or(&Value::Null));
     }
 
     let seed = bump_counter(&dir.join("seed"));
@@ -114,6 +127,31 @@ fn matches(fault: &Value, args: &[String]) -> bool {
 fn write(fault: &Value) {
     if let Some(path) = fault["path"].as_str() {
         let _ = std::fs::write(path, fault["text"].as_str().unwrap_or_default());
+    }
+}
+
+fn run(fault: &Value) {
+    let argv: Vec<&str> = fault["argv"]
+        .as_array()
+        .map(|argv| argv.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if let Some((program, args)) = argv.split_first() {
+        let _ = Command::new(program).args(args).status();
+    }
+}
+
+/// How long `wait` holds jj back at most, so a broken test cannot leave a
+/// shim running for ever.
+const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn wait(fault: &Value) {
+    let Some(until) = fault["until"].as_str() else {
+        return;
+    };
+    let _ = std::fs::write(format!("{until}.waiting"), std::process::id().to_string());
+    let deadline = std::time::Instant::now() + WAIT_LIMIT;
+    while !Path::new(until).exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
 

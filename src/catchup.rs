@@ -1,3 +1,522 @@
 //! Catch-up: compares the world with the database, and finishes or undoes
-//! interrupted work. Every command and hook runs it first. See
-//! `docs/reference/book/13-architecture/op-log-watcher.md`. Not built yet.
+//! interrupted work. Every command and hook runs it first, because kiki has
+//! no server that watches all the time. See
+//! `docs/reference/book/13-architecture/op-log-watcher.md#what-catch-up-does`.
+//!
+//! The steps, in order:
+//!
+//! 1. Read what changed in jj ([`look_at_repo`]).
+//! 2. Look at processes, Rex terminals, and the trash. Not built yet: the
+//!    launcher, Rex, and trash steps of Stage 1 add them
+//!    (`docs/reference/book/15-build-sequencing.md#stage-1-one-hosted-thread`).
+//! 3. Record what it saw, one event for each change, in one short
+//!    transaction.
+//! 4. Finish or undo interrupted work ([`crate::operations::recover`]).
+//! 5. Start work that is due, if this caller may. Nothing is due-able yet.
+//! 6. Start the watcher if it is missing. Not built yet: `kk watch` comes
+//!    in Stage 1, step 8.
+//!
+//! Catch-up is safe to repeat. A problem with one repo or thread never
+//! stops the rest; it becomes a warning in the [`Report`].
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{OptionalExtension, params};
+use serde_json::json;
+
+use crate::failure::Failure;
+use crate::operations::locks::{CATCH_UP_WAIT, Held, Taken};
+use crate::operations::{self, Context, Within};
+use crate::store::{Event, Store, record_event};
+
+/// Who is catching up. It decides how much catch-up looks at and does
+/// (the table in `op-log-watcher.md#what-catch-up-does`).
+#[derive(Debug, Clone)]
+pub enum Scope {
+    /// A hook: its own thread, and its repo's jj.
+    Hook { thread_id: String },
+    /// A command run in `cwd`: the managed repo that holds `cwd`, or every
+    /// repo when `cwd` is in none.
+    Command { cwd: PathBuf },
+    /// The watcher: every repo.
+    Watcher,
+}
+
+/// What catch-up could not do. Each line is one plain sentence for a
+/// person; a command prints them on standard error.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub warnings: Vec<String>,
+}
+
+/// One registered repo.
+#[derive(Debug, Clone)]
+pub struct Repo {
+    pub repo_id: String,
+    /// The main folder.
+    pub root_path: PathBuf,
+    /// The folder of jj's operation heads, `<main>/.jj/repo/op_heads/heads`.
+    pub op_heads_path: PathBuf,
+}
+
+/// Runs catch-up for `scope`.
+pub fn catch_up(cx: &Context<'_>, store: &mut Store, scope: &Scope) -> Result<Report, Failure> {
+    let mut report = Report::default();
+    let (repos, within) = match scope {
+        Scope::Command { cwd } => {
+            let repos = repos_for(store, cwd)?;
+            let ids = repos.iter().map(|repo| repo.repo_id.clone()).collect();
+            (repos, Within::Repos(ids))
+        }
+        Scope::Hook { thread_id } => {
+            let repos = repos(store)?
+                .into_iter()
+                .filter(|repo| {
+                    thread_repo(store, thread_id).ok().flatten().as_ref() == Some(&repo.repo_id)
+                })
+                .collect();
+            (repos, Within::Thread(thread_id.clone()))
+        }
+        Scope::Watcher => (repos(store)?, Within::Everywhere),
+    };
+
+    for repo in &repos {
+        match look_at_repo(cx, store, repo)? {
+            Look::Unchanged | Look::Saved => {}
+            Look::Busy => report.warnings.push(format!(
+                "skipped {}: another kk holds its repo lock",
+                repo.root_path.display()
+            )),
+            Look::Unreadable(problem) => report
+                .warnings
+                .push(format!("skipped {}: {problem}", repo.root_path.display())),
+            Look::GaveUp => report.warnings.push(format!(
+                "skipped {}: other callers kept changing what kiki saw of it",
+                repo.root_path.display()
+            )),
+        }
+    }
+
+    let recovered = operations::recover(cx, store, &within)?;
+    for thread_id in recovered.busy {
+        report.warnings.push(format!(
+            "skipped thread {thread_id}: another kk holds its lock"
+        ));
+    }
+    for (operation_id, message) in recovered.failed {
+        report.warnings.push(format!(
+            "operation {operation_id} did not finish: {message}"
+        ));
+    }
+    for (operation_id, message) in recovered.stuck {
+        report.warnings.push(format!(
+            "operation {operation_id} is stuck: {message}; run `kk repair`"
+        ));
+    }
+    Ok(report)
+}
+
+/// Every registered repo, oldest first.
+pub fn repos(store: &Store) -> Result<Vec<Repo>, Failure> {
+    let conn = store.reader();
+    let mut statement = conn
+        .prepare(
+            "SELECT repo_id, root_path, op_heads_path FROM repos
+             WHERE unregistered_at IS NULL ORDER BY repo_id",
+        )
+        .map_err(db("list the repos"))?;
+    statement
+        .query_map([], |row| {
+            Ok(Repo {
+                repo_id: row.get(0)?,
+                root_path: PathBuf::from(row.get::<_, String>(1)?),
+                op_heads_path: PathBuf::from(row.get::<_, String>(2)?),
+            })
+        })
+        .map_err(db("list the repos"))?
+        .collect::<Result<_, _>>()
+        .map_err(db("list the repos"))
+}
+
+/// The repos a command run in `cwd` means: the one whose main folder or
+/// open thread folder holds `cwd`, or else all of them
+/// (`docs/reference/book/09-commands.md#kk-ls`).
+pub fn repos_for(store: &Store, cwd: &Path) -> Result<Vec<Repo>, Failure> {
+    let all = repos(store)?;
+    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let conn = store.reader();
+    let mut statement = conn
+        .prepare(
+            "SELECT workspace_path FROM threads
+             WHERE repo_id = ?1 AND lifecycle NOT IN ('closed','failed')",
+        )
+        .map_err(db("list the workspaces"))?;
+    for repo in &all {
+        let folders: Vec<String> = statement
+            .query_map([&repo.repo_id], |row| row.get(0))
+            .map_err(db("list the workspaces"))?
+            .collect::<Result<_, _>>()
+            .map_err(db("list the workspaces"))?;
+        let inside = cwd.starts_with(&repo.root_path)
+            || folders.iter().any(|folder| cwd.starts_with(folder));
+        if inside {
+            return Ok(vec![repo.clone()]);
+        }
+    }
+    Ok(all)
+}
+
+fn thread_repo(store: &Store, thread_id: &str) -> Result<Option<String>, Failure> {
+    store
+        .reader()
+        .query_row(
+            "SELECT repo_id FROM threads WHERE thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("find a thread's repo"))
+}
+
+/// What kiki last saw of a repo's jj: one `jj_seen` row.
+#[derive(Debug, Clone, Default)]
+pub struct Seen {
+    /// Raised by each caller that saves new facts. A caller saves only if
+    /// it is still the number it read.
+    pub counter: i64,
+    /// Whether the row exists yet.
+    pub exists: bool,
+    pub op_heads: Vec<String>,
+    pub trunk: Option<String>,
+    pub problem: Option<String>,
+}
+
+/// Reads the `jj_seen` row of a repo.
+pub fn seen(store: &Store, repo_id: &str) -> Result<Seen, Failure> {
+    let row = store
+        .reader()
+        .query_row(
+            "SELECT counter, op_heads, trunk, problem FROM jj_seen WHERE repo_id = ?1",
+            [repo_id],
+            |row| {
+                Ok(Seen {
+                    counter: row.get(0)?,
+                    exists: true,
+                    op_heads: serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default(),
+                    trunk: row.get(2)?,
+                    problem: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(db("read what kiki saw of jj"))?;
+    Ok(row.unwrap_or_default())
+}
+
+/// How looking at one repo went.
+#[derive(Debug)]
+enum Look {
+    /// jj's heads are the ones kiki last saw, so no jj ran.
+    Unchanged,
+    /// New facts were saved.
+    Saved,
+    /// Several heads needed joining, and the repo lock was busy.
+    Busy,
+    /// The repo could not be read. The reason is saved in `jj_seen`.
+    Unreadable(String),
+    /// Three times, another caller saved first. The next caller goes on.
+    GaveUp,
+}
+
+/// How many times a reader starts again when another caller saved first.
+const READ_TRIES: usize = 3;
+
+/// Reads what changed in one repo's jj and saves it.
+///
+/// Looking takes no lock, so ten hooks may look at once, and a slow one
+/// could save old facts over new ones. So each save is a compare-and-swap,
+/// like a ticket number at a counter. A reader notes `jj_seen.counter`
+/// before it reads jj, and saves only if the counter has not moved since.
+/// Saving raises it by one. A reader that lost throws its facts away and
+/// looks again. Each change then gets exactly one event, however many
+/// callers noticed it.
+/// compare-and-swap: https://en.wikipedia.org/wiki/Compare-and-swap
+fn look_at_repo(cx: &Context<'_>, store: &mut Store, repo: &Repo) -> Result<Look, Failure> {
+    for _ in 0..READ_TRIES {
+        let before = seen(store, &repo.repo_id)?;
+        let heads = match list_heads(&repo.op_heads_path) {
+            Ok(heads) if heads.len() == 1 => heads,
+            Ok(heads) => match join_heads(cx, store, repo, heads)? {
+                Joined::One(heads) => heads,
+                Joined::Busy => return Ok(Look::Busy),
+                Joined::Problem(problem) => {
+                    return save_problem(cx, store, repo, &before, problem);
+                }
+            },
+            Err(problem) => return save_problem(cx, store, repo, &before, problem),
+        };
+        if heads == before.op_heads && before.problem.is_none() {
+            return Ok(Look::Unchanged);
+        }
+        let trunk = match read_trunk(cx, repo, &heads[0]) {
+            Ok(trunk) => trunk,
+            Err(problem) => {
+                // The operation may be gone because someone trimmed jj's
+                // operation log after kiki listed it. Then the heads have
+                // changed too, and kiki looks again.
+                if list_heads(&repo.op_heads_path).is_ok_and(|now| now != heads) {
+                    continue;
+                }
+                return save_problem(cx, store, repo, &before, problem);
+            }
+        };
+        if save(cx, store, repo, &before, &heads, trunk.as_deref(), None)? {
+            return Ok(Look::Saved);
+        }
+    }
+    Ok(Look::GaveUp)
+}
+
+fn save_problem(
+    cx: &Context<'_>,
+    store: &mut Store,
+    repo: &Repo,
+    before: &Seen,
+    problem: String,
+) -> Result<Look, Failure> {
+    if before.problem.as_deref() != Some(problem.as_str()) {
+        // If another caller saved first, it saw the same folder, so its
+        // word stands; either way the repo is reported as unreadable.
+        save(
+            cx,
+            store,
+            repo,
+            before,
+            &before.op_heads,
+            before.trunk.as_deref(),
+            Some(&problem),
+        )?;
+    }
+    Ok(Look::Unreadable(problem))
+}
+
+/// Saves new facts, if `jj_seen.counter` is still the one in `before`,
+/// with one event for each change. Returns false if another caller saved
+/// first.
+fn save(
+    cx: &Context<'_>,
+    store: &mut Store,
+    repo: &Repo,
+    before: &Seen,
+    heads: &[String],
+    trunk: Option<&str>,
+    problem: Option<&str>,
+) -> Result<bool, Failure> {
+    let now = cx.now();
+    let heads_json = json!(heads).to_string();
+    store.write(|tx| {
+        let changed = if before.exists {
+            tx.execute(
+                "UPDATE jj_seen SET counter = counter + 1, op_heads = ?1, trunk = ?2, problem = ?3
+                 WHERE repo_id = ?4 AND counter = ?5",
+                params![heads_json, trunk, problem, repo.repo_id, before.counter],
+            )
+        } else {
+            tx.execute(
+                "INSERT INTO jj_seen (repo_id, counter, op_heads, trunk, problem)
+                 VALUES (?1, 1, ?2, ?3, ?4) ON CONFLICT (repo_id) DO NOTHING",
+                params![repo.repo_id, heads_json, trunk, problem],
+            )
+        }
+        .map_err(db("save what kiki saw of jj"))?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        let event = |kind: &str, detail| {
+            record_event(
+                tx,
+                &Event {
+                    at: now,
+                    repo_id: Some(&repo.repo_id),
+                    thread_id: None,
+                    actor: "kiki",
+                    kind,
+                    level: "silent",
+                    detail,
+                },
+            )
+        };
+        if let (Some(old), Some(new)) = (before.trunk.as_deref(), trunk)
+            && old != new
+        {
+            event("trunk_moved", json!({ "from": old, "to": new }))?;
+        }
+        if problem.is_some() && problem != before.problem.as_deref() {
+            event("repo_unreadable", json!({ "problem": problem }))?;
+        }
+        if problem.is_none() && before.problem.is_some() {
+            event("repo_readable", json!({}))?;
+        }
+        Ok(true)
+    })
+}
+
+/// Lists jj's operation heads: the names of the files in the heads folder.
+///
+/// On jj 0.46.0 no command lists every head without changing the repo, so
+/// this one read depends on jj's own file layout. Anything unexpected makes
+/// the repo unreadable instead of being guessed at
+/// (`docs/reference/book/13-architecture/op-log-watcher.md#reading-jj`).
+pub fn list_heads(folder: &Path) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(folder).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "jj's operation heads folder {} is missing",
+                folder.display()
+            )
+        } else {
+            format!("could not list {}: {error}", folder.display())
+        }
+    })?;
+    let mut heads = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| format!("could not list {}: {error}", folder.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+        let is_id = !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if !is_file || !is_id {
+            return Err(format!(
+                "jj's operation heads folder {} holds {name:?}, which kiki does not expect",
+                folder.display()
+            ));
+        }
+        heads.push(name);
+    }
+    heads.sort();
+    Ok(heads)
+}
+
+/// How many times to list the heads before joining them, and how long to
+/// wait between lists. A list taken while jj swaps heads can show two for
+/// an instant.
+const HEAD_LISTS: usize = 5;
+const BETWEEN_LISTS: Duration = Duration::from_millis(20);
+
+enum Joined {
+    One(Vec<String>),
+    Busy,
+    Problem(String),
+}
+
+/// Turns several operation heads, or none, into one.
+///
+/// Two jj commands that run at once can each leave a head. jj joins them
+/// the next time an ordinary command runs. So kiki lists again a few
+/// times, then runs one ordinary, harmless command under the repo lock:
+/// `jj op log -n1 --ignore-working-copy`. On jj 0.46.0 it joined the heads
+/// and left files alone. See
+/// `docs/reference/book/13-architecture/op-log-watcher.md#several-operation-heads`.
+fn join_heads(
+    cx: &Context<'_>,
+    store: &mut Store,
+    repo: &Repo,
+    mut heads: Vec<String>,
+) -> Result<Joined, Failure> {
+    for _ in 1..HEAD_LISTS {
+        if heads.len() == 1 {
+            return Ok(Joined::One(heads));
+        }
+        std::thread::sleep(BETWEEN_LISTS);
+        heads = match list_heads(&repo.op_heads_path) {
+            Ok(heads) => heads,
+            Err(problem) => return Ok(Joined::Problem(problem)),
+        };
+    }
+    if heads.len() == 1 {
+        return Ok(Joined::One(heads));
+    }
+
+    let mut held = Held::new(&cx.locks);
+    match held.repo(&repo.repo_id, CATCH_UP_WAIT) {
+        Ok(()) => {}
+        Err(Taken::Busy) => return Ok(Joined::Busy),
+        Err(Taken::Failed(failure)) => return Err(failure),
+    }
+    let found = match list_heads(&repo.op_heads_path) {
+        Ok(found) if found.len() == 1 => return Ok(Joined::One(found)),
+        Ok(found) => found,
+        Err(problem) => return Ok(Joined::Problem(problem)),
+    };
+    if let Err(error) = cx.outside.jj.run(
+        &repo.root_path,
+        &["op", "log", "-n1", "--ignore-working-copy"],
+        &held.fds(),
+    ) {
+        return Ok(Joined::Problem(format!(
+            "jj could not join its {} operation heads: {error}",
+            found.len()
+        )));
+    }
+    let after = match list_heads(&repo.op_heads_path) {
+        Ok(after) => after,
+        Err(problem) => return Ok(Joined::Problem(problem)),
+    };
+    if after.len() != 1 {
+        return Ok(Joined::Problem(format!(
+            "jj has {} operation heads, even after kiki asked it to join them",
+            after.len()
+        )));
+    }
+    // The join happened once, under the repo lock, so its event is saved
+    // here and not in the compare-and-swap save that follows.
+    let now = cx.now();
+    store.write(|tx| {
+        record_event(
+            tx,
+            &Event {
+                at: now,
+                repo_id: Some(&repo.repo_id),
+                thread_id: None,
+                actor: "kiki",
+                kind: "operation_heads_joined",
+                level: "silent",
+                detail: json!({ "heads": found, "head": after[0] }),
+            },
+        )
+    })?;
+    Ok(Joined::One(after))
+}
+
+/// Reads trunk's commit at one exact jj operation, without saving any
+/// files ("Looking changes nothing", `docs/reference/book/02-invariants.md`).
+/// `None` means jj resolved no trunk.
+fn read_trunk(cx: &Context<'_>, repo: &Repo, head: &str) -> Result<Option<String>, String> {
+    let output = cx
+        .outside
+        .jj
+        .read_at(
+            &repo.root_path,
+            head,
+            &[
+                "log",
+                "--no-graph",
+                "-r",
+                "trunk()",
+                "-T",
+                r#"commit_id ++ "\n""#,
+            ],
+        )
+        .map_err(|error| format!("jj could not read it: {error}"))?;
+    Ok(output.stdout_text().lines().next().map(str::to_string))
+}
+
+fn db(step: &'static str) -> impl Fn(rusqlite::Error) -> Failure {
+    move |error| {
+        Failure::failed(
+            "database",
+            format!("the state database failed to {step}: {error}"),
+        )
+    }
+}

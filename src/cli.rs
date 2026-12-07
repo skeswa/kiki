@@ -4,13 +4,16 @@
 //! `docs/reference/book/09-commands.md#output-for-scripts`.
 
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use serde_json::json;
 
+use crate::catchup::{self, Scope, catch_up};
 use crate::config;
 use crate::failure::Failure;
+use crate::operations::Context;
 use crate::outside::Outside;
 use crate::store::Store;
 
@@ -74,12 +77,54 @@ struct Output {
 }
 
 fn ls(outside: &Outside) -> Result<Output, Failure> {
-    let _store = Store::open(&config::state_dir()?, outside.stops.as_ref())?;
-    // No repo can be registered yet, because `kk init` does not exist.
+    let state_dir = config::state_dir()?;
+    let mut store = Store::open(&state_dir, outside.stops.as_ref())?;
+    let cx = Context::new(outside, state_dir);
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    // Every command catches up first, even one that only reads
+    // (`docs/reference/book/13-architecture/op-log-watcher.md#what-catch-up-does`).
+    let report = catch_up(&cx, &mut store, &Scope::Command { cwd: cwd.clone() })?;
+    warn(&report.warnings);
+
+    let repos = catchup::repos_for(&store, &cwd)?;
+    if repos.is_empty() {
+        return Ok(Output {
+            json: json!({ "repos": [] }),
+            text: "No repos yet. Run `kk init` in a jj repository.".to_string(),
+        });
+    }
+    // Threads join this list with `kk ls` itself (Stage 1, step 6).
+    let mut listed = Vec::new();
+    let mut text = Vec::new();
+    for repo in &repos {
+        let trunk = catchup::seen(&store, &repo.repo_id)?.trunk;
+        let name = repo.root_path.file_name().map_or_else(
+            || repo.root_path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let short = trunk
+            .as_deref()
+            .map_or("unknown", |trunk| &trunk[..trunk.len().min(8)]);
+        text.push(format!("{name}  trunk {short}"));
+        listed.push(json!({
+            "repo_id": repo.repo_id,
+            "path": repo.root_path,
+            "trunk": trunk,
+        }));
+    }
     Ok(Output {
-        json: json!({ "repos": [] }),
-        text: "No repos yet. Run `kk init` in a jj repository.".to_string(),
+        json: json!({ "repos": listed }),
+        text: text.join("\n"),
     })
+}
+
+/// Prints catch-up's warnings on standard error, which `--json` leaves
+/// free, so a script still gets one JSON object.
+fn warn(warnings: &[String]) {
+    let mut stderr = std::io::stderr().lock();
+    for warning in warnings {
+        let _ = writeln!(stderr, "kk: {warning}");
+    }
 }
 
 fn print(as_json: bool, output: &Output) {

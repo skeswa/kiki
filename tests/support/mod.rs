@@ -321,6 +321,69 @@ impl Home {
     pub fn schema_version(&self) -> String {
         saved_version(&self.database())
     }
+
+    /// Changes the state database with kiki's own store, in one
+    /// transaction. Tests use it to prepare a database whose making is not
+    /// what they test.
+    pub fn write_db<T>(&self, change: impl FnOnce(&rusqlite::Transaction<'_>) -> T) -> T {
+        let mut store = kiki::store::Store::open(&self.state_dir(), &kiki::outside::NoStops)
+            .expect("open the store");
+        store.write(|tx| Ok(change(tx))).expect("write the store")
+    }
+
+    /// Registers `repo` with kiki, as `kk init` would, and returns its id.
+    pub fn register(&self, repo: &Path) -> String {
+        let root = std::fs::canonicalize(repo).unwrap();
+        let heads = root.join(".jj/repo/op_heads/heads");
+        let repo_id = kiki::store::new_id();
+        self.write_db(|tx| {
+            tx.execute(
+                "INSERT INTO repos (repo_id, root_path, op_heads_path, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    repo_id,
+                    root.to_str().unwrap(),
+                    heads.to_str().unwrap(),
+                    self.now_ms()
+                ],
+            )
+            .unwrap();
+        });
+        repo_id
+    }
+
+    /// The names of jj's operation heads in `repo`.
+    pub fn op_heads(&self, repo: &Path) -> Vec<String> {
+        let mut heads: Vec<String> = std::fs::read_dir(repo.join(".jj/repo/op_heads/heads"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        heads.sort();
+        heads
+    }
+
+    /// A lock file in the state folder, such as `thread-<id>.lock`.
+    pub fn lock_path(&self, name: &str) -> PathBuf {
+        self.state_dir().join("locks").join(name)
+    }
+
+    /// Takes one of kiki's locks in the test process, as another `kk`
+    /// would. The lock is freed when the returned file is dropped. Returns
+    /// `None` if someone else holds it.
+    pub fn try_lock(&self, name: &str) -> Option<std::fs::File> {
+        let path = self.lock_path(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        use std::os::fd::AsRawFd;
+        // SAFETY: `flock` only changes the lock on this open file.
+        let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        taken.then_some(file)
+    }
 }
 
 impl Drop for Home {

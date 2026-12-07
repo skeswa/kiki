@@ -31,6 +31,7 @@
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -176,6 +177,9 @@ pub struct ProgramCall {
     pub remove_env: Vec<String>,
     /// Remove every variable whose name starts with one of these.
     pub remove_env_prefixes: Vec<String>,
+    /// Open files that the program gets a copy of, such as kiki's lock
+    /// files. Every other file kiki has open is closed for it.
+    pub keep_open: Vec<RawFd>,
 }
 
 impl ProgramCall {
@@ -212,6 +216,13 @@ impl ProgramCall {
 
     pub fn remove(mut self, key: impl Into<String>) -> Self {
         self.remove_env.push(key.into());
+        self
+    }
+
+    /// Lets the program share these open files with kiki. See
+    /// [`ProgramCall::keep_open`].
+    pub fn keep_open(mut self, fds: &[RawFd]) -> Self {
+        self.keep_open.extend_from_slice(fds);
         self
     }
 
@@ -256,6 +267,25 @@ impl ProgramCall {
         }
         command.env_clear();
         command.envs(self.environment());
+        if !self.keep_open.is_empty() {
+            let fds = self.keep_open.clone();
+            // Rust opens every file "close-on-exec": a program that kiki
+            // starts does not get it. Clearing that flag in the child, just
+            // before the program starts, hands these files on.
+            // close-on-exec: https://man7.org/linux/man-pages/man2/fcntl.2.html
+            // SAFETY: `fcntl` is safe to call between fork and exec; it
+            // touches no memory of this program.
+            unsafe {
+                command.pre_exec(move || {
+                    for &fd in &fds {
+                        if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                    }
+                    Ok(())
+                });
+            }
+        }
         command
     }
 }
