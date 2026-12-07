@@ -223,10 +223,9 @@ pub trait Processes: Send + Sync {
     fn exec(&self, call: &ProgramCall) -> OutsideError {
         use std::os::unix::process::CommandExt;
         let error = call.command().exec();
-        OutsideError::Io {
-            program: call.name(),
-            error,
-        }
+        // A missing program is code 5 for the caller, like any other
+        // missing tool.
+        super::spawn_error(&call.name(), error)
     }
 }
 
