@@ -67,7 +67,8 @@ mise run vcs:init    # once per Git clone: initialize colocated jj
 mise run setup       # install locked documentation dependencies
 mise run dev         # local documentation server
 mise run fmt         # format handwritten code and docs
-mise run check       # formatting, links, contract terms, and production build
+mise run test        # fast tests of the kk program
+mise run check       # formatting, lint, tests, links, contract terms, and docs build
 mise run preview     # preview the last production build
 ```
 
@@ -75,8 +76,8 @@ GitHub Pages must use **GitHub Actions** as its publishing source. The project-p
 
 Tasks live in [mise.toml](mise.toml), and `mise tasks` lists them. ([mise](docs/reference/book/appendix-a-glossary.md#ext-mise) is
 the tool that installs this project's pinned tools and runs its tasks.) The
-existing [Bun](docs/reference/book/appendix-a-glossary.md#ext-bun) scripts hand off to those tasks. Formatting uses pinned Oxfmt and
-Taplo. It works before you install the site's dependencies. Captured evidence
+existing [Bun](docs/reference/book/appendix-a-glossary.md#ext-bun) scripts hand off to those tasks. Formatting uses pinned Oxfmt,
+Taplo, and rustfmt, which comes with the pinned Rust. It works before you install the site's dependencies. Captured evidence
 and the dated research reports are excluded from automatic formatting. See
 [AGENTS.md](AGENTS.md) for the contributor workflow.
 

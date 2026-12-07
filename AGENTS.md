@@ -79,9 +79,9 @@ Write the application in Rust, in one Cargo package, as the
 chose Rust in [D-0025](journal/decisions/0025-replace-the-daemon-with-a-watcher.md)
 and confirmed it on 2026-12-07. Do not ask again.
 
-The Bun and TypeScript files (`package.json`, `tsconfig.json`, and `scripts/`)
-run the documentation site and the repository checks. `index.ts` is a
-placeholder from the first setup. It is not the application.
+The application lives in `Cargo.toml`, `src/`, and `tests/`. The Bun and
+TypeScript files (`package.json`, `tsconfig.json`, and `scripts/`) run only the
+documentation site and the repository checks.
 
 ## Version control
 
@@ -226,6 +226,9 @@ locked dependencies. `mise tasks` lists the available commands.
 
 | Task                           | Command               |
 | ------------------------------ | --------------------- |
+| Build `kk`                     | `mise run build:kk`   |
+| Run the fast tests             | `mise run test`       |
+| Lint the Rust code             | `mise run lint`       |
 | Serve the documentation        | `mise run dev`        |
 | Build the documentation        | `mise run build`      |
 | Preview the last build         | `mise run preview`    |
@@ -233,15 +236,14 @@ locked dependencies. `mise tasks` lists the available commands.
 | Check and build documentation  | `mise run docs:check` |
 | Run all current checks         | `mise run check`      |
 
-These are repository tooling tasks. The application is still pre-implementation;
-add Rust build and test tasks when that implementation exists. Put the fast
-suite (end-to-end and unit tests) in `mise run check`, and give the live tests a
-separate task.
+`mise run check` runs formatting, lint, the fast tests, and the documentation
+checks. Keep the fast suite (end-to-end and unit tests) in `mise run test`.
+Give the live tests a separate task when the first one exists.
 
 ## Formatting
 
-`mise run fmt` is the formatting entry point. Taplo owns TOML; Oxfmt owns
-TypeScript, JavaScript, Vue, CSS, JSON, Markdown, and YAML. Both formatters and
+`mise run fmt` is the formatting entry point. Taplo owns TOML; rustfmt owns
+Rust; Oxfmt owns TypeScript, JavaScript, Vue, CSS, JSON, Markdown, and YAML. All three formatters and
 their runtimes are pinned exactly in `mise.toml`. Formatting requires only
 mise, without the site's `node_modules` or an activated shell environment.
 Use `mise run fmt:check` for a check without writes; CI runs it through `check`.

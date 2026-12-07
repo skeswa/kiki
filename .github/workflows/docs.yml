@@ -1,4 +1,4 @@
-name: Documentation
+name: Check
 
 on:
   workflow_dispatch:
@@ -14,7 +14,10 @@ on:
       - ".github/workflows/docs.yml"
       - "docs/**"
       - "scripts/**"
-      - "index.ts"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+      - "tests/**"
       - "tsconfig.json"
       - "package.json"
       - "bun.lock"
@@ -32,7 +35,10 @@ on:
       - ".github/workflows/docs.yml"
       - "docs/**"
       - "scripts/**"
-      - "index.ts"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+      - "tests/**"
       - "tsconfig.json"
       - "package.json"
       - "bun.lock"
@@ -43,7 +49,7 @@ permissions: {}
 
 jobs:
   build:
-    name: Check and build documentation
+    name: Check, test, and build documentation
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -74,7 +80,18 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-docs-
 
-      - name: Check formatting and build documentation
+      - name: Restore Rust caches
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-rust-${{ hashFiles('Cargo.lock', 'mise.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-
+
+      - name: Check formatting, lint, tests, and documentation
         run: mise run check
 
       - name: Upload GitHub Pages artifact

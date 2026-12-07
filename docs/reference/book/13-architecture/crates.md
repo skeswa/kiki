@@ -18,7 +18,7 @@ The same program runs in five ways:
 
 One program means that [hooks](../appendix-a-glossary.md#ext-hook) and commands share one version of kiki's rules. A copy that runs for a long time, such as the watcher, stays older until it restarts.
 
-The repo holds a [Bun](../appendix-a-glossary.md#ext-bun) placeholder today. The [first commit](../15-build-sequencing.md#first-commit) replaces it.
+The [first commit](../15-build-sequencing.md#first-commit) made this package. Its code is in `src/` and its tests are in `tests/`.
 
 ## Modules
 
