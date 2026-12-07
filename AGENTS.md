@@ -164,6 +164,23 @@ Inspect and describe both results. For an authorized squash, use
 Do not pass `-i`, `--interactive`, `--tool`, or `--editor`. Do not abandon,
 restore over, or rewrite someone else's work to organize your own changes.
 
+## Track implementation work
+
+v1 progress lives in GitHub issues, milestones, and the
+[kiki v1 project](https://github.com/users/skeswa/projects/7)
+([D-0030](journal/decisions/0030-track-v1-work-in-github.md)). Each probe,
+owner decision, build step, and stage gate has an issue, in the milestone of its
+build step. Use `gh issue list -R skeswa/kiki --milestone '<name>'` to see a
+step's work, and check an issue's "blocked by" links before you start it.
+
+- Before starting work, find its issue. If none exists, make one with the right
+  milestone and label (`probe`, `decision`, `build`, or `gate`).
+- Name the issue in each jj revision description, for example `Part of #27`.
+- Post probe results, decisions, and gate checks as issue comments that link to
+  the journal entry. The journal and the book stay the record.
+- Close an issue only when its work is on `main` and its pass mark is met, or
+  when the owner says so.
+
 ## Keep the project journal current
 
 - Start at [journal/README.md](journal/README.md) for research and design
