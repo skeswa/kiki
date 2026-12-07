@@ -68,3 +68,43 @@ impl Jj for JjCli {
         )
     }
 }
+
+/// The folder that lists jj's newest operations (its operation "heads")
+/// for the repository that holds `dir`, or `None` if no repository does.
+///
+/// Like Git, jj marks a repository with a hidden folder, `.jj`, at its top.
+/// So kiki looks in `dir` and then in each folder above it. In the main
+/// folder, `.jj/repo` is a folder. In an added workspace it is a small file
+/// that holds the main one's path, written relative to that `.jj` folder.
+///
+/// This reads jj's own file layout, because jj 0.46.0 has no command that
+/// lists every head without changing the repository. See
+/// `docs/reference/book/13-architecture/op-log-watcher.md#reading-jj`.
+pub fn op_heads_dir(dir: &Path) -> Option<PathBuf> {
+    let dot_jj = dir
+        .ancestors()
+        .map(|folder| folder.join(".jj"))
+        .find(|candidate| candidate.is_dir())?;
+    let pointer = dot_jj.join("repo");
+    let repo = if pointer.is_dir() {
+        pointer
+    } else {
+        let text = std::fs::read_to_string(&pointer).ok()?;
+        // `join` keeps an absolute path as it is.
+        dot_jj.join(text.trim())
+    };
+    Some(repo.join("op_heads").join("heads"))
+}
+
+/// The ids of jj's newest operations, one for each file in `heads`, sorted.
+///
+/// There is usually one. Two jj commands that ran at the same moment can
+/// leave two, until the next jj command joins them.
+pub fn list_op_heads(heads: &Path) -> std::io::Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for entry in std::fs::read_dir(heads)? {
+        ids.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    ids.sort();
+    Ok(ids)
+}
