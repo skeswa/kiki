@@ -10,8 +10,9 @@ Each [thread](appendix-a-glossary.md#thread) has a `thread_id`, a [UUID](appendi
 
 - its name and its folder path;
 - its [bookmark](appendix-a-glossary.md#bookmark);
-- its [Rex session](appendix-a-glossary.md#rex-session); and
-- its [harness](appendix-a-glossary.md#harness) session, the saved [agent](appendix-a-glossary.md#ext-agent) conversation.
+- its [Rex session](appendix-a-glossary.md#rex-session);
+- its [harness](appendix-a-glossary.md#harness) session, the saved [agent](appendix-a-glossary.md#ext-agent) conversation; and
+- its [account](appendix-a-glossary.md#account), the login that its harness runs under (proposed; see [Accounts](13-architecture/harness-adapter.md#accounts)).
 
 Kiki finds these parts through the thread's row in its [database](13-architecture/schema.md#threads). It never works out a thread from a name it sees elsewhere. For example, you rename the bookmark `api` to `api-v2` in [jj](appendix-a-glossary.md#ext-jj). The thread is still `api`, with the same id, and [`kk status`](09-commands.md#kk-status) reports the bookmark.
 
@@ -112,7 +113,7 @@ The steps are written in the [operations journal](appendix-a-glossary.md#operati
 2. Write the thread row, in state `creating`.
 3. Run `jj workspace add` at the base's [finished tip](appendix-a-glossary.md#finished-tip).
 4. Create the bookmark, only if its name is still free.
-5. Write the [harness](appendix-a-glossary.md#harness) settings for this launch.
+5. Write the [harness](appendix-a-glossary.md#harness) settings for this launch. [Choose the account](13-architecture/harness-adapter.md#choosing-an-account), and check with the harness that it is signed in (proposed).
 6. Create a [Rex session](appendix-a-glossary.md#rex-session) with one `agent` terminal. It runs [`kk launch <thread> <attempt>`](appendix-a-glossary.md#kk-launch).
 7. `kk launch` claims the attempt in the [database](appendix-a-glossary.md#ext-sqlite). It checks its folder and records its [process id](appendix-a-glossary.md#ext-process) and start time. Then it replaces itself with the harness.
 8. The session-start [hook](appendix-a-glossary.md#ext-hook) reports in, and the thread becomes `active`.
@@ -194,13 +195,13 @@ The `stale` condition is about a thread. A [stale workspace](appendix-a-glossary
 
 The [agent](appendix-a-glossary.md#ext-agent) has its own display state:
 
-| Display    | Meaning                                                                                   |
-| ---------- | ----------------------------------------------------------------------------------------- |
-| `idle`     | It has had no turn yet                                                                    |
-| `working`  | A turn is going on, or kiki cannot tell                                                   |
-| `finished` | Its turn ended                                                                            |
-| `blocked`  | It crashed, waits on a permission [prompt](appendix-a-glossary.md#ext-prompt), or gave up |
-| `stopped`  | No [harness](appendix-a-glossary.md#harness) is running                                   |
+| Display    | Meaning                                                                                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `idle`     | It has had no turn yet                                                                                                                                                        |
+| `working`  | A turn is going on, or kiki cannot tell                                                                                                                                       |
+| `finished` | Its turn ended                                                                                                                                                                |
+| `blocked`  | It crashed, waits on a permission [prompt](appendix-a-glossary.md#ext-prompt), was stopped by an error or a [usage limit](appendix-a-glossary.md#ext-usage-limit), or gave up |
+| `stopped`  | No [harness](appendix-a-glossary.md#harness) is running                                                                                                                       |
 
 A hung agent shows `working`. Kiki does not restart it, but [`kk ls`](09-commands.md#kk-ls) shows how long since its last [hook](appendix-a-glossary.md#ext-hook). A `finished` agent has ended a turn. That says nothing about its [revisions](appendix-a-glossary.md#ext-revision): the [thread](appendix-a-glossary.md#thread) may still show `unfinished, 3 files`. The [glyphs](10-interface/spec.md#glyphs) always come with words.
 
@@ -335,6 +336,8 @@ The [event list](appendix-a-glossary.md#event-list) names the old revision ids. 
 [`kk restart`](09-commands.md#kk-restart) starts the [harness](appendix-a-glossary.md#harness) again in the same [thread](appendix-a-glossary.md#thread) and resumes its conversation. Use it after a crash or a [Rex server](appendix-a-glossary.md#dedicated-rex-server) restart. `--all` does this for each thread whose [agent](appendix-a-glossary.md#ext-agent) is `stopped` or crashed.
 
 Kiki first checks the recorded [process id](appendix-a-glossary.md#ext-process) and start time. If that harness still runs, kiki restarts it only when the agent is idle. If two harnesses are found, kiki refuses and points to [repair](#repair). Next it ends the old harness and terminal. With no harness running, it applies a waiting [base update](appendix-a-glossary.md#base-update). Then it launches a new attempt. [The cap](appendix-a-glossary.md#agent-cap) applies. If the conversation cannot be resumed, the thread shows `stopped` with the reason. Kiki does not start a new conversation in its place.
+
+The next part is a proposal ([D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md)). A restart keeps the thread's [account](appendix-a-glossary.md#account) if that account is still [usable](13-architecture/harness-adapter.md#choosing-an-account), and chooses another if not. `kk restart --account <name>` moves the thread to the account you name. Either way the same conversation resumes. A turn that a [usage limit](appendix-a-glossary.md#ext-usage-limit) ended is over, so kiki may restart that agent under the checks for an idle one. Kiki can also do this by itself, as a [handoff](13-architecture/harness-adapter.md#at-a-usage-limit).
 
 ## Detaching
 

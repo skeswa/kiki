@@ -15,12 +15,13 @@ The adapter is a Rust trait named `Harness`. Tests use a [scripted harness](../a
 | `parse_hook(event, json)`             | Turns a [hook](../appendix-a-glossary.md#ext-hook)'s [JSON](../appendix-a-glossary.md#ext-json) into kiki's own event, such as "a turn ended" |
 | `wake(session, message)`              | Starts a turn in an idle [agent](../appendix-a-glossary.md#ext-agent)                                                                         |
 | `settings(thread, mode, permissions)` | Writes the settings for this launch only                                                                                                      |
+| `account(name)`                       | Names the folder variable for an [account](#accounts), and the harness's own commands to sign in and to report a login                        |
 
 Three rules hold for both adapters:
 
 - **An adapter starts no [process](../appendix-a-glossary.md#ext-process) by itself.** The [launcher](terminal-runtime.md#launching-an-agent-once), [`kk launch`](../appendix-a-glossary.md#kk-launch), runs the command it builds.
 - **Two ids stay apart.** Kiki's [thread](../appendix-a-glossary.md#thread) id never changes. The [harness](../appendix-a-glossary.md#harness)'s [session](../appendix-a-glossary.md#ext-session) id may, for example after `/clear`. Kiki records it from hooks in the [session row](../appendix-a-glossary.md#session-row).
-- **Your own settings stay as they are.** Generated settings live under `~/.local/share/kiki/`, one folder for each thread. Kiki never writes `.claude/` or `.codex/` in a [workspace](../appendix-a-glossary.md#workspace), `~/.claude`, or `~/.codex`.
+- **Your own settings stay as they are.** Generated settings live under `~/.local/share/kiki/`, one folder for each thread. [Account folders](#accounts) would live there too, one for each account. Kiki never writes `.claude/` or `.codex/` in a [workspace](../appendix-a-glossary.md#workspace), `~/.claude`, or `~/.codex`.
 
 Your own hooks keep running beside kiki's. Kiki does not need to be alone on any event.
 
@@ -34,7 +35,7 @@ Kiki passes a generated file with `--settings <file>`. [Claude Code](../appendix
 | [`UserPromptSubmit`](https://code.claude.com/docs/en/hooks#userpromptsubmit) | Marks the [agent](../appendix-a-glossary.md#ext-agent) `working`. Waits for an [update that is moving files](../05-cascade.md#when-a-prompt-arrives-during-an-update), with a timeout of 120 seconds. Adds waiting notes |
 | [`PostToolBatch`](https://code.claude.com/docs/en/hooks#posttoolbatch)       | In the main agent, may be a [safe moment](../05-cascade.md#safe-moments). Adds notes                                                                                                                                     |
 | [`Stop`](https://code.claude.com/docs/en/hooks#stop)                         | Safe moment if no background task is listed. Stores the last message. May ask the agent to [finish its work](../03-threads.md#finishing-work). Marks the agent `finished`                                                |
-| [`StopFailure`](https://code.claude.com/docs/en/hooks#stopfailure)           | Only watches: an error ended the turn, so the agent is `blocked`                                                                                                                                                         |
+| [`StopFailure`](https://code.claude.com/docs/en/hooks#stopfailure)           | Only watches: an error ended the turn, so the agent is `blocked`. Kiki stores the kind of error. A usage limit may start a [handoff](#at-a-usage-limit)                                                                  |
 | [`Notification`](https://code.claude.com/docs/en/hooks#notification)         | Only watches: `permission_prompt` means the agent is `blocked`                                                                                                                                                           |
 | [`SessionEnd`](https://code.claude.com/docs/en/hooks#sessionend)             | Records that the session ended                                                                                                                                                                                           |
 
@@ -55,6 +56,8 @@ Facts from that documentation that shape the design:
 In an interactive [session](../appendix-a-glossary.md#ext-session), [Claude Code](../appendix-a-glossary.md#claude-code) [holds back every hook](https://code.claude.com/docs/en/hooks#workspace-trust) until you accept its trust question for the folder, or for a folder above it. A new [thread](../appendix-a-glossary.md#thread) is always a new folder. So trust the folder that [holds the workspaces](../11-configuration.md#paths) once, before you use kiki there.
 
 Without it, the [agent](../appendix-a-glossary.md#ext-agent) waits at that question and no [hook](../appendix-a-glossary.md#ext-hook) runs. [`kk new`](../09-commands.md#kk-new) then times out, and its message gives this as a likely cause. Kiki never answers the question for you.
+
+Each [account](#the-account-folder) would keep its own list of trusted folders. So trust that folder once under each account (not yet tested).
 
 Hooks also stay silent if `disableAllHooks`, or a rule set by your organization, turns them off. Kiki does not override that.
 
@@ -85,7 +88,7 @@ Facts from the [Codex hooks page](https://developers.openai.com/codex/hooks) (do
 [Codex](../appendix-a-glossary.md#codex) runs a [hook](../appendix-a-glossary.md#ext-hook) only after you have reviewed and trusted that exact definition. How kiki gets its hooks trusted without touching `~/.codex` is an open [probe](../appendix-a-glossary.md#probe). The choices, in order:
 
 1. Hooks given by launch-only configuration, trusted once by you through `/hooks`.
-2. A generated `CODEX_HOME`, which is the folder where Codex keeps its settings. It holds kiki's hooks, their trust, and the login it needs.
+2. A generated `CODEX_HOME`, which is the folder where Codex keeps its settings. It holds kiki's hooks and their trust. Its login must be made there, because [a copied login stops working](#the-account-folder). So it would be an [account folder](#accounts): one for each account, not one for each thread. `~/.codex` could then no longer be the account `default`.
 
 Kiki does not use `--dangerously-bypass-hook-trust` by default. That flag would also trust hooks that you have never reviewed.
 
@@ -153,14 +156,127 @@ Three documented surprises (not yet tested; see [Observations](../15-build-seque
 
 Kiki only chooses how the session starts. It answers no [harness](../appendix-a-glossary.md#harness) [prompt](../appendix-a-glossary.md#ext-prompt), and no [hook](../appendix-a-glossary.md#ext-hook) of kiki's allows or denies anything.
 
+## Accounts
+
+**This section is a proposal.** [D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md) records it, and the [owner](../appendix-a-glossary.md#owner) has not approved it. Kiki has tested none of it. The [investigation](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-12-07-harness-accounts.md) says how each fact was learned.
+
+An [account](../appendix-a-glossary.md#account) is one login to a [harness](../appendix-a-glossary.md#harness)'s service, such as one Claude subscription. You may have several. Kiki treats the accounts that you list for one harness as equal: any of them may run any [thread](../appendix-a-glossary.md#thread).
+
+To kiki, an account is a folder. A harness keeps its login with its settings folder, and one [environment variable](../appendix-a-glossary.md#ext-environment-variable) says which folder to use:
+
+| Harness                                              | Variable            | The account `default` |
+| ---------------------------------------------------- | ------------------- | --------------------- |
+| [Claude Code](../appendix-a-glossary.md#claude-code) | `CLAUDE_CONFIG_DIR` | `~/.claude`           |
+| [Codex](../appendix-a-glossary.md#codex)             | `CODEX_HOME`        | `~/.codex`            |
+
+Every harness has the account `default`. It is the harness's own folder, with the variable left unset. With nothing configured, every thread uses it, and the rest of this section does nothing.
+
+[`[harness.<name>] accounts`](../11-configuration.md#harnesses) lists more accounts. Each of those gets an [account folder](../appendix-a-glossary.md#account-folder) that kiki makes: `<state_dir>/accounts/<harness>/<name>/`.
+
+Three rules hold for every account:
+
+- **Kiki never touches a login.** It does not read, copy, renew, or delete one, in a file or in the [Keychain](../appendix-a-glossary.md#ext-keychain). You sign in with the harness's own command, which [`kk account login`](../09-commands.md#kk-account) starts for you. See [Logins belong to the harness](../02-invariants.md#logins-belong-to-the-harness).
+- **Each Mac has its own logins.** The list of accounts may be the same on every Mac. An account that you have not signed in to on this Mac is skipped.
+- **Listing accounts together is a statement.** It says that they are all yours, and that a conversation may move between them.
+
+### The account folder
+
+A folder that kiki makes for [Claude Code](../appendix-a-glossary.md#claude-code) is thin. Like a second key to the same house, it changes who comes in and not what is inside.
+
+| In the folder                                                     | What it is                                                                                   |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `.claude.json`, and `.credentials.json` if Claude Code makes one  | The folder's own. Claude Code writes them, and kiki never opens them                         |
+| `settings.json`, `keybindings.json`, `CLAUDE.md`, `history.jsonl` | [Symlinks](../appendix-a-glossary.md#ext-symlink) to the files of those names in `~/.claude` |
+| `skills/`, `commands/`, `agents/`, `rules/`, `projects/`          | Symlinks to the folders of those names in `~/.claude`                                        |
+| `plugins/`                                                        | The folder's own, until the owner decides; see below                                         |
+
+So your settings, skills, and conversations are the same under every account. `projects/` holds the conversations, which is what lets another account resume one. Kiki makes the links once and writes nothing in `~/.claude`.
+
+This has costs:
+
+- **Trust is kept for each account.** Claude Code records trusted folders in `.claude.json`. So [trust the folder that holds the workspaces](#trusting-the-folder) once under each account.
+- **Tool servers are kept for each account.** [MCP](../appendix-a-glossary.md#ext-mcp) servers that you added for all projects are in `.claude.json` too. Add them under each account, or keep them in a project's own file.
+- **Plugins are kept for each account, for now.** The one switcher we know of keeps `plugins/` apart on purpose, and we do not know why. Until a [probe](../15-build-sequencing.md#account-probes) shows that sharing works, install a plugin under each account.
+- **The folder's path is part of the login.** On a Mac, Claude Code names the login's Keychain item after the folder's path. If you change [`state_dir`](../11-configuration.md#paths), sign in again.
+- **A login file may sit in the folder.** When Claude Code cannot reach the Keychain, as in an [SSH](../appendix-a-glossary.md#ext-ssh) session, it saves the login in `.credentials.json` there.
+
+[Codex](../appendix-a-glossary.md#codex) has one account today, so kiki makes no Codex folder yet. A second account would get a folder with a real `auth.json`, made by signing in there. It must never be a copy. Codex replaces its [refresh token](../appendix-a-glossary.md#ext-refresh-token) at each renewal, so the older copy stops working. Which other files are shared is chosen then.
+
+### Launching under an account
+
+[`kk launch`](terminal-runtime.md#launching-an-agent-once) prepares the account just before it becomes the [harness](../appendix-a-glossary.md#harness):
+
+1. It removes variables that would override the folder's login: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`, and the `CLAUDE_CODE_USE_*` switches to a cloud provider. The [server's fixed list](terminal-runtime.md#the-dedicated-server) already keeps them out, so this is a second guard.
+2. It sets the folder variable to the [account folder](../appendix-a-glossary.md#account-folder). For `default` it removes the variable.
+3. If the harness has more than one account listed, it sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`.
+
+Step 3 needs the owner's yes. Claude Code asks before it continues a conversation that another account started. It warns that the new account will see the conversation, including files that were read. Kiki [never types into a terminal](#the-fallback), so it could not answer. The variable skips the question. This would be the one harness question that kiki settles in advance, and your list of accounts would be the consent. Without it, a [handoff](#at-a-usage-limit) stops at that question until you answer it in the terminal.
+
+Every start goes through `kk launch`: a new [thread](../appendix-a-glossary.md#thread), a reopen, a restart, and a [wake](../appendix-a-glossary.md#wake) by restart. [Rex](../appendix-a-glossary.md#rex) restores no program by itself, because its server runs with `--restore=false`. So no path starts a harness without its folder.
+
+Kiki still checks. The [session-start hook](#session-start) compares the folder variable that it inherited with the thread's account. If they differ, kiki records the event `wrong_account_folder`, and [`kk status`](../09-commands.md#kk-status) shows it. Kiki ends nothing by itself. [`kk restart`](../09-commands.md#kk-restart) starts the harness again with the right folder.
+
+Before a launch, kiki asks the harness whether the account is signed in on this Mac, with `claude auth status` or `codex login status`. That asks the harness a question. It does not look at the login.
+
+### Choosing an account
+
+A [thread](../appendix-a-glossary.md#thread) records its [account](../appendix-a-glossary.md#account). At each launch kiki takes the first of these:
+
+1. the `--account` flag of [`kk new`](../09-commands.md#kk-new) or [`kk restart`](../09-commands.md#kk-restart);
+2. the thread's recorded account, if it is usable;
+3. the usable account with the fewest live [agents](../appendix-a-glossary.md#ext-agent) on this Mac. A tie goes to the one listed first.
+
+An account is **usable** when it is listed, signed in on this Mac, and has no [limit mark](#at-a-usage-limit). If every signed-in account has a mark, kiki takes the one whose mark ends first. If none is signed in, the command ends with [code 5](../09-commands.md#exit-codes) and names `kk account login`.
+
+A child does not take its parent's account. It is chosen like any other thread, so helpers spread over your accounts.
+
+### At a usage limit
+
+A [usage limit](../appendix-a-glossary.md#ext-usage-limit) is the amount of work that a subscription allows in a period. [Claude Code](../appendix-a-glossary.md#claude-code) already handles one by itself. It [waits in the open session](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset) and continues the task after the reset (documented, not yet tested). It does not start that wait when the reset is more than 24 hours away. Kiki leaves this behavior on. It is what happens whenever kiki does nothing.
+
+Kiki adds a faster way out: a [handoff](../appendix-a-glossary.md#handoff), which moves the thread to another account.
+
+```mermaid
+sequenceDiagram
+    participant H as harness, account a
+    participant K as kiki
+    participant N as harness, account b
+    H-->>K: StopFailure, error rate_limit
+    Note over K: mark account a, agent blocked
+    alt handoff is auto, and account b is usable
+        K->>H: end, once the turn is surely over
+        K->>N: launch, resume the same conversation
+        N-->>K: session start, then a new turn
+    else
+        Note over K: usage_limit event
+        Note over H: waits for the reset by itself
+    end
+```
+
+1. **Kiki sees the limit.** [`StopFailure`](https://code.claude.com/docs/en/hooks#stopfailure) carries a field `error`, and the value `rate_limit` means a limit (documented, not yet tested). The [agent](../appendix-a-glossary.md#ext-agent) shows `blocked`, with the words `usage limit`.
+2. **Kiki marks the account.** A **limit mark** keeps new work away from that account. The hook gives no reset time, so the mark lasts [`[accounts] limited_for`](../11-configuration.md#accounts), which is 5 hours. A turn that ends well under that account removes the mark.
+3. **Kiki hands off**, if [`[accounts] handoff`](../11-configuration.md#accounts) is `auto` and another account is usable. It saves a [wake](../appendix-a-glossary.md#wake) that names the new account. The wake always uses [the restart](#the-fallback), with the same checks and the same wait while [Rex.app](../appendix-a-glossary.md#rex-app) shows the terminal. The [idle rules](../05-cascade.md#idle-agents) apply, with this `StopFailure` in the place of `Stop`. The new launch resumes the same conversation. Its [prompt](../appendix-a-glossary.md#ext-prompt) is a short message from kiki: a usage limit ended the last turn, and the agent should continue where it stopped.
+4. **Otherwise kiki ends nothing.** This is the case with `handoff = "offer"`, or with no usable account. The [`usage_limit`](../12-observability.md#attention-events) event names the command that would move the thread, if there is one. Claude Code's own wait continues.
+
+A thread is handed to each account at most once for one cut-off turn. If the new account is at its limit too, it gets a mark, and kiki tries the next. When none is left, the thread waits for the reset.
+
+Three limits of this design:
+
+- **A mark is local.** Quota belongs to an account on every Mac. Each Mac learns of a limit only from its own threads.
+- **A short refusal may look the same.** The service can also refuse for a few seconds when it is busy. Whether `error` tells that apart from a used-up subscription is not known.
+- **Codex limits are invisible.** The [Codex hooks page](https://developers.openai.com/codex/hooks) lists no [hook](../appendix-a-glossary.md#ext-hook) for a turn that an error ended. With one Codex account there is nowhere to move a thread anyway. `kk restart --account` works by hand.
+
+A handoff applies to [guarded](../appendix-a-glossary.md#guarded) threads too. It continues work that Claude Code would have continued by itself after the reset.
+
 ## Starting a turn
 
-Kiki starts a turn in an idle [agent](../appendix-a-glossary.md#ext-agent) for four reasons only:
+Kiki starts a turn in an idle [agent](../appendix-a-glossary.md#ext-agent) for five reasons only:
 
 1. An update left [conflicts](../05-cascade.md#conflicts) in an [autonomous](../appendix-a-glossary.md#autonomous) [thread](../appendix-a-glossary.md#thread). Once for each base [revision](../appendix-a-glossary.md#ext-revision).
 2. No helper of this parent is running or proposed any more. This is true when the last one stops, and again when the last proposed one has folded or failed. Once for each such change.
 3. A [check](../07-publishing.md#checks) failed and its output goes back to the child.
 4. Somebody ran [`kk prompt`](../09-commands.md#kk-prompt).
+5. A usage limit ended its turn, and kiki moves it to another [account](#at-a-usage-limit). This one is a proposal.
 
 Messages for one thread join into one [wake](../appendix-a-glossary.md#wake). Each carries an id, so an agent that reads one twice can tell.
 
@@ -211,13 +327,13 @@ When a child's turn ends, kiki stores its `last_assistant_message`, its [finishe
 
 Kiki shows an [agent](../appendix-a-glossary.md#ext-agent) as `blocked` in these cases only:
 
-| Sign                                                                                          | Meaning                                                                                              |
-| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| The recorded process is gone, nobody asked it to end, and neither Rex nor the Mac restarted   | It crashed. [`kk restart`](../09-commands.md#kk-restart) resumes the conversation                    |
-| [Claude Code](../appendix-a-glossary.md#claude-code): `Notification` with `permission_prompt` | It waits for you                                                                                     |
-| [Codex](../appendix-a-glossary.md#codex): `PermissionRequest`                                 | It may wait for you, or a reviewer may answer                                                        |
-| Claude Code: `StopFailure`                                                                    | The [model](../appendix-a-glossary.md#ext-model) service gave an error, or a usage limit was reached |
-| The turn ended, and the stored outcome is `blocked`                                           | It gave up and said why                                                                              |
+| Sign                                                                                          | Meaning                                                                                                                                                              |
+| --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The recorded process is gone, nobody asked it to end, and neither Rex nor the Mac restarted   | It crashed. [`kk restart`](../09-commands.md#kk-restart) resumes the conversation                                                                                    |
+| [Claude Code](../appendix-a-glossary.md#claude-code): `Notification` with `permission_prompt` | It waits for you                                                                                                                                                     |
+| [Codex](../appendix-a-glossary.md#codex): `PermissionRequest`                                 | It may wait for you, or a reviewer may answer                                                                                                                        |
+| Claude Code: `StopFailure`                                                                    | The [model](../appendix-a-glossary.md#ext-model) service gave an error, or a [usage limit](#at-a-usage-limit) was reached. Its `error` field says which (documented) |
+| The turn ended, and the stored outcome is `blocked`                                           | It gave up and said why                                                                                                                                              |
 
 The next [hook](../appendix-a-glossary.md#ext-hook) of a turn clears the sign. Claude Code documents that `permission_prompt` comes about six seconds after the question, and only if nobody types (not yet tested; see [Observations](../15-build-sequencing.md#observations)).
 
@@ -238,28 +354,34 @@ Versions read or run on 2026-11-30:
 | [Claude Code](../appendix-a-glossary.md#claude-code) | 2.1.332 |
 | [Codex](../appendix-a-glossary.md#codex)             | 0.172.0 |
 
+The facts under [Accounts](#accounts) were read on 2026-12-07, for Claude Code 2.1.337 and Codex 0.174.0.
+
 `[harness.claude-code]` and [`[harness.codex]`](../11-configuration.md#harnesses) set the program's path and extra arguments. Kiki refuses extra arguments that set a permission mode, because they would go around [Authority](../04-authority.md#permission-settings).
 
 A parent and its child may use different [harnesses](../appendix-a-glossary.md#harness). Only the [safe moments](../appendix-a-glossary.md#safe-moment) differ.
 
 ## What is not proven yet
 
-| Claim                                                                                                       | Where it is tested                            |
-| ----------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `PostToolBatch` runs once, after all parallel calls, and lists `run_in_background`                          | Observation 1                                 |
-| Agents reread, or correctly use, changed files                                                              | Observation 2                                 |
-| A killed hook loses nothing, and no prompt enters a half-moved folder                                       | Observation 3                                 |
-| A [stale](../appendix-a-glossary.md#ext-stale-workspace) edit is refused, or both changes survive           | Observation 4                                 |
-| Background writes are noticed, or lose no bytes. This includes a command you sent to the background by hand | Observation 5                                 |
-| Subagent batches carry `agent_id`                                                                           | Observation 6                                 |
-| A reviewed Codex agent finishes 10 revisions in a row, and can run its other `kk` commands                  | Observation 8                                 |
-| Whether `background_tasks` at `Stop` lists kiki's own waiting hook                                          | Observations 5 and 9                          |
-| A turn that another `Stop` hook continues is not taken for idle                                             | Observations 5 and 9                          |
-| `asyncRewake` and `codex queue` wake an idle session                                                        | Observation 9                                 |
-| Hooks from `--settings` run beside yours, in a trusted folder                                               | Stage 1                                       |
-| Codex hooks can be trusted without touching `~/.codex`                                                      | Open [probe](../appendix-a-glossary.md#probe) |
-| Codex hooks run outside the [sandbox](../appendix-a-glossary.md#ext-sandbox)                                | Observation 8                                 |
-| Codex runs `SessionStart` before the first [prompt](../appendix-a-glossary.md#ext-prompt)                   | Stage 1                                       |
-| A Rust hook meets its time budget                                                                           | Probe, on a real repo                         |
+| Claim                                                                                                       | Where it is tested                                          |
+| ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `PostToolBatch` runs once, after all parallel calls, and lists `run_in_background`                          | Observation 1                                               |
+| Agents reread, or correctly use, changed files                                                              | Observation 2                                               |
+| A killed hook loses nothing, and no prompt enters a half-moved folder                                       | Observation 3                                               |
+| A [stale](../appendix-a-glossary.md#ext-stale-workspace) edit is refused, or both changes survive           | Observation 4                                               |
+| Background writes are noticed, or lose no bytes. This includes a command you sent to the background by hand | Observation 5                                               |
+| Subagent batches carry `agent_id`                                                                           | Observation 6                                               |
+| A reviewed Codex agent finishes 10 revisions in a row, and can run its other `kk` commands                  | Observation 8                                               |
+| Whether `background_tasks` at `Stop` lists kiki's own waiting hook                                          | Observations 5 and 9                                        |
+| A turn that another `Stop` hook continues is not taken for idle                                             | Observations 5 and 9                                        |
+| `asyncRewake` and `codex queue` wake an idle session                                                        | Observation 9                                               |
+| Hooks from `--settings` run beside yours, in a trusted folder                                               | Stage 1                                                     |
+| Codex hooks can be trusted without touching `~/.codex`                                                      | Open [probe](../appendix-a-glossary.md#probe)               |
+| Codex hooks run outside the [sandbox](../appendix-a-glossary.md#ext-sandbox)                                | Observation 8                                               |
+| Codex runs `SessionStart` before the first [prompt](../appendix-a-glossary.md#ext-prompt)                   | Stage 1                                                     |
+| A Rust hook meets its time budget                                                                           | Probe, on a real repo                                       |
+| A conversation resumes under another [account](#accounts), and one variable skips Claude Code's question    | [Account probe](../15-build-sequencing.md#account-probes) 1 |
+| A new account folder asks for trust once, and hooks from `--settings` run under it                          | Account probes 2 and 3                                      |
+| `StopFailure` runs at a usage limit and names it, and a handoff continues the task                          | Account probes 4 and 5                                      |
+| The links in an account folder stay links, and every start keeps the folder variable                        | Account probes 6 and 7                                      |
 
 [Build sequencing](../15-build-sequencing.md#observations) has the pass marks. Observations 2, 3, and 4 run on both [harnesses](../appendix-a-glossary.md#harness). If 1, 5, or 6 fails, [Claude Code](../appendix-a-glossary.md#claude-code) [threads](../appendix-a-glossary.md#thread) [update only at `Stop`](../05-cascade.md#safe-moments), as Codex threads do.

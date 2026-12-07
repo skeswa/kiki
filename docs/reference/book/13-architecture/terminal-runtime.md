@@ -63,7 +63,7 @@ If `kk` dies between steps 4 and 6, the next command finds the server at step 2 
 
 **Version.** Kiki asks for control API revision 24. If the server cannot speak it, the command ends with code 5. A Rex version that kiki has not recorded only gets a warning. Rex says newer servers translate for older clients (server document).
 
-**Environment.** Rex has no setting for one terminal's [environment variables](../appendix-a-glossary.md#ext-environment-variable). Every terminal gets the server's (measured). So kiki starts the server with a fixed list, copied from your [shell](../appendix-a-glossary.md#ext-shell): `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `LANG`, `LC_*`, `TMPDIR`, and `SSH_AUTH_SOCK`. No `KIKI_*`, `REX_*`, or [harness](../appendix-a-glossary.md#harness) variable gets in. A change to your `PATH` takes effect at the next server start.
+**Environment.** Rex has no setting for one terminal's [environment variables](../appendix-a-glossary.md#ext-environment-variable). Every terminal gets the server's (measured). So kiki starts the server with a fixed list, copied from your [shell](../appendix-a-glossary.md#ext-shell): `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `LANG`, `LC_*`, `TMPDIR`, and `SSH_AUTH_SOCK`. No `KIKI_*`, `REX_*`, or [harness](../appendix-a-glossary.md#harness) variable gets in. That keeps out a key or token that would override an [account](harness-adapter.md#launching-under-an-account)'s login. A change to your `PATH` takes effect at the next server start.
 
 **Socket path.** macOS allows 104 bytes. A longer path made Rex exit with an error (measured). Kiki checks the length first and names the limit.
 
@@ -121,7 +121,7 @@ If the [thread](../appendix-a-glossary.md#thread)'s session still exists, for ex
 2. It sends the call. If the program is missing, the whole call fails and leaves no session (measured).
 3. [`kk launch`](../appendix-a-glossary.md#kk-launch) starts in the new terminal. It checks that it is in the thread's workspace folder. Rex accepts a folder that does not exist and starts in your home folder instead (measured). In the wrong folder it claims nothing and exits.
 4. **It claims the attempt.** It takes the [thread lock](../appendix-a-glossary.md#thread-lock), so an update that moves files ends first. One [transaction](../appendix-a-glossary.md#ext-transaction) changes `planned` to `claimed` and records its [process id](../appendix-a-glossary.md#ext-process), start time, and terminal id, which Rex gives it as `REX_BLOCK` (measured). If the row is no longer `planned`, or the lock stays busy until the deadline, it prints why and exits. The harness does not inherit the lock.
-5. It removes every `REX_*` variable, sets `KIKI_THREAD`, and replaces itself with the [harness](../appendix-a-glossary.md#harness). Replacing keeps the process id and start time, so the claim stays true.
+5. It removes every `REX_*` variable, sets `KIKI_THREAD`, and replaces itself with the [harness](../appendix-a-glossary.md#harness). Replacing keeps the process id and start time, so the claim stays true. In this step it would also [point the harness at the thread's account](harness-adapter.md#launching-under-an-account) (proposed).
 6. The [session-start hook](harness-adapter.md#session-start) reports in. The row becomes `running`, and the thread becomes `active`.
 
 With `login` left on, Rex reported the system's `login` program, running as [root](../appendix-a-glossary.md#ext-root), and not the real one (measured). That is why `login` is `false`.
@@ -228,6 +228,7 @@ The stream probe of the same day also measured typing, resizing, and reading a s
 - [Claude Code](../appendix-a-glossary.md#claude-code) and [Codex](../appendix-a-glossary.md#codex) work under `kk launch`, and closing lets each save its conversation.
 - A [process](../appendix-a-glossary.md#ext-process) keeps its start time when `kk launch` replaces itself, and `kk` can read start times, arguments, and current folders of your processes on macOS.
 - A block closed with "undo" in Rex.app keeps running, hidden, for about a minute (server document). Whether `session.list_blocks` shows it is unknown. Steps 3 to 5 of [ending](#ending-a-terminal) do not depend on it.
+- A terminal on this server can reach the [Keychain](../appendix-a-glossary.md#ext-keychain), where [Claude Code](../appendix-a-glossary.md#claude-code) keeps its login. This matters most on a Mac with nobody at the screen; see the [account probes](../15-build-sequencing.md#account-probes).
 - A newer Rex may have request keys.
 
 If the first two fail, kiki builds its own terminal client, as [D-0018](https://github.com/skeswa/kiki/blob/main/journal/decisions/0018-use-rex-as-terminal-runtime.md) planned. It does not go back to [tmux](../appendix-a-glossary.md#ext-tmux).

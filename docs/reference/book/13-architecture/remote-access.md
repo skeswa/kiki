@@ -41,6 +41,8 @@ Two accounts can share one history folder, so a familiar folder proves nothing. 
 
 Moving old text to a new account is a choice. Kiki must first say what would be sent, and to whom. The [privacy rules](../06-transcript.md#privacy-rules-that-stay) apply.
 
+A newer proposal, [D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md), touches this section. On one Mac, it would let a conversation resume under any [account](harness-adapter.md#accounts) that the owner listed for the harness. Listing the accounts together would be the choice. If the owner approves it, the rules above need the same exception, or a reason to differ.
+
 ## Connecting and granting access
 
 The first connection to test is [SSH](../appendix-a-glossary.md#ext-ssh) (a secure login to another machine), limited to one kiki command. **Pairing** is the first meeting: the device verifies the host, and the host records the device's key. The host's owner then gives **grants**. Each grant names the actions a device may take and the targets it may use.

@@ -6,7 +6,7 @@ This chapter lists every table kiki keeps, with its columns and [keys](../append
 
 Kiki keeps its state in one [SQLite](../appendix-a-glossary.md#ext-sqlite) file, `~/.local/share/kiki/state.db`. SQLite is a database that lives in a file, with no server. One file serves every [repo](../appendix-a-glossary.md#ext-repository), and no other program reads it.
 
-Four things live beside it: the [trash](../appendix-a-glossary.md#trash), [recovery copies](../appendix-a-glossary.md#recovery-copy), the generated [Rex](../appendix-a-glossary.md#rex) configuration, and generated [harness](../appendix-a-glossary.md#harness) settings. [Paths](../11-configuration.md#paths) says where. The folder is readable only by you, because messages from [agents](../appendix-a-glossary.md#ext-agent) are stored in it.
+Four things live beside it: the [trash](../appendix-a-glossary.md#trash), [recovery copies](../appendix-a-glossary.md#recovery-copy), the generated [Rex](../appendix-a-glossary.md#rex) configuration, and generated [harness](../appendix-a-glossary.md#harness) settings. [Paths](../11-configuration.md#paths) says where. [Account folders](../appendix-a-glossary.md#account-folder) would be a fifth (proposed in [D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md)). The folder is readable only by you, because messages from [agents](../appendix-a-glossary.md#ext-agent) are stored in it.
 
 How kiki opens it:
 
@@ -70,6 +70,7 @@ CREATE TABLE threads (
   permissions     TEXT NOT NULL
                   CHECK (permissions IN ('ask','reviewed','unchecked')),
   harness         TEXT NOT NULL CHECK (harness IN ('claude-code','codex')),
+  account         TEXT NOT NULL DEFAULT 'default',  -- proposed in D-0028
   pinned          INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0,1)),
   workspace_name  TEXT NOT NULL,
   workspace_path  TEXT NOT NULL COLLATE NOCASE,
@@ -114,6 +115,7 @@ CREATE UNIQUE INDEX one_open_bookmark ON threads(repo_id, bookmark)
 - `landing_seen` is the last trunk commit that [landing detection](../appendix-a-glossary.md#landing-detection) checked against this tip. A new tip clears it, so the check starts again from the base.
 - `detached_from` is the old parent of a [detached](../03-threads.md#detaching) thread, and `detached_at_commit` is where its own revisions begin. Revisions below that commit are known, so the thread is not `diverged`.
 - `result` holds the last message, finished revisions, and outcome of a child's last turn.
+- `account` names the [account](../appendix-a-glossary.md#account) that the next launch uses. It is a name from the [configuration](../11-configuration.md#accounts), so no table lists the accounts.
 - A path ignores upper and lower case, because most Mac disks do.
 
 The other [conditions](../03-threads.md#conditions) are worked out from other rows, so they cannot disagree with them. `behind`, `updating`, and `recovery` come from `base_updates`. `blocked` comes from `sessions`. `stale` comes from `touched_at`.
@@ -127,8 +129,10 @@ CREATE TABLE sessions (
   session_id         TEXT PRIMARY KEY,
   thread_id          TEXT NOT NULL REFERENCES threads,
   attempt            INTEGER NOT NULL,
+  account            TEXT NOT NULL DEFAULT 'default',  -- proposed in D-0028
   reason             TEXT NOT NULL
-                     CHECK (reason IN ('new','reopen','restart','wake')),
+                     CHECK (reason IN ('new','reopen','restart','wake',
+                     'handoff')),
   state              TEXT NOT NULL CHECK (state IN
                      ('planned','claimed','running','ended','failed')),
   pid                INTEGER,
@@ -140,6 +144,7 @@ CREATE TABLE sessions (
   harness_version    TEXT,
   resume_wake        TEXT REFERENCES wakes(wake_id),
   turn               TEXT CHECK (turn IN ('idle','working','finished','blocked')),
+  stop_error         TEXT,                             -- proposed in D-0028
   background         INTEGER,
   last_hook          TEXT,
   last_hook_at       INTEGER,
@@ -163,6 +168,9 @@ CREATE UNIQUE INDEX one_row_per_process ON sessions(pid, start_time)
 - `prompt_waiting` is when a prompt hook began to [wait for the thread lock](op-log-watcher.md#locks). A mark older than 120 seconds is ignored.
 - `background` is the number of background tasks and [subagents](../appendix-a-glossary.md#ext-subagent) the [hooks](../appendix-a-glossary.md#ext-hook) reported. Empty means unknown, so a batch end is not a [safe moment](../05-cascade.md#safe-moments).
 - `rex_instance` names the [Rex](../appendix-a-glossary.md#rex) server, because a terminal id means nothing without it.
+- `account` is the [account](../appendix-a-glossary.md#account) that this run used. Counting live rows for each account tells kiki [which one to choose](harness-adapter.md#choosing-an-account).
+- `stop_error` is the kind of error that ended the last turn, as [`StopFailure`](harness-adapter.md#blocked-agents) reported it, such as `rate_limit`. The next turn clears it.
+- A run with the reason `handoff` continues a conversation under [another account](harness-adapter.md#at-a-usage-limit).
 
 [Launching an agent once](terminal-runtime.md#launching-an-agent-once) explains `planned` and `claimed`.
 
@@ -229,6 +237,7 @@ CREATE TABLE wakes (
   state      TEXT NOT NULL
              CHECK (state IN ('waiting','sent','delivered','gave_up')),
   route      TEXT CHECK (route IN ('harness','restart')),
+  account    TEXT,                                     -- proposed in D-0028
   attempts   INTEGER NOT NULL DEFAULT 0,
   sent_at    INTEGER,
   restart_ok INTEGER,
@@ -241,6 +250,8 @@ CREATE UNIQUE INDEX one_open_wake ON wakes(thread_id)
 All notes that should [wake](../appendix-a-glossary.md#wake) one [thread](../appendix-a-glossary.md#thread) join one row. Moving it from `waiting` to `sent` is a claim, so two callers cannot both send it. `restart_ok` is the time after which a [restart](harness-adapter.md#starting-a-turn) may happen while Rex.app shows the terminal.
 
 A note that arrives while a wake is `sent` waits for that wake to end. It then gets a new one, unless the turn already showed it.
+
+A filled `account` makes the wake a [handoff](harness-adapter.md#at-a-usage-limit): its route is always `restart`, and the new run uses that [account](../appendix-a-glossary.md#account).
 
 ### `arrivals`
 
@@ -433,6 +444,23 @@ CREATE UNIQUE INDEX one_rex_server ON rex_server((1))
 ```
 
 One row per start of the [dedicated Rex server](../appendix-a-glossary.md#dedicated-rex-server). See [The dedicated server](terminal-runtime.md#the-dedicated-server).
+
+### `account_limits`
+
+This table is a proposal ([D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md)).
+
+```sql
+CREATE TABLE account_limits (
+  harness    TEXT NOT NULL,
+  account    TEXT NOT NULL,
+  seen_at    INTEGER NOT NULL,
+  until      INTEGER NOT NULL,
+  session_id TEXT REFERENCES sessions,
+  PRIMARY KEY (harness, account)
+) STRICT;
+```
+
+One row is a [limit mark](harness-adapter.md#at-a-usage-limit): this Mac saw the [account](../appendix-a-glossary.md#account) reach its [usage limit](../appendix-a-glossary.md#ext-usage-limit) at `seen_at`. Kiki keeps new work away from it until `until`. A newer limit replaces the row, and a turn that ends well under the account deletes it. The table holds no login and nothing about one.
 
 ## Rules the database enforces
 

@@ -139,19 +139,27 @@ Nothing is built. "I" is the [owner](appendix-a-glossary.md#owner), one develope
 ## Privacy
 
 94. I want nothing sent off this Mac by kiki unless I turned it on, so that private work stays private. One read-only `gh` lookup is on by default, only for a [thread](appendix-a-glossary.md#thread) whose [bookmark](appendix-a-glossary.md#bookmark) was already pushed. See [Nothing leaves the machine unless you turn it on](02-invariants.md#nothing-leaves-the-machine-unless-you-turn-it-on).
-95. I want no login and no stored [credentials](appendix-a-glossary.md#ext-credential), so that kiki holds nothing worth stealing.
+95. I want no login and no stored [credentials](appendix-a-glossary.md#ext-credential), so that kiki holds nothing worth stealing. If the proposal below is approved, a [harness](appendix-a-glossary.md#harness)'s own login file may sit in an [account folder](appendix-a-glossary.md#account-folder) that kiki made. Kiki still never opens it.
+
+## Accounts
+
+These three are proposed with [D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md). The [owner](appendix-a-glossary.md#owner) has not approved the design that answers them.
+
+96. I want to run a [thread](appendix-a-glossary.md#thread) under any of my [accounts](appendix-a-glossary.md#account) for a harness, so that work spreads over all the quota I pay for. See [Accounts](13-architecture/harness-adapter.md#accounts).
+97. I want a thread to move to another account when its account reaches a [usage limit](appendix-a-glossary.md#ext-usage-limit), so that work goes on without me. See [At a usage limit](13-architecture/harness-adapter.md#at-a-usage-limit).
+98. I want to sign in with the harness's own command, once on each Mac, so that kiki never handles a login. See [`kk account`](09-commands.md#kk-account).
 
 ## After v1
 
 These are wanted later. The [roadmap](16-roadmap.md) orders them.
 
-96. I want to run kiki on a build server with no login, so that [agents](appendix-a-glossary.md#ext-agent) can work where no person sits.
-97. I want kiki's own [terminal](appendix-a-glossary.md#ext-terminal) client, so that I can view [threads](appendix-a-glossary.md#thread) over [SSH](appendix-a-glossary.md#ext-ssh) and without [Rex.app](appendix-a-glossary.md#rex-app).
-98. I want to reach my Mac's threads from another device, so that I can answer an agent away from my desk.
-99. I want rules that decide more than two modes do, so that a fleet needs fewer exceptions.
-100.  I want to search an agent's past conversation, so that I can recall why it chose something. See [Transcript](06-transcript.md).
-101.  I want drafts of names and descriptions, so that I edit words and do not invent them. See [Metadata evolution](08-metadata.md).
-102.  I want agents to reach kiki through [MCP](appendix-a-glossary.md#ext-mcp), so that they need no [shell](appendix-a-glossary.md#ext-shell) for it.
+99. I want to run kiki on a build server with no login, so that [agents](appendix-a-glossary.md#ext-agent) can work where no person sits.
+100. I want kiki's own [terminal](appendix-a-glossary.md#ext-terminal) client, so that I can view [threads](appendix-a-glossary.md#thread) over [SSH](appendix-a-glossary.md#ext-ssh) and without [Rex.app](appendix-a-glossary.md#rex-app).
+101. I want to reach my Mac's threads from another device, so that I can answer an agent away from my desk.
+102. I want rules that decide more than two modes do, so that a fleet needs fewer exceptions.
+103. I want to search an agent's past conversation, so that I can recall why it chose something. See [Transcript](06-transcript.md).
+104. I want drafts of names and descriptions, so that I edit words and do not invent them. See [Metadata evolution](08-metadata.md).
+105. I want agents to reach kiki through [MCP](appendix-a-glossary.md#ext-mcp), so that they need no [shell](appendix-a-glossary.md#ext-shell) for it.
 
 ## Not wanted
 

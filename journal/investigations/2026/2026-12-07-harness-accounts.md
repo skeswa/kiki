@@ -3,7 +3,7 @@
 - Date: 2026-12-07
 - Type: Investigation
 - Topic: Harness accounts
-- Related plan or decision: none yet. The recommendation below waits for the owner
+- Related plan or decision: [D-0028](../../decisions/0028-run-threads-under-accounts.md), a proposal that the owner has not approved
 
 ## Summary
 
@@ -170,7 +170,7 @@ These come from reading the reference book on 2026-12-07.
 
 ### What is recommended
 
-This is a recommendation. The owner has not approved it.
+This is a recommendation. The owner has not approved it. [D-0028](../../decisions/0028-run-threads-under-accounts.md) records it as a proposal, and the book marks each part that comes from it.
 
 1. **One settings folder for each account and harness, chosen when the harness starts.** `kk launch` sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. Pi would use `PI_CODING_AGENT_DIR`. No wrapper program, and no swapping of one shared login.
 2. **Each account folder is thin.** Only the login and `.claude.json` are real. The rest are symlinks to the owner's ordinary folder, so skills, settings, and conversations are shared.
@@ -195,7 +195,7 @@ Two additions came from reading the documentation and the book:
 
 ### Probes to run
 
-None has been run.
+None has been run. [Build sequencing](../../../docs/reference/book/15-build-sequencing.md#account-probes) holds them with pass marks, as A1 to A10 in this order.
 
 1. Resume a conversation under a second account folder that shares `projects/`, with and without the variable that skips the question.
 2. Start in a new workspace under a fresh account folder. Is the trust question asked once for each account?
@@ -205,7 +205,8 @@ None has been run.
 6. After a week of use, is every symlink in an account folder still a symlink?
 7. Does every way of starting a harness keep the folder variable: new, reopen, restart, and wake by restart?
 8. Can a Rex terminal reach the Keychain on a Mac with nobody at the screen?
-9. Two Codex folders that share one `auth.json` by symlink, across a renewal. Needed only if the design ever shares a Codex login.
+9. Share `plugins/` between two account folders by a symlink. Do plugins load under both?
+10. Two Codex folders that share one `auth.json` by symlink, across a renewal. Needed only if the design ever shares a Codex login.
 
 ### Questions for the owner
 

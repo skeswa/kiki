@@ -86,6 +86,9 @@ Older records in the project journal use terms that are no longer here. Their li
 - <a id="adapter-kiki"></a>**Harness adapter**: the part of kiki that knows one harness. See [What an adapter does](13-architecture/harness-adapter.md#what-an-adapter-does).
 - <a id="claude-code"></a>**Claude Code**: Anthropic's [harness](#harness). See [Claude Code](13-architecture/harness-adapter.md#claude-code).
 - <a id="codex"></a>**Codex**: OpenAI's [harness](#harness). See [Codex](13-architecture/harness-adapter.md#codex).
+- <a id="account"></a>**Account**: one login to a [harness](#harness)'s service, such as one Claude subscription. A thread runs under one account at a time. It is not a profile, which is a list of machines. Proposed; see [Accounts](13-architecture/harness-adapter.md#accounts).
+- <a id="account-folder"></a>**Account folder**: the settings folder that holds one [account](#account)'s login. Kiki points the harness at it and never opens the login. See [The account folder](13-architecture/harness-adapter.md#the-account-folder).
+- <a id="handoff"></a>**Handoff**: moving a thread to another [account](#account) by restarting its harness there, with the same conversation. A [usage limit](#ext-usage-limit) can start one. See [At a usage limit](13-architecture/harness-adapter.md#at-a-usage-limit).
 - <a id="rex"></a>**Rex**: the [terminal multiplexer](#ext-terminal-multiplexer) that hosts every thread's terminals. See [Terminal runtime](13-architecture/terminal-runtime.md).
 - <a id="rex-app"></a>**Rex.app**: Rex's Mac app. It draws the terminals in v1. See [Showing a thread](13-architecture/terminal-runtime.md#showing-a-thread).
 - <a id="dedicated-rex-server"></a>**Dedicated Rex server**: a Rex server that kiki starts for its own threads, apart from your own. See [The dedicated server](13-architecture/terminal-runtime.md#the-dedicated-server).

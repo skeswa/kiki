@@ -95,6 +95,7 @@ Build [Stage 1](15-build-sequencing.md#stage-1-one-hosted-thread):
 - Register a [repo](appendix-a-glossary.md#ext-repository) with [`kk init`](09-commands.md#kk-init), list repos, and remove one with [`kk repo unregister`](09-commands.md#kk-repo).
 - [Create a thread](03-threads.md#creating-a-thread) with [`kk new`](09-commands.md#kk-new). A lost reply or a crash must never start two [agents](appendix-a-glossary.md#ext-agent).
 - Run [Claude Code](appendix-a-glossary.md#claude-code) and [Codex](appendix-a-glossary.md#codex) in [terminals](appendix-a-glossary.md#terminal-group) on a [dedicated Rex server](13-architecture/terminal-runtime.md#the-dedicated-server).
+- Run each thread under one of your [accounts](13-architecture/harness-adapter.md#accounts) for its harness. This is proposed in [D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md) and not yet approved.
 - See threads with [`kk ls`](09-commands.md#kk-ls), [`kk log`](09-commands.md#kk-log), [`kk status`](09-commands.md#kk-status), and the [TUI](10-interface/spec.md), and show one in [Rex.app](appendix-a-glossary.md#rex-app) with [`kk switch`](09-commands.md#kk-switch).
 - [Close](09-commands.md#kk-close), [reopen](09-commands.md#kk-reopen), [restart](09-commands.md#kk-restart), and [repair](09-commands.md#kk-repair) a thread, with a 7-day [trash](appendix-a-glossary.md#trash).
 - Find [unsaved files](02-invariants.md#unsaved-files), which jj will not save, such as very large new ones. A thread that has one cannot be closed, folded, or cleaned up.
@@ -122,6 +123,7 @@ Build [Stage 3](15-build-sequencing.md#stage-3-autonomy):
 - At most five live [agents](appendix-a-glossary.md#ext-agent) in one [repo](appendix-a-glossary.md#ext-repository), unless the [owner](appendix-a-glossary.md#owner) allows more. See [the agent cap](04-authority.md#the-agent-cap).
 - [`kk prompt`](09-commands.md#kk-prompt) and [`kk wait`](09-commands.md#kk-wait), so that one agent can direct its [helpers](appendix-a-glossary.md#helper).
 - [Waking](13-architecture/harness-adapter.md#starting-a-turn) an idle agent through its [harness](appendix-a-glossary.md#harness), never by typing (documented, not yet tested; see [Observations](15-build-sequencing.md#observations)).
+- Moving a thread to another account when its account reaches a [usage limit](13-architecture/harness-adapter.md#at-a-usage-limit). This is proposed in [D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md) and not yet approved.
 - [Checks](07-publishing.md#checks) and [approval](07-publishing.md#approval) before work leaves a thread, whether for a parent or for [trunk](appendix-a-glossary.md#ext-trunk), and [folding](07-publishing.md#folding-into-a-parent).
 
 ### Finish the job

@@ -122,6 +122,14 @@ There is one exception to the heading above. **One network call is on by default
 
 Two things are outside this promise. A [harness](appendix-a-glossary.md#harness) sends your prompts to its own AI service. Your own check and notification commands do what you wrote in them.
 
+## Logins belong to the harness
+
+Kiki must not read, copy, renew, or delete a [harness](appendix-a-glossary.md#harness)'s login. This holds for a login in a file and for one in the [Keychain](appendix-a-glossary.md#ext-keychain), the Mac's store for secrets. Kiki has no login of its own.
+
+Kiki may point a harness at the folder that holds a login. It may ask the harness whether it is signed in. You sign in with the harness's own command.
+
+The next rule is a proposal ([D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md)), and the [owner](appendix-a-glossary.md#owner) has not approved it. A [thread](appendix-a-glossary.md#thread) may run under any [account](appendix-a-glossary.md#account) that you listed for its harness. Kiki must not move a conversation to an account that you did not list beside the one that started it. A [handoff](13-architecture/harness-adapter.md#at-a-usage-limit) sends the conversation to the same AI service again, under the other account.
+
 ## Your words are yours
 
 Kiki must not replace words that a person or an [agent](appendix-a-glossary.md#ext-agent) wrote: names, descriptions, or [pull request](appendix-a-glossary.md#ext-pull-request) text. In [v1](appendix-a-glossary.md#v1) it writes none of its own with AI. If it [drafts text later](08-metadata.md#ownership-of-words), this rule still holds.

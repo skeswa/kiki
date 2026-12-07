@@ -76,6 +76,7 @@ Example: the agent in `auth` starts `auth-tests`, and the agent there starts `au
 - Judge work: [`kk approve`](09-commands.md#kk-approve), [`kk landed`](09-commands.md#kk-landed).
 - Delete for good: [`kk trash empty`](09-commands.md#kk-trash).
 - Stop the [watcher](appendix-a-glossary.md#watcher): [`kk watch --stop`](09-commands.md#kk-watch).
+- List [accounts](appendix-a-glossary.md#account) and sign in to one: [`kk account`](09-commands.md#kk-account) (proposed).
 - Turn on [pull requests](07-publishing.md#pull-requests), or ask for one with `--pr`.
 - Make a repair choice that discards something, or end one of [two harnesses](03-threads.md#repair) found for one [thread](appendix-a-glossary.md#thread).
 
@@ -83,7 +84,7 @@ The [owner](appendix-a-glossary.md#owner) may also do everything that an [agent]
 
 ## Permission settings
 
-The mode says what an [agent](appendix-a-glossary.md#ext-agent) may ask _kiki_ to do. The [permission setting](appendix-a-glossary.md#permission-setting) says how the [harness](appendix-a-glossary.md#harness) treats the agent's other actions, such as editing a file or running a command. Kiki only picks the setting at launch. It never answers a harness [prompt](appendix-a-glossary.md#ext-prompt).
+The mode says what an [agent](appendix-a-glossary.md#ext-agent) may ask _kiki_ to do. The [permission setting](appendix-a-glossary.md#permission-setting) says how the [harness](appendix-a-glossary.md#harness) treats the agent's other actions, such as editing a file or running a command. Kiki only picks the setting at launch. It never answers a harness [prompt](appendix-a-glossary.md#ext-prompt). One proposed exception waits for the [owner](appendix-a-glossary.md#owner): a variable that skips Claude Code's [question about another account](13-architecture/harness-adapter.md#launching-under-an-account).
 
 | Setting                                                                  | [Claude Code](appendix-a-glossary.md#claude-code) starts in                                                         | [Codex](appendix-a-glossary.md#codex) starts in | Who can pick it                                                   |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------- |
@@ -135,7 +136,7 @@ Every action is written to one [event list](appendix-a-glossary.md#event-list) i
 Be clear about what this does not do.
 
 - **Ancestry can be escaped.** A program that detaches itself, or opens a new terminal, can look like the [owner](appendix-a-glossary.md#owner). These rules stop accidents. They do not stop an [agent](appendix-a-glossary.md#ext-agent) that sets out to escape.
-- **No defense against a malicious program.** Anything running as you can read and change kiki's [database](appendix-a-glossary.md#ext-sqlite), the repo, and your settings file. Kiki uses no passwords or secret keys of its own.
+- **No defense against a malicious program.** Anything running as you can read and change kiki's [database](appendix-a-glossary.md#ext-sqlite), the repo, and your settings file. Kiki uses no passwords or secret keys of its own. A harness's login file may sit in an [account folder](13-architecture/harness-adapter.md#the-account-folder) that kiki made (proposed), and such a program can read it there as it can in `~/.codex`.
 - **Your settings file is only as safe as the [harness](appendix-a-glossary.md#harness) makes it.** An agent that can write to `~/.config/kiki/config.toml` can change your rules. The harness's [sandbox](appendix-a-glossary.md#ext-sandbox) or [permission setting](appendix-a-glossary.md#permission-setting) has to prevent that. An `unchecked` agent can edit that file and anything else you can edit. That is part of what `unchecked` means.
 - **Checks run as you.** [Check commands](07-publishing.md#checks) run outside any agent sandbox, with your permissions, and they run code that agents wrote. This is why [no repo file](11-configuration.md#why-there-is-no-repo-file) can set them.
 - **You can change the harness's mode yourself.** Pressing Shift+Tab in [Claude Code](appendix-a-glossary.md#claude-code) [switches modes](https://code.claude.com/docs/en/permission-modes#switch-permission-modes). Kiki shows the mode that a [hook](appendix-a-glossary.md#ext-hook) reports, if it reports one, and does not change it back.

@@ -1,7 +1,7 @@
 # Harness accounts: what was read on 2026-12-07
 
-This run only read documentation. No harness was started, no login was made or
-changed, and the Keychain was not touched.
+This run read documentation and asked each harness for the state of its login.
+No agent was started, and no login was made or changed.
 
 - Machine: the owner's laptop, macOS 27.2 on arm64
 - `claude --version`: `2.1.337 (Claude Code)`
@@ -138,6 +138,20 @@ Not found on any of the eleven pages read (`authentication`, `env-vars`,
 `settings-reference`, `statusline`, `troubleshoot-install`, and `iam`, which
 serves the same text as `authentication`): `CLAUDE_SECURESTORAGE_CONFIG_DIR`,
 `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`, and the text "belongs to another account".
+
+## Status commands
+
+Run on the laptop on 2026-12-07. Each prints the state of a login and changes
+nothing. Values are left out here, because they name the owner's account.
+
+`claude auth status --json` (Claude Code 2.1.337) exited 0 and printed one
+object with these fields: `analyticsDisabled`, `apiProvider`, `authMethod`,
+`configDirectory`, `consoleProfileSignInOffered`, `email`, `loggedIn`,
+`loginExpiresAt`, `orgId`, `orgName`, `planTier`, `projectsDirectory`,
+`storedClaudeAiLogin`, `subscriptionType`.
+
+`codex login status` (Codex 0.174.0) printed one line, `Logged in using
+ChatGPT`, with no account name.
 
 ## Codex documentation
 
