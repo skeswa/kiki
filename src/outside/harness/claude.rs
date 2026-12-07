@@ -1,0 +1,213 @@
+//! The Claude Code adapter.
+//!
+//! Kiki passes a generated settings file with `--settings`, and Claude Code
+//! merges its hooks with yours. See
+//! `docs/reference/book/13-architecture/harness-adapter.md#claude-code`.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::{
+    Harness, HarnessKind, HookEvent, HookKind, HookOutput, HookReply, LaunchSpec, Permissions,
+    WakeRoute, block_output, context_output, event_name, field, hooks_file, launch_environment,
+    parse_common, write_json,
+};
+use crate::outside::{OutsideError, ProgramCall, run_program};
+
+/// The events kiki hooks, with each one's time limit in seconds. The prompt
+/// hook gets 120 seconds, because it may wait for files that are moving.
+const EVENTS: &[(&str, Option<u64>)] = &[
+    ("SessionStart", None),
+    ("UserPromptSubmit", Some(120)),
+    ("PostToolBatch", None),
+    ("Stop", None),
+    ("StopFailure", None),
+    ("Notification", None),
+    ("SubagentStart", None),
+    ("SubagentStop", None),
+    ("SessionEnd", None),
+];
+
+/// Claude Code, run as the `claude` program.
+pub struct ClaudeCode {
+    program: PathBuf,
+}
+
+impl ClaudeCode {
+    pub fn new(program: impl Into<PathBuf>) -> Self {
+        ClaudeCode {
+            program: program.into(),
+        }
+    }
+
+    fn settings_file(spec: &LaunchSpec) -> PathBuf {
+        spec.thread_dir().join("claude-settings.json")
+    }
+
+    fn base_call(&self, spec: &LaunchSpec) -> ProgramCall {
+        // Kiki always passes the mode: Claude Code's own default is `auto`
+        // since 2.1.283, so leaving it out would not mean `ask`.
+        let mode = match spec.permissions {
+            Permissions::Ask => "default",
+            Permissions::Reviewed => "auto",
+            Permissions::Unchecked => "bypassPermissions",
+        };
+        let mut call = ProgramCall::new(&self.program)
+            .arg("--settings")
+            .arg(Self::settings_file(spec).display().to_string())
+            .arg("--permission-mode")
+            .arg(mode);
+        if spec.accounts_listed > 1 {
+            // Skips the question before another account continues a
+            // conversation. Listing the accounts together is the consent.
+            call = call.env("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1");
+        }
+        launch_environment(call, self, spec)
+    }
+}
+
+impl Harness for ClaudeCode {
+    fn kind(&self) -> HarnessKind {
+        HarnessKind::ClaudeCode
+    }
+
+    fn account_variable(&self) -> &'static str {
+        "CLAUDE_CONFIG_DIR"
+    }
+
+    fn account_folder(&self, state_dir: &Path, account: &str) -> Option<PathBuf> {
+        (account != "default").then(|| state_dir.join("accounts/claude-code").join(account))
+    }
+
+    fn settings(&self, spec: &LaunchSpec) -> Result<(), OutsideError> {
+        write_json(
+            &Self::settings_file(spec),
+            &hooks_file(&spec.kk, EVENTS, true),
+        )
+    }
+
+    fn launch(&self, spec: &LaunchSpec, prompt: Option<&str>) -> ProgramCall {
+        let mut call = self.base_call(spec).args(spec.extra_args.iter().cloned());
+        if let Some(prompt) = prompt {
+            call = call.arg(prompt);
+        }
+        call
+    }
+
+    fn resume(&self, spec: &LaunchSpec, session: &str, message: &str) -> ProgramCall {
+        self.base_call(spec)
+            .arg("--resume")
+            .arg(session)
+            .args(spec.extra_args.iter().cloned())
+            .arg(message)
+    }
+
+    fn parse_hook(&self, event: &str, input: &[u8]) -> Result<HookEvent, String> {
+        parse_common(event, input, |raw| {
+            Some(match event {
+                "SessionStart" => HookKind::SessionStarted {
+                    source: field(raw, "source"),
+                },
+                "UserPromptSubmit" => HookKind::PromptSubmitted {
+                    prompt: field(raw, "prompt").unwrap_or_default(),
+                },
+                "PostToolBatch" => HookKind::ToolBatchEnded {
+                    background_calls: background_calls(raw),
+                },
+                "Stop" => HookKind::Stopped {
+                    last_message: field(raw, "last_assistant_message"),
+                    background_tasks: raw
+                        .get("background_tasks")
+                        .and_then(Value::as_array)
+                        .map(Vec::len),
+                    continued: raw
+                        .get("stop_hook_active")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                },
+                "StopFailure" => HookKind::StopFailed {
+                    error: field(raw, "error"),
+                },
+                "Notification" => HookKind::Notified {
+                    kind: field(raw, "notification_type"),
+                },
+                "SubagentStart" => HookKind::SubagentStarted,
+                "SubagentStop" => HookKind::SubagentStopped,
+                "SessionEnd" => HookKind::SessionEnded {
+                    reason: field(raw, "reason"),
+                },
+                _ => return None,
+            })
+        })
+    }
+
+    fn reply(&self, event: &HookEvent, reply: &HookReply) -> HookOutput {
+        match reply {
+            HookReply::Nothing => HookOutput::default(),
+            // At `Stop`, added text continues the turn, as the book reads
+            // Claude Code's documentation (not yet tested).
+            HookReply::Context(text) | HookReply::ContinueTurn(text) => HookOutput {
+                stdout: context_output(&event_name(event), text),
+                ..HookOutput::default()
+            },
+            HookReply::RefusePrompt(text) => HookOutput {
+                stdout: block_output(text),
+                ..HookOutput::default()
+            },
+            // An `asyncRewake` hook that exits with 2 shows its text to the
+            // model and starts a turn.
+            HookReply::Wake(text) => HookOutput {
+                stderr: text.clone(),
+                exit_code: 2,
+                ..HookOutput::default()
+            },
+        }
+    }
+
+    fn wake(&self, _session: &str, _message: &str) -> Result<WakeRoute, OutsideError> {
+        Ok(WakeRoute::WaitingHook)
+    }
+
+    fn login(&self, folder: Option<&Path>) -> ProgramCall {
+        with_folder(
+            ProgramCall::new(&self.program).args(["auth", "login"]),
+            folder,
+        )
+    }
+
+    fn signed_in(&self, folder: Option<&Path>) -> Result<bool, OutsideError> {
+        let call = with_folder(
+            ProgramCall::new(&self.program).args(["auth", "status"]),
+            folder,
+        );
+        let output = run_program(&call, None, Some(Duration::from_secs(20)))?;
+        Ok(output.success())
+    }
+}
+
+fn with_folder(call: ProgramCall, folder: Option<&Path>) -> ProgramCall {
+    match folder {
+        Some(folder) => call.env("CLAUDE_CONFIG_DIR", folder.display().to_string()),
+        None => call.remove("CLAUDE_CONFIG_DIR"),
+    }
+}
+
+/// Counts the calls in a batch that asked to run in the background.
+///
+/// The book says `PostToolBatch` lists each call with its input, such as
+/// `run_in_background`, but not the list's name. Kiki reads `tool_calls`,
+/// and is ready for `tools`. Observation 1 checks this
+/// (`docs/reference/book/15-build-sequencing.md#observations`).
+fn background_calls(raw: &Value) -> usize {
+    raw.get("tool_calls")
+        .or_else(|| raw.get("tools"))
+        .and_then(Value::as_array)
+        .map_or(0, |calls| {
+            calls
+                .iter()
+                .filter(|call| call["tool_input"]["run_in_background"] == Value::Bool(true))
+                .count()
+        })
+}

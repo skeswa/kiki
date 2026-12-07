@@ -1,88 +1,27 @@
 //! Fast end-to-end tests of `kk ls` and the state database.
 //!
-//! Each test runs the real `kk` program with its own home folder and checks
-//! what a user could see: output, exit codes, and saved rows. See
+//! Each test runs `kk` with its own home folder and checks what a user
+//! could see: output, exit codes, and saved rows. See
 //! `docs/reference/book/14-testing.md#end-to-end-first`.
 
+mod support;
+
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::time::Instant;
+use std::process::Stdio;
 
-use serde_json::{Value, json};
-
-/// A home folder that only this test uses, deleted when the test ends.
-struct Home {
-    dir: tempfile::TempDir,
-}
-
-impl Home {
-    fn new() -> Self {
-        Home {
-            dir: tempfile::tempdir().expect("create a temporary home folder"),
-        }
-    }
-
-    fn state_dir(&self) -> PathBuf {
-        self.dir.path().join(".local/share/kiki")
-    }
-
-    fn database(&self) -> PathBuf {
-        self.state_dir().join("state.db")
-    }
-
-    /// Starts `kk` with only `HOME` and `PATH` set, so the developer's own
-    /// settings cannot leak into the test.
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kk"));
-        command
-            .args(args)
-            .env_clear()
-            .env("HOME", self.dir.path())
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default());
-        command
-    }
-
-    fn kk(&self, args: &[&str]) -> Output {
-        self.command(args).output().expect("run kk")
-    }
-}
-
-fn stdout_json(output: &Output) -> Value {
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "stdout is not one JSON object ({error}): {}",
-            String::from_utf8_lossy(&output.stdout)
-        )
-    })
-}
-
-fn saved_version(database: &Path) -> String {
-    let conn = rusqlite::Connection::open(database).expect("open the state database");
-    conn.query_row(
-        "SELECT value FROM meta WHERE key = 'schema_version'",
-        [],
-        |row| row.get(0),
-    )
-    .expect("read schema_version")
-}
+use kiki::store::SCHEMA_VERSION;
+use serde_json::json;
+use support::{Home, KK_TEST, Run};
 
 #[test]
 fn ls_on_a_new_home_lists_no_repos_and_creates_the_database() {
     let home = Home::new();
 
-    let started = Instant::now();
     let first = home.kk(&["ls", "--json"]);
     // The first number to compare with the 1-second budget for a fast test.
-    println!("kk ls --json on a new home took {:?}", started.elapsed());
-
-    assert_eq!(
-        first.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&first.stderr)
-    );
-    assert_eq!(stdout_json(&first), json!({ "repos": [] }));
+    println!("kk ls --json on a new home took {:?}", first.took);
+    first.expect_ok();
+    assert_eq!(first.json(), json!({ "repos": [] }));
     assert!(first.stderr.is_empty());
 
     // The state folder is private, because it will hold agents' messages.
@@ -91,22 +30,27 @@ fn ls_on_a_new_home_lists_no_repos_and_creates_the_database() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o700);
-    assert_eq!(saved_version(&home.database()), "1");
-    let conn = rusqlite::Connection::open(home.database()).unwrap();
-    let journal: String = conn
+    assert_eq!(home.schema_version(), SCHEMA_VERSION.to_string());
+    let journal: String = home
+        .db()
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .unwrap();
     assert_eq!(journal, "wal");
 
     // A second run finds the database ready and prints the same thing.
     let second = home.kk(&["ls", "--json"]);
-    assert_eq!(second.status.code(), Some(0));
-    assert_eq!(stdout_json(&second), json!({ "repos": [] }));
+    second.expect_ok();
+    assert_eq!(second.json(), json!({ "repos": [] }));
 
     // Without --json, a person gets a sentence instead.
     let text = home.kk(&["ls"]);
-    assert_eq!(text.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&text.stdout).contains("kk init"));
+    text.expect_ok();
+    assert!(text.stdout.contains("kk init"));
+
+    // The shipped `kk`, with no fakes, behaves the same.
+    let shipped = home.shipped_kk(&["ls", "--json"]);
+    shipped.expect_ok();
+    assert_eq!(shipped.json(), json!({ "repos": [] }));
 }
 
 #[test]
@@ -116,7 +60,9 @@ fn many_first_runs_at_once_all_succeed() {
     let home = Home::new();
     let children: Vec<_> = (0..8)
         .map(|_| {
-            home.command(&["ls", "--json"])
+            let mut command = home.command(KK_TEST);
+            command
+                .args(["ls", "--json"])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -125,15 +71,17 @@ fn many_first_runs_at_once_all_succeed() {
         .collect();
     for child in children {
         let output = child.wait_with_output().unwrap();
-        assert_eq!(stdout_json(&output), json!({ "repos": [] }));
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let run = Run {
+            code: output.status.code(),
+            signal: None,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            took: Default::default(),
+        };
+        run.expect_ok();
+        assert_eq!(run.json(), json!({ "repos": [] }));
     }
-    assert_eq!(saved_version(&home.database()), "1");
+    assert_eq!(home.schema_version(), SCHEMA_VERSION.to_string());
 }
 
 #[test]
@@ -150,17 +98,20 @@ fn a_database_from_a_newer_kk_is_refused_and_left_alone() {
     }
 
     let output = home.kk(&["ls", "--json"]);
-    assert_eq!(output.status.code(), Some(1));
-    let error = &stdout_json(&output)["error"];
+    output.expect_code(1);
+    let error = &output.json()["error"];
     assert_eq!(error["code"], 1);
     assert_eq!(error["reason"], "schema_newer");
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("99") && message.contains('1'), "{message}");
-    assert_eq!(saved_version(&home.database()), "99");
+    assert!(
+        message.contains("99") && message.contains(&SCHEMA_VERSION.to_string()),
+        "{message}"
+    );
+    assert_eq!(home.schema_version(), "99");
 
     // Without --json, the error goes to standard error as text.
     let text = home.kk(&["ls"]);
-    assert_eq!(text.status.code(), Some(1));
+    text.expect_code(1);
     assert!(text.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&text.stderr).starts_with("kk: "));
+    assert!(text.stderr.starts_with("kk: "));
 }

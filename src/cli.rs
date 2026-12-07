@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::config;
 use crate::failure::Failure;
+use crate::outside::Outside;
 use crate::store::Store;
 
 #[derive(Parser)]
@@ -34,15 +35,25 @@ enum Command {
     Ls,
 }
 
-/// Runs `kk` with the arguments it was started with.
+/// Runs the shipped `kk`, with the real programs outside kiki.
 pub fn main() -> ExitCode {
+    run(Outside::real())
+}
+
+/// Runs `kk` with the arguments it was started with, reaching everything
+/// outside kiki through `outside`.
+///
+/// The shipped `kk` and the test program `kk-test` both start here. They
+/// differ only in the `outside` they pass, so the tests run the same code
+/// that ships (`docs/reference/book/14-testing.md#what-a-fast-end-to-end-test-runs`).
+pub fn run(outside: Outside) -> ExitCode {
     // Clap prints its own message and ends with code 2 when the command is
     // typed wrong, which matches kiki's exit codes.
     let cli = Cli::parse();
     let result = match cli.command {
         // With no command, `kk` will open the TUI (issue #35). Until then it
         // does what it does with no terminal: it prints `kk ls`.
-        None | Some(Command::Ls) => ls(),
+        None | Some(Command::Ls) => ls(&outside),
     };
     match result {
         Ok(output) => {
@@ -62,8 +73,8 @@ struct Output {
     text: String,
 }
 
-fn ls() -> Result<Output, Failure> {
-    let _store = Store::open(&config::state_dir()?)?;
+fn ls(outside: &Outside) -> Result<Output, Failure> {
+    let _store = Store::open(&config::state_dir()?, outside.stops.as_ref())?;
     // No repo can be registered yet, because `kk init` does not exist.
     Ok(Output {
         json: json!({ "repos": [] }),

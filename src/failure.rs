@@ -19,14 +19,30 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// "The operation failed": exit code 1.
-    pub fn failed(reason: &'static str, message: impl Into<String>) -> Self {
+    /// A failure with any exit code.
+    pub fn new(code: u8, reason: &'static str, message: impl Into<String>) -> Self {
         Failure {
-            code: 1,
+            code,
             reason,
             message: message.into(),
             next: Vec::new(),
         }
+    }
+
+    /// "The operation failed": exit code 1.
+    pub fn failed(reason: &'static str, message: impl Into<String>) -> Self {
+        Failure::new(1, reason, message)
+    }
+
+    /// "An outside tool is missing or not answering": exit code 5.
+    pub fn outside(reason: &'static str, message: impl Into<String>) -> Self {
+        Failure::new(5, reason, message)
+    }
+
+    /// Adds a command that may help next.
+    pub fn with_next(mut self, command: impl Into<String>) -> Self {
+        self.next.push(command.into());
+        self
     }
 }
 

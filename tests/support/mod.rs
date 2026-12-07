@@ -1,0 +1,605 @@
+//! The shared test kit. Every test file starts with `mod support;`.
+//!
+//! A test gets its own home folder ([`Home`]), runs the real `kk` through
+//! the test program `kk-test`, and checks what a user could see: output,
+//! exit codes, events, files, jj history, and saved rows. See
+//! `docs/reference/book/14-testing.md#end-to-end-first`.
+//!
+//! The fakes keep their files under `$HOME/fakes`, listed by
+//! [`kiki::outside::fake::Layout`]. The kit writes and reads those files;
+//! the fake programs themselves are parts of `kk-test`
+//! (`src/bin/kk-test/main.rs` says which).
+//!
+//! Rules the kit keeps for you:
+//!
+//! - No test sleeps. [`wait_for`] checks a condition until a time limit.
+//! - Time is the fake clock's: [`Home::set_clock`] and [`Home::advance_clock`].
+//! - jj gives the same ids every run: every `jj` goes through the shim in
+//!   `$HOME/fakes/bin`, which fixes jj's random seed and times.
+//! - A scratch repository is copied from a template built once
+//!   ([`Home::repo`]), not rebuilt for each test.
+
+// Each test file uses a different part of the kit.
+#![allow(dead_code)]
+
+#[cfg(not(feature = "fakes"))]
+compile_error!("the tests need the `fakes` feature; run them with `mise run test`");
+
+use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+pub use kiki::outside::fake::{Layout, read_lines};
+use serde_json::{Value, json};
+
+/// The test program: `kk` with fakes, and the fake programs.
+pub const KK_TEST: &str = env!("CARGO_BIN_EXE_kk-test");
+/// The shipped `kk`, with no fakes.
+pub const KK: &str = env!("CARGO_BIN_EXE_kk");
+
+/// The names `kk-test` answers to, each a fake program.
+const FAKE_PROGRAMS: &[&str] = &["jj", "rex", "claude", "codex", "gh", "kiki-notify"];
+
+/// The few system folders a test program may find programs in. The
+/// developer's own `PATH` is left out, so a real `claude`, `rex`, or `gh`
+/// can never run in a test.
+const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// A home folder that only this test uses, deleted when the test ends.
+///
+/// The folder's path is kept short on purpose. Kiki's Rex socket lives at
+/// `$HOME/.local/share/kiki/rex/server.sock`, and macOS allows a socket
+/// path of at most 104 bytes. With a long `TMPDIR`, set `KIKI_TEST_TMPDIR`
+/// to a shorter folder.
+pub struct Home {
+    dir: tempfile::TempDir,
+    layout: Layout,
+}
+
+impl Home {
+    pub fn new() -> Home {
+        let dir = tempfile::Builder::new()
+            .prefix("k")
+            .rand_bytes(4)
+            .tempdir_in(short_base())
+            .expect("create a temporary home folder");
+        let layout = Layout::for_home(dir.path());
+        std::fs::create_dir_all(layout.bin()).unwrap();
+        for name in FAKE_PROGRAMS {
+            std::os::unix::fs::symlink(KK_TEST, layout.program(name)).unwrap();
+        }
+        std::fs::create_dir_all(layout.jj()).unwrap();
+        std::fs::write(
+            layout.jj().join("real"),
+            real_jj().as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+        std::fs::write(layout.jj().join("config.toml"), JJ_CONFIG).unwrap();
+        Home { dir, layout }
+    }
+
+    /// The home folder.
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    pub fn state_dir(&self) -> PathBuf {
+        self.path().join(".local/share/kiki")
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.state_dir().join("state.db")
+    }
+
+    /// The environment every program in a test gets, and nothing else: so
+    /// the developer's own settings cannot leak in.
+    pub fn env(&self) -> Vec<(String, OsString)> {
+        let mut path = OsString::from(self.layout.bin());
+        path.push(":");
+        path.push(SYSTEM_PATH);
+        vec![
+            ("HOME".to_string(), self.path().into()),
+            ("PATH".to_string(), path),
+            ("TMPDIR".to_string(), self.path().into()),
+            // The jj shim sets these too, with a fresh seed for each run.
+            // They are here so that every jj, shim or not, is predictable.
+            (
+                "JJ_CONFIG".to_string(),
+                self.layout.jj().join("config.toml").into(),
+            ),
+            ("JJ_USER".to_string(), "Kiki Test".into()),
+            ("JJ_EMAIL".to_string(), "test@kiki.invalid".into()),
+            ("JJ_TIMESTAMP".to_string(), "2026-12-01T00:00:00Z".into()),
+            ("JJ_OP_TIMESTAMP".to_string(), "2026-12-01T00:00:00Z".into()),
+            ("JJ_OP_HOSTNAME".to_string(), "kiki-test".into()),
+            ("JJ_OP_USERNAME".to_string(), "kiki-test".into()),
+            ("JJ_RANDOMNESS_SEED".to_string(), "1".into()),
+        ]
+    }
+
+    /// A command for `program` with this home's environment, run from the
+    /// home folder.
+    pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .envs(self.env())
+            .current_dir(self.path());
+        command
+    }
+
+    /// Runs `kk` (the test program, with fakes) from the home folder.
+    pub fn kk(&self, args: &[&str]) -> Run {
+        self.kk_in(self.path(), args)
+    }
+
+    /// Runs `kk` from `dir`.
+    pub fn kk_in(&self, dir: &Path, args: &[&str]) -> Run {
+        let mut command = self.command(KK_TEST);
+        command.args(args).current_dir(dir);
+        Run::of(command)
+    }
+
+    /// Runs the shipped `kk`, which has no fakes.
+    pub fn shipped_kk(&self, args: &[&str]) -> Run {
+        let mut command = self.command(KK);
+        command.args(args);
+        Run::of(command)
+    }
+
+    /// Runs one of the fake programs, such as `gh`, by its name.
+    pub fn fake(&self, name: &str, args: &[&str]) -> Run {
+        let mut command = self.command(self.layout.program(name));
+        command.args(args);
+        Run::of(command)
+    }
+
+    /// Runs jj in `dir` through the shim and returns its output. Fails the
+    /// test if jj fails.
+    pub fn jj(&self, dir: &Path, args: &[&str]) -> String {
+        let mut command = self.command(self.layout.program("jj"));
+        command.args(args).current_dir(dir);
+        let run = Run::of(command);
+        assert_eq!(run.code, Some(0), "jj {args:?} failed: {}", run.stderr);
+        run.stdout
+    }
+
+    /// Copies the prepared scratch repository into `<home>/<name>`, with a
+    /// bare Git remote `origin` at `<home>/<name>-origin.git`.
+    ///
+    /// The repository is colocated (jj and Git side by side), like the
+    /// owner's own. Trunk is `main@origin`, at one commit, T0, whose files
+    /// are `README.md` and `src/app.txt`. The working revision `@` is
+    /// empty, on T0.
+    pub fn repo(&self, name: &str) -> PathBuf {
+        let template = template();
+        let repo = self.path().join(name);
+        let origin = self.path().join(format!("{name}-origin.git"));
+        copy_tree(&template.join("repo"), &repo);
+        copy_tree(&template.join("origin.git"), &origin);
+        self.jj(
+            &repo,
+            &[
+                "git",
+                "remote",
+                "set-url",
+                "origin",
+                &origin.display().to_string(),
+            ],
+        );
+        repo
+    }
+
+    /// Sets the fake clock, in milliseconds since 1970.
+    pub fn set_clock(&self, ms: i64) {
+        std::fs::write(self.layout.clock(), ms.to_string()).unwrap();
+    }
+
+    /// Moves the fake clock forward.
+    pub fn advance_clock(&self, by: Duration) {
+        self.set_clock(self.now_ms() + by.as_millis() as i64);
+    }
+
+    pub fn now_ms(&self) -> i64 {
+        self.layout.now_ms()
+    }
+
+    /// Makes the next `kk-test` that reaches `point` kill itself there.
+    pub fn stop_at(&self, point: &str) {
+        std::fs::write(self.layout.stop_at(), point).unwrap();
+    }
+
+    /// Leaves a one-time fault for the jj shim. See `src/bin/kk-test/jj_shim.rs`.
+    pub fn jj_fault(&self, name: &str, fault: Value) {
+        write_fault(&self.layout.jj().join("faults"), name, &fault);
+    }
+
+    /// Leaves a one-time fault for the fake Rex server. See
+    /// `src/bin/kk-test/fake_rex.rs`.
+    pub fn rex_fault(&self, name: &str, fault: Value) {
+        write_fault(&self.layout.rex().join("faults"), name, &fault);
+    }
+
+    /// Gives the scripted harness its steps. `name` is a thread id, a
+    /// workspace folder's name, or `default`. See
+    /// `src/bin/kk-test/scripted_harness.rs`.
+    pub fn harness_script(&self, name: &str, script: Value) {
+        let dir = self.layout.harness().join("scripts");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{name}.json")), script.to_string()).unwrap();
+    }
+
+    /// Sends a prompt to a scripted harness's session, as if typed.
+    pub fn send_prompt(&self, session: &str, text: &str) {
+        let inbox = self.layout.harness().join("inbox").join(session);
+        std::fs::create_dir_all(&inbox).unwrap();
+        let partial = inbox.join(".prompt.partial");
+        std::fs::write(&partial, text).unwrap();
+        let count = std::fs::read_dir(&inbox).unwrap().count();
+        std::fs::rename(&partial, inbox.join(format!("t{count:07}.txt"))).unwrap();
+    }
+
+    /// What the scripted harnesses did, one entry per line.
+    pub fn harness_log(&self) -> Vec<Value> {
+        read_lines(&self.layout.harness().join("log.jsonl"))
+    }
+
+    /// Every request the fake Rex server received.
+    pub fn rex_requests(&self) -> Vec<Value> {
+        read_lines(&self.layout.rex().join("requests.jsonl"))
+    }
+
+    /// Every call of the fake `gh`.
+    pub fn gh_calls(&self) -> Vec<Value> {
+        read_lines(&self.layout.gh().join("calls.jsonl"))
+    }
+
+    /// Every notification sent through the fake notifier.
+    pub fn notifications(&self) -> Vec<Value> {
+        read_lines(&self.layout.notify().join("sent.jsonl"))
+    }
+
+    /// Every jj run through the shim.
+    pub fn jj_calls(&self) -> Vec<Value> {
+        read_lines(&self.layout.jj().join("calls.jsonl"))
+    }
+
+    /// Opens the state database for reading.
+    pub fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open_with_flags(
+            self.database(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open the state database")
+    }
+
+    /// Runs a query and returns each row as a JSON object, keyed by column.
+    pub fn rows(&self, sql: &str) -> Vec<Value> {
+        let conn = self.db();
+        let mut statement = conn.prepare(sql).expect("prepare the query");
+        let names: Vec<String> = statement
+            .column_names()
+            .map(|name| name.to_string())
+            .collect();
+        statement
+            .query_map([], |row| {
+                let mut object = serde_json::Map::new();
+                for (at, name) in names.iter().enumerate() {
+                    let value = match row.get_ref(at)? {
+                        rusqlite::types::ValueRef::Null => Value::Null,
+                        rusqlite::types::ValueRef::Integer(n) => json!(n),
+                        rusqlite::types::ValueRef::Real(n) => json!(n),
+                        rusqlite::types::ValueRef::Text(text) => {
+                            json!(String::from_utf8_lossy(text))
+                        }
+                        rusqlite::types::ValueRef::Blob(bytes) => json!(bytes),
+                    };
+                    object.insert(name.clone(), value);
+                }
+                Ok(Value::Object(object))
+            })
+            .expect("run the query")
+            .collect::<Result<_, _>>()
+            .expect("read the rows")
+    }
+
+    /// The event list, oldest first.
+    pub fn events(&self) -> Vec<Value> {
+        self.rows("SELECT * FROM events ORDER BY seq")
+    }
+
+    /// The saved schema version.
+    pub fn schema_version(&self) -> String {
+        saved_version(&self.database())
+    }
+}
+
+impl Drop for Home {
+    /// Ends every program the fakes started, so no test leaves one running.
+    fn drop(&mut self) {
+        let pids = |path: PathBuf, kind: Option<&str>| -> Vec<i32> {
+            read_lines(&path)
+                .into_iter()
+                .filter(|entry| kind.is_none_or(|kind| entry["kind"] == kind))
+                .filter_map(|entry| entry["pid"].as_i64().map(|pid| pid as i32))
+                .collect()
+        };
+        for pid in pids(self.layout.rex().join("blocks.jsonl"), None) {
+            // A terminal's program leads its own process group.
+            kill(-pid);
+        }
+        for pid in pids(self.layout.rex().join("starts.jsonl"), None)
+            .into_iter()
+            .chain(pids(self.layout.harness().join("log.jsonl"), Some("start")))
+        {
+            kill(pid);
+        }
+    }
+}
+
+fn kill(pid: i32) {
+    if pid != 0 && pid != -1 {
+        // SAFETY: this only sends a signal.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+}
+
+/// How a program ended, and what it printed.
+#[derive(Debug)]
+pub struct Run {
+    /// The exit code, or `None` if a signal ended it.
+    pub code: Option<i32>,
+    /// The signal that ended it, if one did.
+    pub signal: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub took: Duration,
+}
+
+impl Run {
+    pub fn of(mut command: Command) -> Run {
+        let started = Instant::now();
+        let output: Output = command
+            .stdin(Stdio::null())
+            .output()
+            .unwrap_or_else(|error| panic!("could not start {command:?}: {error}"));
+        use std::os::unix::process::ExitStatusExt;
+        Run {
+            code: output.status.code(),
+            signal: output.status.signal(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            took: started.elapsed(),
+        }
+    }
+
+    /// Standard output as one JSON object, as `--json` promises.
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.stdout).unwrap_or_else(|error| {
+            panic!(
+                "stdout is not one JSON object ({error}):\n{}\nstderr:\n{}",
+                self.stdout, self.stderr
+            )
+        })
+    }
+
+    /// Fails the test unless the program exited with `code`.
+    pub fn expect_code(&self, code: i32) -> &Run {
+        assert_eq!(
+            self.code,
+            Some(code),
+            "wanted exit code {code}\nstdout:\n{}\nstderr:\n{}",
+            self.stdout,
+            self.stderr
+        );
+        self
+    }
+
+    pub fn expect_ok(&self) -> &Run {
+        self.expect_code(0)
+    }
+}
+
+/// Checks `found` until it returns `Some`, and fails the test if `limit`
+/// passes first. Use this instead of sleeping: it waits only as long as the
+/// condition takes.
+pub fn wait_for<T>(what: &str, limit: Duration, mut found: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(value) = found() {
+            return value;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "gave up waiting for {what} after {limit:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The schema version saved in a database file.
+pub fn saved_version(database: &Path) -> String {
+    let conn = rusqlite::Connection::open(database).expect("open the state database");
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = 'schema_version'",
+        [],
+        |row| row.get(0),
+    )
+    .expect("read schema_version")
+}
+
+fn write_fault(dir: &Path, name: &str, fault: &Value) {
+    std::fs::create_dir_all(dir).unwrap();
+    let partial = dir.join(format!(".{name}.partial"));
+    std::fs::write(&partial, fault.to_string()).unwrap();
+    std::fs::rename(&partial, dir.join(format!("{name}.json"))).unwrap();
+}
+
+/// jj's settings in every test. Paging and color are off so output is
+/// plain text.
+const JJ_CONFIG: &str = r#"[user]
+name = "Kiki Test"
+email = "test@kiki.invalid"
+
+[ui]
+paginate = "never"
+color = "never"
+"#;
+
+/// Where test homes go: `KIKI_TEST_TMPDIR`, or else the system's temporary
+/// folder. On macOS `/tmp` is a link to `/private/tmp`, so the shorter
+/// spelling names the same folder.
+fn short_base() -> PathBuf {
+    let base = std::env::var_os("KIKI_TEST_TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    if let Ok(rest) = base.strip_prefix("/private/tmp")
+        && std::fs::canonicalize("/tmp").is_ok_and(|tmp| tmp == Path::new("/private/tmp"))
+    {
+        return Path::new("/tmp").join(rest);
+    }
+    base
+}
+
+/// The real jj, found once on the `PATH` that the tests started with.
+fn real_jj() -> &'static Path {
+    static FOUND: OnceLock<PathBuf> = OnceLock::new();
+    FOUND.get_or_init(|| {
+        let path = std::env::var_os("PATH").expect("PATH is set");
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("jj"))
+            .find(|candidate| {
+                candidate
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            })
+            .expect("jj is on PATH; run the tests with `mise run test`")
+    })
+}
+
+/// The prepared scratch repository, built once and shared by every test.
+///
+/// It lives in Cargo's folder for test files, under a name that includes
+/// the recipe version and jj's version, so a change to either builds a
+/// new one. Several test programs may build it at once; each builds in its
+/// own folder and renames it into place, and the first rename wins.
+fn template() -> &'static Path {
+    static TEMPLATE: OnceLock<PathBuf> = OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let version = Command::new(real_jj())
+            .arg("--version")
+            .output()
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .trim()
+                    .replace([' ', '/'], "-")
+            })
+            .unwrap_or_default();
+        let parent = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        let done = parent.join(format!("kiki-template-v1-{version}"));
+        if done.join("ready").exists() {
+            return done;
+        }
+        let building = tempfile::Builder::new()
+            .prefix(".kiki-template-")
+            .tempdir_in(&parent)
+            .expect("create a folder for the template")
+            .keep();
+        build_template(&building);
+        std::fs::write(building.join("ready"), "").unwrap();
+        if std::fs::rename(&building, &done).is_err() {
+            // Another test program finished first. Use its copy.
+            let _ = std::fs::remove_dir_all(&building);
+        }
+        assert!(done.join("ready").exists(), "the template was not built");
+        done
+    })
+}
+
+/// Builds the scratch repository with the real jj. Its seeds are far from
+/// the shim's, which count from 1, so no test makes a change id that the
+/// template already holds.
+fn build_template(dir: &Path) {
+    let config = dir.join("jj-config.toml");
+    std::fs::write(&config, JJ_CONFIG).unwrap();
+    let mut seed = 900_000;
+    let mut jj = |cwd: &Path, args: &[&str]| {
+        seed += 1;
+        let output = Command::new(real_jj())
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .env("HOME", dir)
+            .env("PATH", SYSTEM_PATH)
+            .env("JJ_CONFIG", &config)
+            .env("JJ_USER", "Kiki Test")
+            .env("JJ_EMAIL", "test@kiki.invalid")
+            .env("JJ_TIMESTAMP", "2026-12-01T00:00:00Z")
+            .env("JJ_OP_TIMESTAMP", "2026-12-01T00:00:00Z")
+            .env("JJ_OP_HOSTNAME", "kiki-test")
+            .env("JJ_OP_USERNAME", "kiki-test")
+            .env("JJ_RANDOMNESS_SEED", seed.to_string())
+            .output()
+            .expect("run jj");
+        assert!(
+            output.status.success(),
+            "jj {args:?} failed while building the template: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let origin = dir.join("origin.git");
+    let status = Command::new("/usr/bin/git")
+        .args(["init", "--quiet", "--bare", "--initial-branch=main"])
+        .arg(&origin)
+        .env_clear()
+        .env("HOME", dir)
+        .status()
+        .expect("run git");
+    assert!(status.success(), "git init --bare failed");
+
+    let repo = dir.join("repo");
+    jj(dir, &["git", "init", "--colocate", "repo"]);
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("README.md"), "# app\n").unwrap();
+    std::fs::write(repo.join("src/app.txt"), "one\ntwo\nthree\n").unwrap();
+    jj(&repo, &["commit", "-m", "T0: start the app"]);
+    jj(&repo, &["bookmark", "create", "main", "-r", "@-"]);
+    jj(
+        &repo,
+        &[
+            "git",
+            "remote",
+            "add",
+            "origin",
+            &origin.display().to_string(),
+        ],
+    );
+    jj(&repo, &["bookmark", "track", "main", "--remote", "origin"]);
+    jj(&repo, &["git", "push", "--bookmark", "main"]);
+}
+
+/// Copies a folder, keeping links as links and each file's permissions.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type().unwrap();
+        if kind.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&source).unwrap(), &target).unwrap();
+        } else if kind.is_dir() {
+            copy_tree(&source, &target);
+        } else {
+            std::fs::copy(&source, &target).unwrap();
+        }
+    }
+}

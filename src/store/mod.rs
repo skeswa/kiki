@@ -9,9 +9,10 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::failure::Failure;
+use crate::outside::StopPoints;
 
 /// The schema version that this build of kiki reads and writes.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -22,11 +23,18 @@ pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const MIGRATIONS: &[&str] = &[
     // 1: the `meta` table, which holds `schema_version`.
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;",
+    // 2: every other table in the schema chapter.
+    include_str!("schema_v2.sql"),
 ];
 
 /// How long a command waits for another program's write to finish before it
-/// gives up. Hooks will use a shorter wait when they exist.
+/// gives up.
 const COMMAND_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a hook waits instead. An agent waits for its hooks, so a hook
+/// that finds the database busy gives up quickly and lets the next one catch
+/// up. See `docs/reference/book/13-architecture/harness-adapter.md#hooks-never-block`.
+pub const HOOK_BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// An open state database, brought up to this build's schema version.
 pub struct Store {
@@ -39,28 +47,31 @@ impl Store {
     ///
     /// Refuses with exit code 1 if the file was written by a newer kiki,
     /// because this build cannot know what the newer tables mean.
-    pub fn open(state_dir: &Path) -> Result<Store, Failure> {
-        create_private_dir(state_dir)?;
-        let path = state_dir.join("state.db");
-        let conn = Connection::open(&path).map_err(db("open it"))?;
-
-        // These settings, and why each is needed, are listed in the schema
-        // chapter under "One database".
-        conn.busy_timeout(COMMAND_BUSY_TIMEOUT)
-            .map_err(db("set its busy timeout"))?;
-        use_wal(&conn)?;
-        // A saved row survives a power cut. `fullfsync` is the macOS setting
-        // that makes the disk itself flush; other systems ignore it.
-        conn.pragma_update(None, "synchronous", "FULL")
-            .map_err(db("set synchronous"))?;
-        conn.pragma_update(None, "fullfsync", "ON")
-            .map_err(db("set fullfsync"))?;
-        conn.pragma_update(None, "foreign_keys", "ON")
-            .map_err(db("turn on foreign keys"))?;
-
+    ///
+    /// `stops` lets the test program kill this process partway through a
+    /// migration. The shipped `kk` passes stop points that do nothing.
+    pub fn open(state_dir: &Path, stops: &dyn StopPoints) -> Result<Store, Failure> {
+        let (conn, path) = connect(state_dir, COMMAND_BUSY_TIMEOUT)?;
         let mut store = Store { conn };
-        store.migrate(&path)?;
+        store.migrate(&path, stops)?;
         Ok(store)
+    }
+
+    /// Opens the database for a hook, which waits less and never migrates.
+    ///
+    /// Returns `None` when the file is missing or has another schema
+    /// version. The schema chapter says a hook then exits 0 and lets the
+    /// agent go on, so the next command can migrate.
+    pub fn open_for_hook(state_dir: &Path) -> Result<Option<Store>, Failure> {
+        if !state_dir.join("state.db").is_file() {
+            return Ok(None);
+        }
+        let (conn, _) = connect(state_dir, HOOK_BUSY_TIMEOUT)?;
+        let store = Store { conn };
+        if store.schema_version()? != SCHEMA_VERSION {
+            return Ok(None);
+        }
+        Ok(Some(store))
     }
 
     /// The schema version saved in the file. A file with no `meta` table is
@@ -69,7 +80,113 @@ impl Store {
         read_version(&self.conn)
     }
 
-    fn migrate(&mut self, path: &Path) -> Result<(), Failure> {
+    /// Runs `change` in one short write transaction and saves it.
+    ///
+    /// The transaction starts with `BEGIN IMMEDIATE`, which takes the write
+    /// lock at once. It first checks that the file still has this build's
+    /// schema version. An old watcher that outlived an upgrade then stops
+    /// instead of writing to tables it does not know. If `change` fails,
+    /// nothing it did is saved.
+    ///
+    /// Do not run another program or take a file lock inside `change`. The
+    /// lock order in `docs/reference/book/13-architecture/crates.md#locks`
+    /// puts the database last.
+    pub fn write<T>(
+        &mut self,
+        change: impl FnOnce(&Transaction<'_>) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db("take the write lock"))?;
+        let found = read_version(&tx)?;
+        if found != SCHEMA_VERSION {
+            return Err(Failure::failed(
+                "schema_changed",
+                format!(
+                    "the state database is at schema version {found}, but this kk writes only version {SCHEMA_VERSION}"
+                ),
+            ));
+        }
+        let value = change(&tx)?;
+        tx.commit().map_err(db("save a change"))?;
+        Ok(value)
+    }
+
+    /// The open connection, for reads. Writes go through [`Store::write`].
+    pub fn reader(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+/// A new id for a row, as text. Ids are [UUIDs] of version 7, which begin
+/// with the time they were made, so newer ids sort after older ones.
+///
+/// [UUIDs]: https://www.rfc-editor.org/rfc/rfc9562#name-uuid-version-7
+pub fn new_id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+/// One line of the event list, as `docs/reference/book/13-architecture/schema.md#events`
+/// describes it. Save it with [`record_event`] in the same transaction as the
+/// change it describes.
+#[derive(Debug, Clone)]
+pub struct Event<'a> {
+    /// When it happened, in milliseconds since 1970, from the clock.
+    pub at: i64,
+    pub repo_id: Option<&'a str>,
+    pub thread_id: Option<&'a str>,
+    /// `owner`, a thread id, or `kiki`.
+    pub actor: &'a str,
+    pub kind: &'a str,
+    /// `loud`, `soft`, or `silent`: how strongly to notify.
+    pub level: &'a str,
+    pub detail: serde_json::Value,
+}
+
+/// Adds `event` to the event list and returns its `seq` number.
+pub fn record_event(tx: &Transaction<'_>, event: &Event<'_>) -> Result<i64, Failure> {
+    tx.execute(
+        "INSERT INTO events (at, repo_id, thread_id, actor, kind, level, detail)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            event.at,
+            event.repo_id,
+            event.thread_id,
+            event.actor,
+            event.kind,
+            event.level,
+            event.detail.to_string(),
+        ],
+    )
+    .map_err(db("record an event"))?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// Opens `state.db` with the settings that every caller needs.
+fn connect(state_dir: &Path, busy_timeout: Duration) -> Result<(Connection, PathBuf), Failure> {
+    create_private_dir(state_dir)?;
+    let path = state_dir.join("state.db");
+    let conn = Connection::open(&path).map_err(db("open it"))?;
+
+    // These settings, and why each is needed, are listed in the schema
+    // chapter under "One database".
+    conn.busy_timeout(busy_timeout)
+        .map_err(db("set its busy timeout"))?;
+    use_wal(&conn, busy_timeout)?;
+    // A saved row survives a power cut. `fullfsync` is the macOS setting
+    // that makes the disk itself flush; other systems ignore it.
+    conn.pragma_update(None, "synchronous", "FULL")
+        .map_err(db("set synchronous"))?;
+    conn.pragma_update(None, "fullfsync", "ON")
+        .map_err(db("set fullfsync"))?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(db("turn on foreign keys"))?;
+    Ok((conn, path))
+}
+
+impl Store {
+    fn migrate(&mut self, path: &Path, stops: &dyn StopPoints) -> Result<(), Failure> {
         let found = read_version(&self.conn)?;
         check_not_newer(found, path)?;
         if found == SCHEMA_VERSION {
@@ -116,7 +233,11 @@ impl Store {
             [SCHEMA_VERSION.to_string()],
         )
         .map_err(db("save the schema version"))?;
+        // A crash here, with the steps applied but not saved, must leave the
+        // old version whole.
+        stops.reached("store.migrate:before");
         tx.commit().map_err(db("commit the migration"))?;
+        stops.reached("store.migrate:after");
         Ok(())
     }
 }
@@ -132,7 +253,7 @@ impl Store {
 /// is locked" and ignores the busy timeout. Kiki tries again for as long as the
 /// busy timeout would have allowed.
 /// deadlock: https://en.wikipedia.org/wiki/Deadlock
-fn use_wal(conn: &Connection) -> Result<(), Failure> {
+fn use_wal(conn: &Connection, busy_timeout: Duration) -> Result<(), Failure> {
     let read_mode = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, String>(0));
     if read_mode("PRAGMA journal_mode")
         .map_err(db("read its journal mode"))?
@@ -141,7 +262,7 @@ fn use_wal(conn: &Connection) -> Result<(), Failure> {
         return Ok(());
     }
 
-    let deadline = Instant::now() + COMMAND_BUSY_TIMEOUT;
+    let deadline = Instant::now() + busy_timeout;
     let mode = loop {
         match read_mode("PRAGMA journal_mode = WAL") {
             Err(error)

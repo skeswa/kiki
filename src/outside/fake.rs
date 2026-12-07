@@ -1,0 +1,375 @@
+//! The fakes that the test program `kk-test` passes in. This module exists
+//! only when the `fakes` feature is on, so the shipped `kk` has none of it.
+//!
+//! Every fake keeps its state in files under `$HOME/fakes`, the test's own
+//! folder. So several processes share one fake: the test, `kk-test`, the
+//! fake Rex server, the terminals it starts, and the hooks they run. Each
+//! test has its own home folder, so tests never share a fake.
+//!
+//! `kk-test` is one program that plays several parts. Started under its own
+//! name, it is `kk` with these fakes. Started through a link in
+//! `$HOME/fakes/bin` named `jj`, `rex`, `claude`, `codex`, `gh`, or
+//! `kiki-notify`, it plays that program. The test kit makes the links.
+//!
+//! A one-time fault, such as a lost reply, is a file in a `faults` folder.
+//! The first process to rename it to `*.fired` gets it. A rename either
+//! happens or not, so exactly one process uses each fault, with no lock.
+
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::processes::{Lookup, ProcessId, Signal, Signalled};
+use super::{
+    ClaudeCode, Clock, Codex, CommandNotifier, GhCli, JjCli, OsProcesses, Outside, Processes,
+    RexCli, StopPoints,
+};
+
+/// The fake clock's time when no test has set it: 2026-12-01T00:00:00Z.
+pub const DEFAULT_NOW_MS: i64 = 1_796_083_200_000;
+
+/// Where each fake keeps its files, under `$HOME/fakes`.
+#[derive(Debug, Clone)]
+pub struct Layout {
+    pub root: PathBuf,
+}
+
+impl Layout {
+    /// The layout for the home folder in `HOME`.
+    pub fn from_env() -> Option<Layout> {
+        let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+        Some(Layout::for_home(Path::new(&home)))
+    }
+
+    pub fn for_home(home: &Path) -> Layout {
+        Layout {
+            root: home.join("fakes"),
+        }
+    }
+
+    /// Links to `kk-test`, one for each program it plays.
+    pub fn bin(&self) -> PathBuf {
+        self.root.join("bin")
+    }
+
+    pub fn program(&self, name: &str) -> PathBuf {
+        self.bin().join(name)
+    }
+
+    /// The fake clock: whole milliseconds since 1970, as text.
+    pub fn clock(&self) -> PathBuf {
+        self.root.join("clock")
+    }
+
+    /// The name of the next stop point to die at.
+    pub fn stop_at(&self) -> PathBuf {
+        self.root.join("stop-at")
+    }
+
+    /// Changed facts about processes. See [`ProcessOverrides`].
+    pub fn processes(&self) -> PathBuf {
+        self.root.join("processes.json")
+    }
+
+    pub fn jj(&self) -> PathBuf {
+        self.root.join("jj")
+    }
+
+    pub fn rex(&self) -> PathBuf {
+        self.root.join("rex")
+    }
+
+    pub fn harness(&self) -> PathBuf {
+        self.root.join("harness")
+    }
+
+    pub fn gh(&self) -> PathBuf {
+        self.root.join("gh")
+    }
+
+    pub fn notify(&self) -> PathBuf {
+        self.root.join("notify")
+    }
+
+    /// The fake clock's time.
+    pub fn now_ms(&self) -> i64 {
+        std::fs::read_to_string(self.clock())
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(DEFAULT_NOW_MS)
+    }
+}
+
+/// `kk-test`'s view of the outside: the real adapters, aimed at the fake
+/// programs in `$HOME/fakes/bin`, and in-process fakes for the clock,
+/// process facts, and stop points.
+pub fn outside(layout: &Layout) -> Outside {
+    Outside {
+        jj: Box::new(JjCli::new(layout.program("jj"))),
+        processes: Box::new(ProcessOverrides {
+            layout: layout.clone(),
+            real: OsProcesses,
+        }),
+        claude_code: Box::new(ClaudeCode::new(layout.program("claude"))),
+        codex: Box::new(Codex::new(layout.program("codex"))),
+        rex: Box::new(RexCli::new(layout.program("rex"))),
+        github: Box::new(GhCli::new(layout.program("gh"))),
+        clock: Box::new(FakeClock {
+            layout: layout.clone(),
+        }),
+        notifier: Box::new(CommandNotifier::new(vec![
+            layout.program("kiki-notify").display().to_string(),
+        ])),
+        stops: Box::new(FileStops {
+            layout: layout.clone(),
+        }),
+    }
+}
+
+/// A clock that reads `$HOME/fakes/clock`, which only the test changes.
+pub struct FakeClock {
+    pub layout: Layout,
+}
+
+impl Clock for FakeClock {
+    fn now_ms(&self) -> i64 {
+        self.layout.now_ms()
+    }
+}
+
+/// Stop points that read `$HOME/fakes/stop-at`. The first process to reach
+/// the named point claims the file and kills itself with `SIGKILL`, which
+/// cannot be caught, so nothing is cleaned up. The next process runs on.
+pub struct FileStops {
+    pub layout: Layout,
+}
+
+impl StopPoints for FileStops {
+    fn reached(&self, point: &str) {
+        let path = self.layout.stop_at();
+        let Ok(wanted) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        if wanted.trim() != point {
+            return;
+        }
+        if take_once(&path) {
+            // SAFETY: this only sends a signal to this process.
+            unsafe {
+                libc::kill(libc::getpid(), libc::SIGKILL);
+            }
+        }
+    }
+}
+
+/// Real process facts, except where `$HOME/fakes/processes.json` changes
+/// one. A test uses this only for a case real processes cannot show on
+/// demand, such as a process number that the system gave to a new program
+/// (`docs/reference/book/14-testing.md#fakes`).
+///
+/// The file looks like `{"start_times": {"4242": 17}}`: process 4242 now
+/// reports start time 17, as if its number had been reused.
+pub struct ProcessOverrides {
+    pub layout: Layout,
+    pub real: OsProcesses,
+}
+
+impl ProcessOverrides {
+    fn start_times(&self) -> HashMap<i32, i64> {
+        let Ok(text) = std::fs::read_to_string(self.layout.processes()) else {
+            return HashMap::new();
+        };
+        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        value["start_times"]
+            .as_object()
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(pid, time)| Some((pid.parse().ok()?, time.as_i64()?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+impl Processes for ProcessOverrides {
+    fn lookup(&self, pid: i32) -> Lookup {
+        match self.real.lookup(pid) {
+            Lookup::Found(mut info) => {
+                if let Some(time) = self.start_times().get(&pid) {
+                    info.id.start_time = *time;
+                }
+                Lookup::Found(info)
+            }
+            other => other,
+        }
+    }
+
+    fn boot_time(&self) -> Option<i64> {
+        self.real.boot_time()
+    }
+
+    fn all_pids(&self) -> Vec<i32> {
+        self.real.all_pids()
+    }
+
+    fn cwd(&self, pid: i32) -> Option<PathBuf> {
+        self.real.cwd(pid)
+    }
+
+    fn args(&self, pid: i32) -> Option<Vec<String>> {
+        self.real.args(pid)
+    }
+
+    fn signal(&self, process: ProcessId, signal: Signal) -> Signalled {
+        match self.liveness(process) {
+            super::Liveness::Running => self.real.signal(
+                ProcessId {
+                    pid: process.pid,
+                    start_time: match self.real.lookup(process.pid) {
+                        Lookup::Found(info) => info.id.start_time,
+                        _ => process.start_time,
+                    },
+                },
+                signal,
+            ),
+            super::Liveness::Gone => Signalled::AlreadyGone,
+            super::Liveness::Unknown => Signalled::NotSure,
+        }
+    }
+}
+
+/// Claims a one-time file by renaming it to `<name>.fired`. Returns true
+/// for exactly one caller.
+pub fn take_once(path: &Path) -> bool {
+    let mut fired = path.as_os_str().to_owned();
+    fired.push(".fired");
+    std::fs::rename(path, PathBuf::from(fired)).is_ok()
+}
+
+/// The faults waiting in `dir`, oldest name first, as `(path, JSON)`.
+pub fn faults(dir: &Path) -> Vec<(PathBuf, Value)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    found.sort();
+    found
+        .into_iter()
+        .filter_map(|path| {
+            let value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+            Some((path, value))
+        })
+        .collect()
+}
+
+/// Takes the first waiting fault in `dir` that `matches` accepts.
+pub fn take_fault(dir: &Path, matches: impl Fn(&Value) -> bool) -> Option<Value> {
+    faults(dir)
+        .into_iter()
+        .filter(|(_, fault)| matches(fault))
+        .find_map(|(path, fault)| take_once(&path).then_some(fault))
+}
+
+/// Appends one JSON line to a log. One `write` call with `O_APPEND` keeps
+/// lines from different processes whole.
+pub fn append_line(path: &Path, value: &Value) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut line = value.to_string();
+    line.push('\n');
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+/// Reads a JSON-lines log. A missing file is an empty log.
+pub fn read_lines(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// Adds one to the number in `path` and returns the new number. A file
+/// lock makes this safe when several processes count at once.
+pub fn bump_counter(path: &Path) -> u64 {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let Ok(file) = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+    else {
+        return 0;
+    };
+    let _lock = FileLock::take(&file);
+    // `&File` reads and writes too, so the lock can keep its own borrow.
+    let mut handle = &file;
+    let mut text = String::new();
+    let _ = handle.read_to_string(&mut text);
+    let next = text.trim().parse::<u64>().unwrap_or(0) + 1;
+    let _ = handle.seek(SeekFrom::Start(0));
+    let _ = file.set_len(0);
+    let _ = handle.write_all(next.to_string().as_bytes());
+    next
+}
+
+/// Runs `change` while holding an exclusive lock on `<path>.lock`, so a
+/// read, change, and write of `path` by one process is never mixed with
+/// another's.
+pub fn locked<T>(path: &Path, change: impl FnOnce() -> T) -> T {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let lock_path = PathBuf::from(name);
+    if let Some(dir) = lock_path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+    {
+        Ok(file) => {
+            let _lock = FileLock::take(&file);
+            change()
+        }
+        Err(_) => change(),
+    }
+}
+
+/// An exclusive `flock` on an open file, released when dropped.
+struct FileLock<'a> {
+    file: &'a File,
+}
+
+impl<'a> FileLock<'a> {
+    fn take(file: &'a File) -> FileLock<'a> {
+        // SAFETY: `flock` only changes the lock on this open file.
+        unsafe {
+            libc::flock(file.as_raw_fd(), libc::LOCK_EX);
+        }
+        FileLock { file }
+    }
+}
+
+impl Drop for FileLock<'_> {
+    fn drop(&mut self) {
+        // SAFETY: as above.
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
