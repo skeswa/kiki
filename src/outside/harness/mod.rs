@@ -219,9 +219,97 @@ pub trait Harness: Send + Sync {
     /// The command that signs in to an account, for `kk account login`.
     fn login(&self, folder: Option<&Path>) -> ProgramCall;
 
-    /// Asks the harness whether an account is signed in on this Mac. This
-    /// asks a question and never reads the login itself.
-    fn signed_in(&self, folder: Option<&Path>) -> Result<bool, OutsideError>;
+    /// Asks the harness whether an account is signed in on this Mac, as
+    /// whom, and until when. This asks a question and never reads the
+    /// login itself (`docs/reference/book/02-invariants.md#logins-belong-to-the-harness`).
+    fn login_status(&self, folder: Option<&Path>) -> Result<LoginStatus, OutsideError>;
+
+    /// Asks the harness whether an account is signed in on this Mac.
+    fn signed_in(&self, folder: Option<&Path>) -> Result<bool, OutsideError> {
+        Ok(self.login_status(folder)?.signed_in)
+    }
+
+    /// The harness's own settings folder, such as `~/.claude`, which kiki
+    /// shares with each account folder it makes.
+    fn own_folder(&self, home: &Path) -> PathBuf;
+
+    /// Makes the folder for `account`, and its links into the harness's
+    /// own folder, if they are missing. Returns the folder, or `None` for
+    /// an account that uses the harness's own folder.
+    ///
+    /// It writes only inside the account folder. It never opens, copies,
+    /// or changes a login, and never writes in [`Harness::own_folder`].
+    fn prepare_account(
+        &self,
+        state_dir: &Path,
+        home: &Path,
+        account: &str,
+    ) -> Result<Option<PathBuf>, OutsideError> {
+        let Some(folder) = self.account_folder(state_dir, account) else {
+            return Ok(None);
+        };
+        let shared = self.own_folder(home);
+        let (files, folders) = self.shared_names();
+        make_account_folder(&folder, &shared, files, folders)?;
+        Ok(Some(folder))
+    }
+
+    /// The files and the folders that an account folder links to in
+    /// [`Harness::own_folder`], as `(files, folders)`.
+    fn shared_names(&self) -> (&'static [&'static str], &'static [&'static str]);
+}
+
+/// What a harness reports about one account's login.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LoginStatus {
+    pub signed_in: bool,
+    /// Who is signed in, such as an email address, if the harness says.
+    pub signed_in_as: Option<String>,
+    /// When the login ends, as `2027-01-30T17:04:11Z`, if the harness says.
+    pub login_ends: Option<String>,
+}
+
+/// Makes an account folder that only you may open, then links each shared
+/// name in it to the same name in `shared`.
+///
+/// A link that is already there, even one that points nowhere, is left as
+/// it is: kiki makes the links once. A link to a name that `shared` does
+/// not have yet points nowhere until the harness makes it there.
+fn make_account_folder(
+    folder: &Path,
+    shared: &Path,
+    files: &[&str],
+    folders: &[&str],
+) -> Result<(), OutsideError> {
+    use std::os::unix::fs::DirBuilderExt;
+    let io = |error| OutsideError::Io {
+        program: "kk".to_string(),
+        error,
+    };
+    // The folder may come to hold a login file, so only you may open it.
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+        .map_err(io)?;
+    for name in files.iter().chain(folders) {
+        let link = folder.join(name);
+        if link.symlink_metadata().is_ok() {
+            continue;
+        }
+        std::os::unix::fs::symlink(shared.join(name), &link).map_err(io)?;
+    }
+    Ok(())
+}
+
+/// Removes the variables that would override an account folder's login,
+/// for a call that asks about or signs in to one.
+fn without_overrides(mut call: ProgramCall) -> ProgramCall {
+    call.remove_env
+        .extend(LOGIN_OVERRIDES.iter().map(|name| name.to_string()));
+    call.remove_env_prefixes
+        .push("CLAUDE_CODE_USE_".to_string());
+    call
 }
 
 /// Variables that would override an account folder's login. `kk launch`

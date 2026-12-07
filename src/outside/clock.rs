@@ -54,3 +54,16 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let year = yoe + era * 400 + i64::from(month <= 2);
     (year, month, day)
 }
+
+/// Formats a time as `14:02`, in this Mac's own time zone, for people.
+/// The zone comes from the system, or from `TZ` if it is set.
+pub fn local_clock_text(ms: i64) -> String {
+    let seconds = ms.div_euclid(1000) as libc::time_t;
+    // SAFETY: `localtime_r` only fills in the `tm` it is given.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let filled = unsafe { !libc::localtime_r(&seconds, &mut tm).is_null() };
+    if !filled {
+        return utc_text(ms)[11..16].to_string();
+    }
+    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+}

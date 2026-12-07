@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{
-    Harness, HarnessKind, HookEvent, HookKind, HookOutput, HookReply, LaunchSpec, Permissions,
-    WakeRoute, block_output, context_output, event_name, field, hooks_file, launch_environment,
-    parse_common, write_json,
+    Harness, HarnessKind, HookEvent, HookKind, HookOutput, HookReply, LaunchSpec, LoginStatus,
+    Permissions, WakeRoute, block_output, context_output, event_name, field, hooks_file,
+    launch_environment, parse_common, without_overrides, write_json,
 };
 use crate::outside::{OutsideError, ProgramCall, run_program};
 
@@ -68,13 +68,23 @@ impl Harness for Codex {
         // The hooks do not depend on the thread: `kk hook` learns the thread
         // from `KIKI_THREAD`. So one file per account is enough. Its exact
         // name and shape are not verified against Codex yet.
+        //
+        // Codex trusts the exact definition you reviewed, so the file is
+        // written only when its bytes would change. Then one review covers
+        // every thread under this account, until `kk` moves.
         let folder = self
             .account_folder(&spec.state_dir, &spec.account)
             .unwrap_or_else(|| spec.thread_dir());
-        write_json(
-            &folder.join("hooks.json"),
-            &hooks_file(&spec.kk, EVENTS, false),
-        )
+        let path = folder.join("hooks.json");
+        let hooks = hooks_file(&spec.kk, EVENTS, false);
+        let same = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|found| found == hooks);
+        if same {
+            return Ok(());
+        }
+        write_json(&path, &hooks)
     }
 
     fn launch(&self, spec: &LaunchSpec, prompt: Option<&str>) -> ProgramCall {
@@ -155,15 +165,38 @@ impl Harness for Codex {
     }
 
     fn login(&self, folder: Option<&Path>) -> ProgramCall {
-        with_home(ProgramCall::new(&self.program).arg("login"), folder)
+        with_home(
+            without_overrides(ProgramCall::new(&self.program).arg("login")),
+            folder,
+        )
     }
 
-    fn signed_in(&self, folder: Option<&Path>) -> Result<bool, OutsideError> {
+    fn login_status(&self, folder: Option<&Path>) -> Result<LoginStatus, OutsideError> {
         let call = with_home(
-            ProgramCall::new(&self.program).args(["login", "status"]),
+            without_overrides(ProgramCall::new(&self.program).args(["login", "status"])),
             folder,
         );
-        Ok(run_program(&call, None, Some(Duration::from_secs(20)))?.success())
+        // `codex login status` answers in words for people, so only its
+        // exit code is read. It names no account and no end date.
+        let output = run_program(&call, None, Some(Duration::from_secs(20)))?;
+        Ok(LoginStatus {
+            signed_in: output.success(),
+            ..LoginStatus::default()
+        })
+    }
+
+    fn own_folder(&self, home: &Path) -> PathBuf {
+        home.join(".codex")
+    }
+
+    fn shared_names(&self) -> (&'static [&'static str], &'static [&'static str]) {
+        // The book leaves this choice for the day a second Codex account
+        // comes (`harness-adapter.md#the-account-folder`). Provisional for
+        // issue #7: share your own instructions, prompts, and skills.
+        // `config.toml` stays the folder's own, because Codex may keep the
+        // hooks' trust there, and that must not reach `~/.codex`. The login,
+        // `auth.json`, is made by signing in here and is never a copy.
+        (&["AGENTS.md"], &["prompts", "skills"])
     }
 }
 

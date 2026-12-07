@@ -111,17 +111,36 @@ fn account_key(plays: Plays) -> String {
     std::env::var(plays.account_variable()).unwrap_or_else(|_| "default".to_string())
 }
 
-/// `claude auth status` or `codex login status`. Every account is signed in
-/// unless `$HOME/fakes/harness/auth.json` says `{"<folder>": false}`.
+/// `claude auth status --json` or `codex login status`. Every account is
+/// signed in unless `$HOME/fakes/harness/auth.json` says otherwise. Its
+/// keys are folders (or `default`), and each value is `true`, `false`, or
+/// `{"signed_in": true, "email": "...", "expires": "2027-01-30T17:04:11Z"}`.
 fn auth_status(layout: &Layout, plays: Plays) -> ExitCode {
     let key = account_key(plays);
     let auth = read_json(&layout.harness().join("auth.json"));
-    let signed_in = auth[&key].as_bool().unwrap_or(true);
+    let entry = &auth[&key];
+    let signed_in = entry
+        .as_bool()
+        .or_else(|| entry["signed_in"].as_bool())
+        .unwrap_or(true);
     append_line(
         &layout.harness().join("log.jsonl"),
         &json!({"kind": "auth_status", "plays": plays.name(), "account": key, "signed_in": signed_in}),
     );
-    println!("{}", json!({"loggedIn": signed_in}));
+    match plays {
+        // The shape of `claude auth status --json`, as far as the harness
+        // accounts investigation read it.
+        Plays::ClaudeCode => println!(
+            "{}",
+            json!({
+                "loggedIn": signed_in,
+                "email": if signed_in { entry["email"].clone() } else { Value::Null },
+                "loginExpiresAt": if signed_in { entry["expires"].clone() } else { Value::Null },
+            })
+        ),
+        Plays::Codex if signed_in => println!("Logged in using ChatGPT"),
+        Plays::Codex => println!("Not logged in"),
+    }
     if signed_in {
         ExitCode::SUCCESS
     } else {
@@ -129,13 +148,51 @@ fn auth_status(layout: &Layout, plays: Plays) -> ExitCode {
     }
 }
 
+/// `claude auth login` or `codex login`: asks for a code at the terminal,
+/// as a real sign-in asks you to finish in a browser, then marks the
+/// account signed in. A typed line that is not empty becomes the email.
+/// The line `fail` makes the sign-in fail.
 fn sign_in(layout: &Layout, plays: Plays) -> ExitCode {
+    use std::io::{BufRead, IsTerminal, Write};
+    let key = account_key(plays);
+    let mut typed = String::new();
+    if std::io::stdin().is_terminal() {
+        let mut stderr = std::io::stderr();
+        let _ = write!(stderr, "Paste the code from your browser: ");
+        let _ = stderr.flush();
+        let _ = std::io::stdin().lock().read_line(&mut typed);
+    }
+    let typed = typed.trim().to_string();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let overrides: Vec<&str> = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+        .into_iter()
+        .filter(|name| std::env::var_os(name).is_some())
+        .collect();
+    append_line(
+        &layout.harness().join("log.jsonl"),
+        &json!({
+            "kind": "login",
+            "plays": plays.name(),
+            "account": key,
+            "args": args,
+            "terminal": std::io::stdin().is_terminal(),
+            "overrides": overrides,
+        }),
+    );
+    if typed == "fail" {
+        eprintln!("sign-in failed");
+        return ExitCode::FAILURE;
+    }
     let path = layout.harness().join("auth.json");
     let mut auth = read_json(&path);
     if !auth.is_object() {
         auth = json!({});
     }
-    auth[account_key(plays)] = true.into();
+    auth[&key] = if typed.is_empty() {
+        true.into()
+    } else {
+        json!({"signed_in": true, "email": typed})
+    };
     write_json(&path, &auth);
     ExitCode::SUCCESS
 }

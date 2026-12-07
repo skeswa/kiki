@@ -396,6 +396,24 @@ pub fn run_program(
     })
 }
 
+/// Runs a program in this terminal and waits for it to end. It reads what
+/// you type and writes to the screen directly, so kiki sees none of it.
+/// `kk account login` runs the harness's own sign-in this way.
+///
+/// Returns the exit code, or `None` if a signal ended it.
+pub fn run_attached(call: &ProgramCall) -> Result<Option<i32>, OutsideError> {
+    let name = call.name();
+    let mut command = call.command();
+    command
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    let status = command
+        .status()
+        .map_err(|error| spawn_error(&name, error))?;
+    Ok(status.code())
+}
+
 /// Starts a program that outlives this one: in its own session, with no
 /// terminal, and with its output sent to `log` or thrown away.
 ///

@@ -10,10 +10,11 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::{
-    Harness, HarnessKind, HookEvent, HookKind, HookOutput, HookReply, LaunchSpec, Permissions,
-    WakeRoute, block_output, context_output, event_name, field, hooks_file, launch_environment,
-    parse_common, write_json,
+    Harness, HarnessKind, HookEvent, HookKind, HookOutput, HookReply, LaunchSpec, LoginStatus,
+    Permissions, WakeRoute, block_output, context_output, event_name, field, hooks_file,
+    launch_environment, parse_common, without_overrides, write_json,
 };
+use crate::outside::clock::utc_text;
 use crate::outside::{OutsideError, ProgramCall, run_program};
 
 /// The events kiki hooks, with each one's time limit in seconds. The prompt
@@ -172,18 +173,74 @@ impl Harness for ClaudeCode {
 
     fn login(&self, folder: Option<&Path>) -> ProgramCall {
         with_folder(
-            ProgramCall::new(&self.program).args(["auth", "login"]),
+            without_overrides(ProgramCall::new(&self.program).args(["auth", "login"])),
             folder,
         )
     }
 
-    fn signed_in(&self, folder: Option<&Path>) -> Result<bool, OutsideError> {
+    fn login_status(&self, folder: Option<&Path>) -> Result<LoginStatus, OutsideError> {
         let call = with_folder(
-            ProgramCall::new(&self.program).args(["auth", "status"]),
+            without_overrides(ProgramCall::new(&self.program).args(["auth", "status", "--json"])),
             folder,
         );
         let output = run_program(&call, None, Some(Duration::from_secs(20)))?;
-        Ok(output.success())
+        // `claude auth status --json` names the login's end `loginExpiresAt`
+        // (tested, `journal/investigations/2026/2026-12-07-harness-accounts.md`).
+        // The other names are read from its documentation. Without JSON,
+        // the exit code is the only answer.
+        let Ok(report) = serde_json::from_slice::<Value>(&output.stdout) else {
+            return Ok(LoginStatus {
+                signed_in: output.success(),
+                ..LoginStatus::default()
+            });
+        };
+        let signed_in = report
+            .get("loggedIn")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| output.success());
+        Ok(LoginStatus {
+            signed_in,
+            signed_in_as: field(&report, "email"),
+            login_ends: report.get("loginExpiresAt").and_then(time_text),
+        })
+    }
+
+    fn own_folder(&self, home: &Path) -> PathBuf {
+        home.join(".claude")
+    }
+
+    fn shared_names(&self) -> (&'static [&'static str], &'static [&'static str]) {
+        // The list claude-swap shares, as the account folder table in
+        // `harness-adapter.md#the-account-folder` gives it. `plugins/`,
+        // `.claude.json`, and any login file stay the folder's own.
+        (
+            &[
+                "settings.json",
+                "keybindings.json",
+                "CLAUDE.md",
+                "history.jsonl",
+            ],
+            &["skills", "commands", "agents", "rules", "projects"],
+        )
+    }
+}
+
+/// A time that a harness reported, as `--json` output writes times. Text
+/// is kept as it came; a number is read as milliseconds, or as seconds if
+/// it is too small to be milliseconds.
+fn time_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => {
+            let number = number.as_i64()?;
+            let ms = if number < 100_000_000_000 {
+                number * 1000
+            } else {
+                number
+            };
+            Some(utc_text(ms))
+        }
+        _ => None,
     }
 }
 
