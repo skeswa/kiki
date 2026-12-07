@@ -431,6 +431,20 @@ pub fn append_line(path: &Path, value: &Value) {
     }
 }
 
+/// When process `pid` started, as kiki's process checks read it, or `None`
+/// if it cannot be read.
+///
+/// The fakes log this next to each process number they start. The system
+/// soon gives an ended process's number to a new program, often one from
+/// another test running at the same time. So the test kit ends a logged
+/// process only if its start time still matches.
+pub fn start_time_of(pid: u32) -> Option<i64> {
+    match OsProcesses.lookup(pid as i32) {
+        Lookup::Found(info) => Some(info.id.start_time),
+        _ => None,
+    }
+}
+
 /// Reads a JSON-lines log. A missing file is an empty log.
 pub fn read_lines(path: &Path) -> Vec<Value> {
     std::fs::read_to_string(path)

@@ -33,6 +33,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 pub use kiki::outside::fake::{Layout, MARKER, bump_counter, read_lines};
+use kiki::outside::processes::Lookup;
+use kiki::outside::{Liveness, OsProcesses, ProcessId, Processes};
 use serde_json::{Value, json};
 
 /// The test program: `kk` with fakes, and the fake programs.
@@ -234,7 +236,18 @@ impl Home {
     }
 
     /// Runs the shipped `kk`, which has no fakes.
+    ///
+    /// The shipped `kk` starts a real watcher when it finds none, and the
+    /// kit has no record to end it by. That watcher could outlive the test
+    /// and write into its folder as the folder is deleted. So the test
+    /// holds the watcher's lock during the run, and `kk` sees a watcher
+    /// already running. With no state folder yet there is no lock to hold,
+    /// and making one would change what the test sees.
     pub fn shipped_kk(&self, args: &[&str]) -> Run {
+        let _watching = self
+            .state_dir()
+            .exists()
+            .then(|| self.try_lock("watch.lock"));
         let mut command = self.command(KK);
         command.args(args);
         Run::of(command)
@@ -626,7 +639,10 @@ impl Home {
         let child = command.spawn().expect("start kk watch");
         kiki::outside::fake::append_line(
             &self.layout.watch().join("starts.jsonl"),
-            &json!({"pid": child.id()}),
+            &json!({
+                "pid": child.id(),
+                "start_time": kiki::outside::fake::start_time_of(child.id()),
+            }),
         );
         Watching { child: Some(child) }
     }
@@ -769,26 +785,50 @@ pub fn finish(child: std::process::Child) -> Run {
 
 impl Drop for Home {
     /// Ends every program the fakes started, so no test leaves one running.
+    ///
+    /// Each log keeps a start time next to the process number. The system
+    /// soon gives an ended program's number to a new one, often in another
+    /// test running at the same time, so a number alone could end the
+    /// wrong program.
     fn drop(&mut self) {
-        let pids = |path: PathBuf, kind: Option<&str>| -> Vec<i32> {
+        let started = |path: PathBuf, kind: Option<&str>| -> Vec<(i32, Option<i64>)> {
             read_lines(&path)
                 .into_iter()
                 .filter(|entry| kind.is_none_or(|kind| entry["kind"] == kind))
-                .filter_map(|entry| entry["pid"].as_i64().map(|pid| pid as i32))
+                .filter_map(|entry| {
+                    let pid = entry["pid"].as_i64()? as i32;
+                    Some((pid, entry["start_time"].as_i64()))
+                })
                 .collect()
         };
-        for pid in pids(self.layout.watch().join("starts.jsonl"), None) {
-            kill(pid);
+        for (pid, start_time) in started(self.layout.rex().join("blocks.jsonl"), None) {
+            // A terminal's program leads its own process group. While any
+            // process is in that group, the system gives no new program
+            // its number. So a missing leader still means the group is
+            // this test's.
+            let ours = match OsProcesses.lookup(pid) {
+                Lookup::Found(info) => Some(info.id.start_time) == start_time,
+                Lookup::Zombie | Lookup::Missing => true,
+                Lookup::Unreadable => false,
+            };
+            if ours {
+                kill(-pid);
+            }
         }
-        for pid in pids(self.layout.rex().join("blocks.jsonl"), None) {
-            // A terminal's program leads its own process group.
-            kill(-pid);
-        }
-        for pid in pids(self.layout.rex().join("starts.jsonl"), None)
+        for (pid, start_time) in started(self.layout.watch().join("starts.jsonl"), None)
             .into_iter()
-            .chain(pids(self.layout.harness().join("log.jsonl"), Some("start")))
+            .chain(started(self.layout.rex().join("starts.jsonl"), None))
+            .chain(started(
+                self.layout.harness().join("log.jsonl"),
+                Some("start"),
+            ))
         {
-            kill(pid);
+            let Some(start_time) = start_time else {
+                continue;
+            };
+            if OsProcesses.liveness(ProcessId { pid, start_time }) == Liveness::Running {
+                kill(pid);
+            }
         }
     }
 }
@@ -862,7 +902,8 @@ impl Run {
         assert_eq!(
             self.code,
             Some(code),
-            "wanted exit code {code}\nstdout:\n{}\nstderr:\n{}",
+            "wanted exit code {code}, signal {:?}\nstdout:\n{}\nstderr:\n{}",
+            self.signal,
             self.stdout,
             self.stderr
         );

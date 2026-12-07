@@ -59,7 +59,7 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kiki::outside::fake::{Layout, append_line, bump_counter, take_once};
+use kiki::outside::fake::{Layout, append_line, bump_counter, start_time_of, take_once};
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -718,6 +718,7 @@ impl Agent {
         entry["session"] = self.session.clone().into();
         entry["plays"] = self.plays.name().into();
         entry["pid"] = std::process::id().into();
+        entry["start_time"] = start_time_of(std::process::id()).into();
         entry["thread"] = std::env::var("KIKI_THREAD").ok().into();
         append_line(&self.layout.harness().join("log.jsonl"), &entry);
     }

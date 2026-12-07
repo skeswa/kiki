@@ -523,10 +523,12 @@ fn an_old_watcher_ends_after_a_migration() {
 #[test]
 fn a_watcher_ends_when_its_program_file_changes() {
     let (home, _repo, _) = setup();
+    // A copy, not a hard link. With a hard link, macOS sometimes killed a
+    // kk-test that another test started at the same time, with SIGKILL
+    // before its `main` ran (7 runs of this file in 40; none without
+    // this test).
     let program = home.path().join("kk-copy");
-    if std::fs::hard_link(support::KK_TEST, &program).is_err() {
-        std::fs::copy(support::KK_TEST, &program).unwrap();
-    }
+    std::fs::copy(support::KK_TEST, &program).unwrap();
     let watcher = home.spawn_watcher_from(&program);
     let pid = watcher.id().to_string();
     wait_for("the watcher to start", SOON, || {

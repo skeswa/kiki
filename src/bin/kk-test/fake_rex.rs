@@ -64,7 +64,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kiki::outside::clock::utc_text;
-use kiki::outside::fake::{Layout, append_line, bump_counter, take_fault};
+use kiki::outside::fake::{Layout, append_line, bump_counter, start_time_of, take_fault};
 use serde_json::{Value, json};
 use tungstenite::handshake::server::{Request, Response};
 use tungstenite::http::HeaderValue;
@@ -117,6 +117,7 @@ pub fn main(layout: &Layout) -> ExitCode {
         &dir.join("starts.jsonl"),
         &json!({
             "pid": std::process::id(),
+            "start_time": start_time_of(std::process::id()),
             "instance_id": server.instance_id,
             "args": std::env::args().collect::<Vec<_>>(),
             "env": std::env::vars().collect::<HashMap<_, _>>(),
@@ -553,7 +554,7 @@ impl Server {
         // The test kit ends leftover terminals from this list.
         append_line(
             &self.layout.rex().join("blocks.jsonl"),
-            &json!({"block_id": block_id, "pid": pid}),
+            &json!({"block_id": block_id, "pid": pid, "start_time": start_time_of(pid as u32)}),
         );
         let server = Arc::clone(self);
         let (watched_session, watched_block) = (session_id.to_string(), block_id.clone());
