@@ -24,6 +24,7 @@ mod repo;
 mod settings;
 mod switch;
 mod threads;
+mod watch;
 
 #[derive(Parser)]
 #[command(
@@ -114,6 +115,17 @@ enum Command {
     Switch {
         /// A thread's name or id. The default is the current thread.
         thread: Option<String>,
+    },
+
+    /// Run the watcher, which keeps kiki up to date in the background.
+    /// Any command starts it, so you rarely run it yourself.
+    Watch {
+        /// Say whether it runs, and when it last caught up.
+        #[arg(long, conflicts_with = "stop")]
+        status: bool,
+        /// Stop it. The next command starts it again.
+        #[arg(long)]
+        stop: bool,
     },
 
     /// Tell kiki to manage the jj repo in the current folder.
@@ -278,6 +290,15 @@ pub fn run(outside: Outside) -> ExitCode {
             follow,
         }) => events::events(&outside, cli.json, thread.as_deref(), since, follow),
         Some(Command::Switch { thread }) => switch::switch(&outside, thread.as_deref()),
+        Some(Command::Watch { status, stop }) => {
+            if status {
+                watch::status(&outside)
+            } else if stop {
+                watch::stop(&outside)
+            } else {
+                watch::run(&outside)
+            }
+        }
         Some(Command::Init) => repo::init(&outside),
         Some(Command::Repo { command }) => match command {
             RepoCommand::Ls => repo::ls(&outside),
@@ -430,6 +451,8 @@ fn hook_steps(
     let Some(mut store) = Store::open_for_hook(&state_dir)? else {
         return Ok(Default::default());
     };
+    // A hook starts a missing watcher too (catch-up's last step).
+    crate::watch::start_if_missing(&Context::new(outside, state_dir.clone()));
     // A harness runs its hooks in the agent's folder, so the repo is the
     // one around the current folder.
     let here = std::env::current_dir()

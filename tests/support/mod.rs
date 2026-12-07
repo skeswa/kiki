@@ -600,6 +600,101 @@ impl Home {
         command.spawn().expect("start kk-test drive")
     }
 
+    /// Lets commands and hooks in this home start the watcher, as they do
+    /// outside tests. Other tests leave it off, so no watcher changes
+    /// things behind their backs.
+    pub fn allow_watcher(&self) {
+        std::fs::create_dir_all(self.layout.watch()).unwrap();
+        std::fs::write(self.layout.watch().join("autostart"), "").unwrap();
+    }
+
+    /// Each watcher started in this home, oldest first: by a command, a
+    /// hook, or [`Home::start_watcher`].
+    pub fn watch_starts(&self) -> Vec<Value> {
+        read_lines(&self.layout.watch().join("starts.jsonl"))
+    }
+
+    /// Runs `kk watch` from `program` (normally `kk-test`) in the
+    /// background, and records it so the kit ends it with the test.
+    pub fn spawn_watcher_from(&self, program: &Path) -> Watching {
+        let mut command = self.command(program);
+        command
+            .arg("watch")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = command.spawn().expect("start kk watch");
+        kiki::outside::fake::append_line(
+            &self.layout.watch().join("starts.jsonl"),
+            &json!({"pid": child.id()}),
+        );
+        Watching { child: Some(child) }
+    }
+
+    /// Starts `kk watch` in the background and waits for its first
+    /// catch-up.
+    pub fn start_watcher(&self) -> Watching {
+        let child = self.spawn_watcher_from(Path::new(KK_TEST));
+        let pid = child.id() as i64;
+        wait_for(
+            "the watcher's first catch-up",
+            Duration::from_secs(10),
+            || (self.watch_last()["pid"] == pid).then_some(()),
+        );
+        child
+    }
+
+    /// One value from the `meta` table.
+    pub fn meta(&self, key: &str) -> Option<String> {
+        if !self.database().exists() {
+            return None;
+        }
+        self.db()
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .ok()
+    }
+
+    /// What the watcher's last catch-up did, from `meta`.
+    pub fn watch_last(&self) -> Value {
+        self.meta("watch.last")
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null)
+    }
+
+    /// What each program that waits on the fake clock waits for. See
+    /// `kiki::outside::fake::FakeClock`.
+    pub fn waits(&self) -> Vec<Value> {
+        let Ok(entries) = std::fs::read_dir(self.layout.waits()) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                if path.extension()? != "json" {
+                    return None;
+                }
+                serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+            })
+            .collect()
+    }
+
+    /// Waits until process `pid` waits on the fake clock for `why`, and
+    /// returns the time it waits until.
+    pub fn waiting_until(&self, pid: u32, why: &str) -> i64 {
+        wait_for(
+            &format!("process {pid} to wait for {why}"),
+            Duration::from_secs(10),
+            || {
+                self.waits()
+                    .into_iter()
+                    .find(|wait| wait["pid"] == pid && wait["why"] == why)
+                    .and_then(|wait| wait["until"].as_i64())
+            },
+        )
+    }
+
     /// Each start of the fake Rex server, oldest first.
     pub fn rex_starts(&self) -> Vec<Value> {
         read_lines(&self.layout.rex().join("starts.jsonl"))
@@ -622,6 +717,32 @@ impl Home {
             .into_iter()
             .filter(|entry| entry["kind"] == "start")
             .collect()
+    }
+}
+
+/// A `kk watch` that a test started. Dropping it ends the watcher and
+/// clears its process away.
+pub struct Watching {
+    child: Option<std::process::Child>,
+}
+
+impl Watching {
+    pub fn id(&self) -> u32 {
+        self.child.as_ref().map_or(0, std::process::Child::id)
+    }
+
+    /// Waits for the watcher to end by itself and returns how it went.
+    pub fn finish(mut self) -> Run {
+        finish(self.child.take().expect("a running watcher"))
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -656,6 +777,9 @@ impl Drop for Home {
                 .filter_map(|entry| entry["pid"].as_i64().map(|pid| pid as i32))
                 .collect()
         };
+        for pid in pids(self.layout.watch().join("starts.jsonl"), None) {
+            kill(pid);
+        }
         for pid in pids(self.layout.rex().join("blocks.jsonl"), None) {
             // A terminal's program leads its own process group.
             kill(-pid);
