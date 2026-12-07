@@ -156,3 +156,131 @@ pub fn list_op_heads(heads: &Path) -> Result<Vec<String>, String> {
     ids.sort();
     Ok(ids)
 }
+
+/// The line where jj starts listing new files too large to save. jj prints
+/// it as a warning on standard error after any [snapshot](https://docs.jj-vcs.dev/latest/working-copy/),
+/// and still exits with 0 (measured on jj 0.46.0).
+const REFUSED_HEADER: &str = "Refused to snapshot some files:";
+
+/// The part of each refused line that follows the file's own size, as in
+/// `big.bin: 2.0MiB (2097152 bytes); the maximum size allowed is 1.0MiB (1048576 bytes)`.
+const REFUSED_LIMIT: &str = "; the maximum size allowed is ";
+
+/// The heading of `jj status`'s list of files that jj does not track and
+/// does not ignore.
+const UNTRACKED_HEADER: &str = "Untracked paths:";
+
+/// What one `jj status` run said about files it did not save.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unsaved {
+    /// The files, relative to the workspace folder, sorted.
+    pub paths: Vec<String>,
+    /// The size in bytes of the largest file that jj refused because it
+    /// was too large: the smallest `snapshot.max-new-file-size` that would
+    /// save them all. `None` if jj refused none for size.
+    pub largest: Option<u64>,
+}
+
+/// The files that one `jj status` run did not save and that are not
+/// ignored: kiki's **unsaved files**
+/// (`docs/reference/book/02-invariants.md#unsaved-files`). Paths are
+/// relative to `root`, the workspace folder where jj ran, and sorted.
+///
+/// jj tells of them in two places, and kiki reads both
+/// (`docs/reference/book/05-cascade.md#saving-before-moving`):
+///
+/// - The "Refused to snapshot" warning on standard error names each new
+///   file above `snapshot.max-new-file-size`, one per line.
+/// - The "Untracked paths" list on standard output also names files that
+///   `snapshot.auto-track` told jj not to track. When every file in a
+///   folder is untracked, jj names only the folder, as `drafts/`.
+///
+/// A folder in the second list that holds a refused file is left out,
+/// because the refused file already names it. Known gap: with a custom
+/// `auto-track`, that folder could also hold an untracked small file that
+/// goes unnamed. The thread still has unsaved files, so every refusal
+/// still happens.
+///
+/// A file name may hold a line break. In the warning, a line that does not
+/// yet end like a refused line goes on to the next one. In the list, a
+/// name that does not exist under `root` was cut at a line break, and the
+/// warning names that file in full.
+///
+/// A warning that kiki cannot read is an error, not an empty answer. So a
+/// change in jj's wording can never make an unsaved file look saved. The
+/// error is one plain sentence for a person.
+pub fn unsaved_files(root: &Path, stdout: &str, stderr: &str) -> Result<Unsaved, String> {
+    let mut refused = std::collections::BTreeSet::new();
+    let mut largest = None;
+    let mut lines = stderr.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        if !line.trim_end().ends_with(REFUSED_HEADER) {
+            continue;
+        }
+        let before = refused.len();
+        // Each file's line starts with two spaces. The hint that follows
+        // starts with `Hint:`, which ends the list.
+        while let Some(next) = lines.next_if(|next| next.starts_with("  ")) {
+            let mut entry = next[2..].to_string();
+            while !(entry.contains(REFUSED_LIMIT) && entry.trim_end().ends_with(" bytes)")) {
+                let Some(more) = lines.next() else {
+                    return Err(format!(
+                        "could not read jj's warning about a file it refused to save: {entry:?}"
+                    ));
+                };
+                entry.push('\n');
+                entry.push_str(more);
+            }
+            let (path, size) = refused_entry(&entry).ok_or_else(|| {
+                format!("could not read jj's warning about a file it refused to save: {entry:?}")
+            })?;
+            refused.insert(path);
+            largest = largest.max(Some(size));
+        }
+        if refused.len() == before {
+            return Err(
+                "jj warned that it refused to save some files, but kiki could not read which"
+                    .to_string(),
+            );
+        }
+    }
+
+    let mut unsaved = refused.clone();
+    // After the heading, every line that starts with `? ` names a path.
+    // No later part of `jj status` starts that way, and a line without it
+    // is either another part or the rest of a name with a line break.
+    let listed = stdout
+        .split_once(&format!("\n{UNTRACKED_HEADER}\n"))
+        .or_else(|| {
+            stdout
+                .strip_prefix(&format!("{UNTRACKED_HEADER}\n"))
+                .map(|rest| ("", rest))
+        })
+        .map_or("", |(_, rest)| rest);
+    for name in listed
+        .split('\n')
+        .filter_map(|line| line.strip_prefix("? "))
+    {
+        let covered = refused.contains(name)
+            || (name.ends_with('/') && refused.iter().any(|file| file.starts_with(name)));
+        if !covered && root.join(name).symlink_metadata().is_ok() {
+            unsaved.insert(name.to_string());
+        }
+    }
+    Ok(Unsaved {
+        paths: unsaved.into_iter().collect(),
+        largest,
+    })
+}
+
+/// The path and size in one refused line, such as `big.bin` and 2097152 in
+/// `big.bin: 2.0MiB (2097152 bytes); the maximum size allowed is …`. It
+/// reads from the end, because the name itself may hold `: ` or ` (`.
+fn refused_entry(entry: &str) -> Option<(String, u64)> {
+    let own = &entry[..entry.rfind(REFUSED_LIMIT)?];
+    let open = own.rfind(" (")?;
+    let size = own[open + 2..].strip_suffix(" bytes)")?.parse().ok()?;
+    let own = &own[..open];
+    let path = &own[..own.rfind(": ")?];
+    (!path.is_empty()).then(|| (path.to_string(), size))
+}

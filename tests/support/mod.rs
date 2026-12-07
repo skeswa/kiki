@@ -352,6 +352,68 @@ impl Home {
         repo_id
     }
 
+    /// Adds thread `slug` to a registered repo, as `kk new` would leave
+    /// it: a jj workspace in `<home>/<repo>-kiki-<slug>` on `@`, and an
+    /// `active` row. Returns the thread's id and folder.
+    pub fn add_thread(&self, repo: &Path, repo_id: &str, slug: &str) -> (String, PathBuf) {
+        let name = format!(
+            "{}-kiki-{slug}",
+            repo.file_name().unwrap().to_string_lossy()
+        );
+        let folder = self.path().join(&name);
+        self.jj(
+            repo,
+            &[
+                "workspace",
+                "add",
+                "--name",
+                &name,
+                "-r",
+                "@",
+                folder.to_str().unwrap(),
+            ],
+        );
+        let trunk = self.jj(
+            repo,
+            &["log", "--no-graph", "-r", "trunk()", "-T", "commit_id"],
+        );
+        let thread_id = kiki::store::new_id();
+        let now = self.now_ms();
+        self.write_db(|tx| {
+            tx.execute(
+                "INSERT INTO threads (thread_id, repo_id, slug, lifecycle, mode, permissions,
+                   harness, workspace_name, workspace_path, synced_base, base_change,
+                   touched_at, created_at)
+                 VALUES (?1, ?2, ?3, 'active', 'autonomous', 'reviewed', 'claude-code',
+                   ?4, ?5, ?6, ?6, ?7, ?7)",
+                rusqlite::params![
+                    thread_id,
+                    repo_id,
+                    slug,
+                    name,
+                    folder.to_str().unwrap(),
+                    trunk,
+                    now
+                ],
+            )
+            .unwrap();
+        });
+        (thread_id, folder)
+    }
+
+    /// kiki's view of the outside in this home, as `kk-test` builds it:
+    /// real jj through the shim, and the fakes. A test uses it to call a
+    /// part of kiki that no command reaches yet.
+    pub fn outside(&self) -> kiki::outside::Outside {
+        kiki::outside::fake::outside(&self.layout)
+    }
+
+    /// Opens the state database with kiki's own store.
+    pub fn store(&self) -> kiki::store::Store {
+        kiki::store::Store::open(&self.state_dir(), &kiki::outside::NoStops)
+            .expect("open the store")
+    }
+
     /// The names of jj's operation heads in `repo`.
     pub fn op_heads(&self, repo: &Path) -> Vec<String> {
         let heads = kiki::outside::jj::op_heads_dir(repo).expect("a jj repo");
