@@ -1,0 +1,193 @@
+//! `kk repair`, for the problems this build can have. See
+//! `docs/reference/book/03-threads.md#repair`.
+
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::support::wait_for;
+use super::{SOON, World, read, world};
+
+/// A thread `login` with no agent, whose folder was deleted by hand.
+fn missing(w: &World) -> std::path::PathBuf {
+    let made = w.home.add_thread(&w.repo, &w.repo_id, "login");
+    std::fs::write(made.workspace.join("src/app.txt"), "saved edit\n").unwrap();
+    // jj saves the edit before the folder goes.
+    w.home.jj(&made.workspace, &["status"]);
+    std::fs::remove_dir_all(&made.workspace).unwrap();
+    made.workspace
+}
+
+#[test]
+fn a_missing_folder_is_listed_and_made_again_at_the_last_working_revision() {
+    let w = world();
+    let folder = missing(&w);
+
+    let listed = w.kk(&["repair", "--json"]);
+    listed.expect_ok();
+    let problem = &listed.json()["problems"][0];
+    assert_eq!(problem["kind"], "folder_missing");
+    let names: Vec<&str> = problem["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|choice| choice["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["recreate", "close"]);
+
+    // With no terminal and no choice, it lists and exits with 3.
+    let asked = w.kk(&["repair", "login"]);
+    asked.expect_code(3);
+    assert!(asked.stderr.contains("recreate"), "{}", asked.stderr);
+
+    // An agent may not take a choice that is the owner's.
+    let other = w.home.add_thread(&w.repo, &w.repo_id, "other");
+    w.home
+        .kk_env(
+            &w.repo,
+            &["repair", "login", "--choose", "recreate"],
+            &[("KIKI_THREAD", &other.id)],
+        )
+        .expect_code(3);
+
+    w.kk(&["repair", "login", "--choose", "recreate"])
+        .expect_ok();
+    assert_eq!(read(&folder.join("src/app.txt")), "saved edit\n");
+    assert!(w.workspaces().contains(&"app-kiki-login".to_string()));
+    assert_eq!(w.kk(&["repair", "--json"]).json()["problems"], json!([]));
+
+    // Asked again, the problem is gone: refused with 4.
+    w.kk(&["repair", "login", "--choose", "recreate"])
+        .expect_code(4);
+}
+
+#[test]
+fn a_thread_whose_folder_is_missing_can_be_closed_and_keeps_its_revisions() {
+    let w = world();
+    missing(&w);
+    let run = w.kk(&["repair", "login", "--choose", "close", "--json"]);
+    run.expect_ok();
+    assert_eq!(w.thread("login")["lifecycle"], "closed");
+    assert!(!w.workspaces().contains(&"app-kiki-login".to_string()));
+    // Git's record of the gone folder is dropped too, so the path can be
+    // used again.
+    let worktrees = w
+        .home
+        .jj(&w.repo, &["util", "exec", "--", "git", "worktree", "list"]);
+    assert!(!worktrees.contains("app-kiki-login"), "{worktrees}");
+    let unfinished = w
+        .home
+        .rows("SELECT plan FROM operations WHERE kind = 'cleanup'");
+    assert!(
+        unfinished[0]["plan"]
+            .as_str()
+            .unwrap()
+            .contains("unfinished_only"),
+        "{unfinished:?}"
+    );
+}
+
+#[test]
+fn a_stuck_operation_can_be_tried_again() {
+    let w = world();
+    w.home.add_thread(&w.repo, &w.repo_id, "login");
+    let commit = w.home.jj(
+        &w.repo,
+        &["log", "--no-graph", "-r", "main", "-T", "commit_id"],
+    );
+    w.home
+        .jj(&w.repo, &["bookmark", "create", "login", "-r", &commit]);
+    w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET bookmark = 'login', bookmark_commit = ?1",
+            [&commit],
+        )
+        .unwrap();
+    });
+    for n in 0..3 {
+        w.home.jj_fault(
+            &format!("delete-{n}"),
+            json!({ "match": ["delete"], "action": "fail", "stderr": "disk on fire" }),
+        );
+    }
+    // The close gets past the forget, so it only goes forward. The step
+    // fails, and catch-up tries it twice more.
+    w.kk(&["close", "login"]).expect_code(1);
+    wait_for("the operation to stick", SOON, || {
+        w.kk(&["ls"]).expect_ok();
+        let state = w.home.rows("SELECT state FROM operations")[0]["state"].clone();
+        (state == "stuck").then_some(())
+    });
+    let problem = &w.kk(&["repair", "--json"]).json()["problems"][0];
+    assert_eq!(problem["kind"], "operation_stuck");
+    // Past its point, it cannot be undone; only tried again.
+    assert_eq!(problem["choices"].as_array().unwrap().len(), 1);
+
+    w.kk(&["repair", "login", "--choose", "retry"]).expect_ok();
+    assert_eq!(w.thread("login")["lifecycle"], "closed");
+    assert!(!w.bookmarks().contains("login "));
+}
+
+#[test]
+fn a_late_edit_in_the_trash_is_restored_beside_the_workspace() {
+    let w = world();
+    w.new_thread("login");
+    w.kk(&["close", "login"]).expect_ok();
+    let moved = std::path::PathBuf::from(w.trash()[0]["trash_path"].as_str().unwrap());
+    std::fs::write(moved.join("src/app.txt"), "a stray write\n").unwrap();
+    w.home.advance_clock(Duration::from_secs(8 * 86_400));
+    w.kk(&["ls"]).expect_ok();
+
+    let problem = &w.kk(&["repair", "--json"]).json()["problems"][0];
+    assert_eq!(problem["kind"], "trash_late_edit");
+    w.kk(&["repair", "login", "--choose", "restore-beside"])
+        .expect_ok();
+    let short = {
+        let id = w.trash()[0]["entry_id"].as_str().unwrap().to_string();
+        id[id.len() - 8..].to_string()
+    };
+    let beside = w
+        .folder("login")
+        .with_file_name(format!("app-kiki-login-late-{short}"));
+    assert_eq!(read(&beside.join("src/app.txt")), "a stray write\n");
+    assert!(!moved.exists());
+    assert_eq!(w.trash()[0]["state"], "restored");
+}
+
+#[test]
+fn a_failed_creation_that_left_edits_can_be_cleaned_up_by_the_owner() {
+    let w = world();
+    w.home.harness_script(
+        "default",
+        json!({
+            "session_start": false,
+            "steps": [{ "do": "write", "path": "src/new.txt", "text": "an edit\n" }],
+        }),
+    );
+    let folder = w.folder("login");
+    let child = w
+        .home
+        .command(super::support::KK_TEST)
+        .args(["new", "login"])
+        .current_dir(&w.repo)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for("the harness to write", SOON, || {
+        folder.join("src/new.txt").is_file().then_some(())
+    });
+    w.home.advance_clock(Duration::from_secs(61));
+    super::support::finish(child).expect_code(1);
+    assert_eq!(w.thread("login")["lifecycle"], "failed");
+    assert!(folder.join("src/new.txt").is_file());
+
+    let problem = &w.kk(&["repair", "--json"]).json()["problems"][0];
+    assert_eq!(problem["kind"], "creation_failed");
+    w.kk(&["repair", "login", "--choose", "clean-up"])
+        .expect_ok();
+    assert_eq!(w.thread("login")["lifecycle"], "closed");
+    assert!(!folder.exists());
+    let moved = std::path::PathBuf::from(w.trash().last().unwrap()["trash_path"].as_str().unwrap());
+    assert_eq!(read(&moved.join("src/new.txt")), "an edit\n");
+}
