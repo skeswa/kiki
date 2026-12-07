@@ -89,7 +89,7 @@ One [thread](appendix-a-glossary.md#thread) always has the same JSON shape:
 - `arrived_how` is `"folded"`, `"landed"`, or `null`.
 - `unsaved_files` names files that [jj](appendix-a-glossary.md#ext-jj) did not save and does not ignore. Kiki counts them as [unfinished work](appendix-a-glossary.md#unfinished-work); see [Saving before moving](05-cascade.md#saving-before-moving).
 - `outcome` is `"done"`, `"blocked"`, `"conflicted"`, or `null` while no turn has ended.
-- `account` is the [account](appendix-a-glossary.md#account) that the next launch uses. It is a proposal; see [Accounts](13-architecture/harness-adapter.md#accounts).
+- `account` is the [account](appendix-a-glossary.md#account) that the next launch uses. See [Accounts](13-architecture/harness-adapter.md#accounts).
 
 The examples shorten long commit ids with `…`.
 
@@ -177,17 +177,17 @@ kk new [name] [-m <prompt>] [--base <thread>|trunk] [--pin]
 
 **Who:** the [owner](appendix-a-glossary.md#owner), and an [autonomous](appendix-a-glossary.md#autonomous) agent. An agent's new thread must sit on its own thread, or on one it may manage.
 
-| Flag            | Meaning                                                                                                                                                       |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`          | The thread's name and its [bookmark](appendix-a-glossary.md#bookmark). Without it, kiki uses `unnamed-` and some letters and digits                           |
-| `-m`            | The [first prompt](appendix-a-glossary.md#ext-prompt). Without it, the agent starts and waits                                                                 |
-| `--base`        | What the thread sits on. The default is the current thread, or [trunk](appendix-a-glossary.md#ext-trunk) when there is none                                   |
-| `--pin`         | Make it a [pinned thread](appendix-a-glossary.md#pinned-thread), which gets no updates from trunk                                                             |
-| `--harness`     | `claude-code` or `codex`                                                                                                                                      |
-| `--account`     | The [account](appendix-a-glossary.md#account) to run under. Without it, kiki [chooses one](13-architecture/harness-adapter.md#choosing-an-account) (proposed) |
-| `--mode`        | `autonomous` or `guarded`                                                                                                                                     |
-| `--permissions` | `ask`, `reviewed`, or `unchecked`. Only the owner may name `unchecked`                                                                                        |
-| `--over-limit`  | Start it above the [agent cap](appendix-a-glossary.md#agent-cap). Owner only                                                                                  |
+| Flag            | Meaning                                                                                                                                            |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`          | The thread's name and its [bookmark](appendix-a-glossary.md#bookmark). Without it, kiki uses `unnamed-` and some letters and digits                |
+| `-m`            | The [first prompt](appendix-a-glossary.md#ext-prompt). Without it, the agent starts and waits                                                      |
+| `--base`        | What the thread sits on. The default is the current thread, or [trunk](appendix-a-glossary.md#ext-trunk) when there is none                        |
+| `--pin`         | Make it a [pinned thread](appendix-a-glossary.md#pinned-thread), which gets no updates from trunk                                                  |
+| `--harness`     | `claude-code` or `codex`                                                                                                                           |
+| `--account`     | The [account](appendix-a-glossary.md#account) to run under. Without it, kiki [chooses one](13-architecture/harness-adapter.md#choosing-an-account) |
+| `--mode`        | `autonomous` or `guarded`                                                                                                                          |
+| `--permissions` | `ask`, `reviewed`, or `unchecked`. Only the owner may name `unchecked`                                                                             |
+| `--over-limit`  | Start it above the [agent cap](appendix-a-glossary.md#agent-cap). Owner only                                                                       |
 
 Defaults come from [Defaults and limits](11-configuration.md#defaults-and-limits). A [child](appendix-a-glossary.md#parent-thread) starts with its parent's mode and [permission setting](appendix-a-glossary.md#permission-setting), and can never be wider.
 
@@ -197,7 +197,7 @@ It refuses with code 4 when:
 - the repo is at its agent cap;
 - the parent has [unfinished work](appendix-a-glossary.md#unfinished-work) and nothing finished. The message names [`kk done`](#kk-done).
 
-It refuses with code 5 if the [harness](appendix-a-glossary.md#harness) or [Rex](appendix-a-glossary.md#rex) is missing, or if no listed account is signed in on this Mac (proposed). If the folder's path is taken, the new folder gets a short suffix. If the agent does not report in, the thread becomes `failed`, kiki undoes what it made, and the command exits with 1.
+It refuses with code 5 if the [harness](appendix-a-glossary.md#harness) or [Rex](appendix-a-glossary.md#rex) is missing, or if no listed account is signed in on this Mac. If the folder's path is taken, the new folder gets a short suffix. If the agent does not report in, the thread becomes `failed`, kiki undoes what it made, and the command exits with 1.
 
 ```text
 $ kk new cart-tests -m "Add tests for the cart total"
@@ -557,8 +557,8 @@ approved; fold waiting for a safe moment of checkout
 - It refuses with code 4 while the agent is `working`. To restart a hung agent, first end it in its [terminal](appendix-a-glossary.md#ext-terminal).
 - It refuses with code 4 at the [agent cap](appendix-a-glossary.md#agent-cap). The owner may pass `--over-limit`.
 - `--all` starts agents until the cap is reached and lists the rest, with code 4 if any are left.
-- `--account` moves the thread to that [account](appendix-a-glossary.md#account) and resumes the same conversation there. This is a [handoff](appendix-a-glossary.md#handoff) by hand (proposed). Without the flag, the thread keeps its account if that one is [usable](13-architecture/harness-adapter.md#choosing-an-account).
-- A turn that a [usage limit](13-architecture/harness-adapter.md#at-a-usage-limit) ended is over. So that agent may be restarted, under the checks for an idle one (proposed).
+- `--account` moves the thread to that [account](appendix-a-glossary.md#account) and resumes the same conversation there. This is a [handoff](appendix-a-glossary.md#handoff) by hand. Without the flag, the thread keeps its account if that one is [usable](13-architecture/harness-adapter.md#choosing-an-account).
+- A turn that a [usage limit](13-architecture/harness-adapter.md#at-a-usage-limit) ended is over. So that agent may be restarted, under the checks for an idle one.
 
 ## `kk set`
 
@@ -678,9 +678,7 @@ t-12   cart-tests  212 MB  2026-12-07
 
 ## `kk account`
 
-**This command is a proposal.** [D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md) records it, and the [owner](appendix-a-glossary.md#owner) has not approved it. [Accounts](13-architecture/harness-adapter.md#accounts) has the rules.
-
-`kk account` shows the [accounts](appendix-a-glossary.md#account) that your [harnesses](appendix-a-glossary.md#harness) may run under, and starts a harness's own sign-in.
+`kk account` shows the [accounts](appendix-a-glossary.md#account) that your [harnesses](appendix-a-glossary.md#harness) may run under, and starts a harness's own sign-in. [Accounts](13-architecture/harness-adapter.md#accounts) has the rules.
 
 **Who:** [owner](appendix-a-glossary.md#owner).
 
@@ -742,7 +740,7 @@ Kiki runs these itself. They are not shown in help, and their flags may change.
 
 - `kk hook <event>` is what a [harness](appendix-a-glossary.md#harness) runs at its [hooks](appendix-a-glossary.md#ext-hook). It [never blocks](13-architecture/harness-adapter.md#hooks-never-block) a tool. It refuses only a prompt that [arrives](appendix-a-glossary.md#arrive) while kiki is moving files for too long.
 - `kk hook wait` is the background hook that can start a turn in an idle [Claude Code](appendix-a-glossary.md#claude-code) session.
-- `kk launch <thread> <attempt>` runs in the [agent terminal](appendix-a-glossary.md#agent-terminal) and becomes the harness. It also [points the harness at the thread's account](13-architecture/harness-adapter.md#launching-under-an-account) (proposed). Only the first claim of an attempt starts an [agent](appendix-a-glossary.md#ext-agent); see [Launching an agent once](13-architecture/terminal-runtime.md#launching-an-agent-once).
+- `kk launch <thread> <attempt>` runs in the [agent terminal](appendix-a-glossary.md#agent-terminal) and becomes the harness. It also [points the harness at the thread's account](13-architecture/harness-adapter.md#launching-under-an-account). Only the first claim of an attempt starts an [agent](appendix-a-glossary.md#ext-agent); see [Launching an agent once](13-architecture/terminal-runtime.md#launching-an-agent-once).
 
 ## Commands after v1
 

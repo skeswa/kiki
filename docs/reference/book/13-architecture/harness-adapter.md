@@ -21,7 +21,7 @@ Three rules hold for both adapters:
 
 - **An adapter starts no [process](../appendix-a-glossary.md#ext-process) by itself.** The [launcher](terminal-runtime.md#launching-an-agent-once), [`kk launch`](../appendix-a-glossary.md#kk-launch), runs the command it builds.
 - **Two ids stay apart.** Kiki's [thread](../appendix-a-glossary.md#thread) id never changes. The [harness](../appendix-a-glossary.md#harness)'s [session](../appendix-a-glossary.md#ext-session) id may, for example after `/clear`. Kiki records it from hooks in the [session row](../appendix-a-glossary.md#session-row).
-- **Your own settings stay as they are.** Generated settings live under `~/.local/share/kiki/`, one folder for each thread. [Account folders](#accounts) would live there too, one for each account. Kiki never writes `.claude/` or `.codex/` in a [workspace](../appendix-a-glossary.md#workspace), `~/.claude`, or `~/.codex`.
+- **Your own settings stay as they are.** Generated settings live under `~/.local/share/kiki/`, one folder for each thread. [Account folders](#accounts) live there too, one for each account. Kiki never writes `.claude/` or `.codex/` in a [workspace](../appendix-a-glossary.md#workspace), `~/.claude`, or `~/.codex`.
 
 Your own hooks keep running beside kiki's. Kiki does not need to be alone on any event.
 
@@ -57,7 +57,7 @@ In an interactive [session](../appendix-a-glossary.md#ext-session), [Claude Code
 
 Without it, the [agent](../appendix-a-glossary.md#ext-agent) waits at that question and no [hook](../appendix-a-glossary.md#ext-hook) runs. [`kk new`](../09-commands.md#kk-new) then times out, and its message gives this as a likely cause. Kiki never answers the question for you.
 
-Each [account](#the-account-folder) would keep its own list of trusted folders. So trust that folder once under each account (not yet tested).
+Each [account](#the-account-folder) keeps its own list of trusted folders. So trust that folder once under each account (not yet tested).
 
 Hooks also stay silent if `disableAllHooks`, or a rule set by your organization, turns them off. Kiki does not override that.
 
@@ -158,7 +158,7 @@ Kiki only chooses how the session starts. It answers no [harness](../appendix-a-
 
 ## Accounts
 
-**This section is a proposal.** [D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md) records it, and the [owner](../appendix-a-glossary.md#owner) has not approved it. Kiki has tested none of it. The [investigation](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-12-07-harness-accounts.md) says how each fact was learned.
+[D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md) decided this section. None of it is tested yet. The [investigation](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-12-07-harness-accounts.md) says how each fact was learned, and the [account probes](../15-build-sequencing.md#account-probes) will test them.
 
 An [account](../appendix-a-glossary.md#account) is one login to a [harness](../appendix-a-glossary.md#harness)'s service, such as one Claude subscription. You may have several. Kiki treats the accounts that you list for one harness as equal: any of them may run any [thread](../appendix-a-glossary.md#thread).
 
@@ -188,7 +188,7 @@ A folder that kiki makes for [Claude Code](../appendix-a-glossary.md#claude-code
 | `.claude.json`, and `.credentials.json` if Claude Code makes one  | The folder's own. Claude Code writes them, and kiki never opens them                         |
 | `settings.json`, `keybindings.json`, `CLAUDE.md`, `history.jsonl` | [Symlinks](../appendix-a-glossary.md#ext-symlink) to the files of those names in `~/.claude` |
 | `skills/`, `commands/`, `agents/`, `rules/`, `projects/`          | Symlinks to the folders of those names in `~/.claude`                                        |
-| `plugins/`                                                        | The folder's own, until the owner decides; see below                                         |
+| `plugins/`                                                        | The folder's own                                                                             |
 
 So your settings, skills, and conversations are the same under every account. `projects/` holds the conversations, which is what lets another account resume one. Kiki makes the links once and writes nothing in `~/.claude`.
 
@@ -196,7 +196,7 @@ This has costs:
 
 - **Trust is kept for each account.** Claude Code records trusted folders in `.claude.json`. So [trust the folder that holds the workspaces](#trusting-the-folder) once under each account.
 - **Tool servers are kept for each account.** [MCP](../appendix-a-glossary.md#ext-mcp) servers that you added for all projects are in `.claude.json` too. Add them under each account, or keep them in a project's own file.
-- **Plugins are kept for each account, for now.** The one switcher we know of keeps `plugins/` apart on purpose, and we do not know why. Until a [probe](../15-build-sequencing.md#account-probes) shows that sharing works, install a plugin under each account.
+- **Plugins are kept for each account.** Install a plugin under each account where you want it. The [owner](../appendix-a-glossary.md#owner) chose not to share them.
 - **The folder's path is part of the login.** On a Mac, Claude Code names the login's Keychain item after the folder's path. If you change [`state_dir`](../11-configuration.md#paths), sign in again.
 - **A login file may sit in the folder.** When Claude Code cannot reach the Keychain, as in an [SSH](../appendix-a-glossary.md#ext-ssh) session, it saves the login in `.credentials.json` there.
 
@@ -210,7 +210,7 @@ This has costs:
 2. It sets the folder variable to the [account folder](../appendix-a-glossary.md#account-folder). For `default` it removes the variable.
 3. If the harness has more than one account listed, it sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`.
 
-Step 3 needs the owner's yes. Claude Code asks before it continues a conversation that another account started. It warns that the new account will see the conversation, including files that were read. Kiki [never types into a terminal](#the-fallback), so it could not answer. The variable skips the question. This would be the one harness question that kiki settles in advance, and your list of accounts would be the consent. Without it, a [handoff](#at-a-usage-limit) stops at that question until you answer it in the terminal.
+Step 3 is the one harness question that kiki settles in advance. Claude Code asks before it continues a conversation that another account started. It warns that the new account will see the conversation, including files that were read. Kiki [never types into a terminal](#the-fallback), so it could not answer. The variable skips the question, and your list of accounts is the consent. Whether the variable works is not yet tested. If it does not, a [handoff](#at-a-usage-limit) stops at that question until you answer it in the terminal.
 
 Every start goes through `kk launch`: a new [thread](../appendix-a-glossary.md#thread), a reopen, a restart, and a [wake](../appendix-a-glossary.md#wake) by restart. [Rex](../appendix-a-glossary.md#rex) restores no program by itself, because its server runs with `--restore=false`. So no path starts a harness without its folder.
 
@@ -276,7 +276,7 @@ Kiki starts a turn in an idle [agent](../appendix-a-glossary.md#ext-agent) for f
 2. No helper of this parent is running or proposed any more. This is true when the last one stops, and again when the last proposed one has folded or failed. Once for each such change.
 3. A [check](../07-publishing.md#checks) failed and its output goes back to the child.
 4. Somebody ran [`kk prompt`](../09-commands.md#kk-prompt).
-5. A usage limit ended its turn, and kiki moves it to another [account](#at-a-usage-limit). This one is a proposal.
+5. A usage limit ended its turn, and kiki moves it to another [account](#at-a-usage-limit).
 
 Messages for one thread join into one [wake](../appendix-a-glossary.md#wake). Each carries an id, so an agent that reads one twice can tell.
 

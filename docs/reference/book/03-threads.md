@@ -12,7 +12,7 @@ Each [thread](appendix-a-glossary.md#thread) has a `thread_id`, a [UUID](appendi
 - its [bookmark](appendix-a-glossary.md#bookmark);
 - its [Rex session](appendix-a-glossary.md#rex-session);
 - its [harness](appendix-a-glossary.md#harness) session, the saved [agent](appendix-a-glossary.md#ext-agent) conversation; and
-- its [account](appendix-a-glossary.md#account), the login that its harness runs under (proposed; see [Accounts](13-architecture/harness-adapter.md#accounts)).
+- its [account](appendix-a-glossary.md#account), the login that its harness runs under (see [Accounts](13-architecture/harness-adapter.md#accounts)).
 
 Kiki finds these parts through the thread's row in its [database](13-architecture/schema.md#threads). It never works out a thread from a name it sees elsewhere. For example, you rename the bookmark `api` to `api-v2` in [jj](appendix-a-glossary.md#ext-jj). The thread is still `api`, with the same id, and [`kk status`](09-commands.md#kk-status) reports the bookmark.
 
@@ -113,7 +113,7 @@ The steps are written in the [operations journal](appendix-a-glossary.md#operati
 2. Write the thread row, in state `creating`.
 3. Run `jj workspace add` at the base's [finished tip](appendix-a-glossary.md#finished-tip).
 4. Create the bookmark, only if its name is still free.
-5. Write the [harness](appendix-a-glossary.md#harness) settings for this launch. [Choose the account](13-architecture/harness-adapter.md#choosing-an-account), and check with the harness that it is signed in (proposed).
+5. Write the [harness](appendix-a-glossary.md#harness) settings for this launch. [Choose the account](13-architecture/harness-adapter.md#choosing-an-account), and check with the harness that it is signed in.
 6. Create a [Rex session](appendix-a-glossary.md#rex-session) with one `agent` terminal. It runs [`kk launch <thread> <attempt>`](appendix-a-glossary.md#kk-launch).
 7. `kk launch` claims the attempt in the [database](appendix-a-glossary.md#ext-sqlite). It checks its folder and records its [process id](appendix-a-glossary.md#ext-process) and start time. Then it replaces itself with the harness.
 8. The session-start [hook](appendix-a-glossary.md#ext-hook) reports in, and the thread becomes `active`.
@@ -337,7 +337,7 @@ The [event list](appendix-a-glossary.md#event-list) names the old revision ids. 
 
 Kiki first checks the recorded [process id](appendix-a-glossary.md#ext-process) and start time. If that harness still runs, kiki restarts it only when the agent is idle. If two harnesses are found, kiki refuses and points to [repair](#repair). Next it ends the old harness and terminal. With no harness running, it applies a waiting [base update](appendix-a-glossary.md#base-update). Then it launches a new attempt. [The cap](appendix-a-glossary.md#agent-cap) applies. If the conversation cannot be resumed, the thread shows `stopped` with the reason. Kiki does not start a new conversation in its place.
 
-The next part is a proposal ([D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md)). A restart keeps the thread's [account](appendix-a-glossary.md#account) if that account is still [usable](13-architecture/harness-adapter.md#choosing-an-account), and chooses another if not. `kk restart --account <name>` moves the thread to the account you name. Either way the same conversation resumes. A turn that a [usage limit](appendix-a-glossary.md#ext-usage-limit) ended is over, so kiki may restart that agent under the checks for an idle one. Kiki can also do this by itself, as a [handoff](13-architecture/harness-adapter.md#at-a-usage-limit).
+A restart keeps the thread's [account](appendix-a-glossary.md#account) if that account is still [usable](13-architecture/harness-adapter.md#choosing-an-account), and chooses another if not. `kk restart --account <name>` moves the thread to the account you name. Either way the same conversation resumes. A turn that a [usage limit](appendix-a-glossary.md#ext-usage-limit) ended is over, so kiki may restart that agent under the checks for an idle one. Kiki can also do this by itself, as a [handoff](13-architecture/harness-adapter.md#at-a-usage-limit).
 
 ## Detaching
 

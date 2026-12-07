@@ -41,7 +41,7 @@ Two accounts can share one history folder, so a familiar folder proves nothing. 
 
 Moving old text to a new account is a choice. Kiki must first say what would be sent, and to whom. The [privacy rules](../06-transcript.md#privacy-rules-that-stay) apply.
 
-A newer proposal, [D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md), touches this section. On one Mac, it would let a conversation resume under any [account](harness-adapter.md#accounts) that the owner listed for the harness. Listing the accounts together would be the choice. If the owner approves it, the rules above need the same exception, or a reason to differ.
+[D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md) narrows these rules. On one host, a conversation may resume under any [account](harness-adapter.md#accounts) that the owner listed for the harness. Listing the accounts together is the choice. The rules above still hold for an account that is not on that list.
 
 ## Connecting and granting access
 

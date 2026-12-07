@@ -128,7 +128,7 @@ Kiki must not read, copy, renew, or delete a [harness](appendix-a-glossary.md#ha
 
 Kiki may point a harness at the folder that holds a login. It may ask the harness whether it is signed in. You sign in with the harness's own command.
 
-The next rule is a proposal ([D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md)), and the [owner](appendix-a-glossary.md#owner) has not approved it. A [thread](appendix-a-glossary.md#thread) may run under any [account](appendix-a-glossary.md#account) that you listed for its harness. Kiki must not move a conversation to an account that you did not list beside the one that started it. A [handoff](13-architecture/harness-adapter.md#at-a-usage-limit) sends the conversation to the same AI service again, under the other account.
+A [thread](appendix-a-glossary.md#thread) may run under any [account](appendix-a-glossary.md#account) that you listed for its harness ([D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md)). Kiki must not move a conversation to an account that you did not list beside the one that started it. A [handoff](13-architecture/harness-adapter.md#at-a-usage-limit) sends the conversation to the same AI service again, under the other account.
 
 ## Your words are yours
 

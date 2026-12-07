@@ -6,7 +6,7 @@ This chapter lists every table kiki keeps, with its columns and [keys](../append
 
 Kiki keeps its state in one [SQLite](../appendix-a-glossary.md#ext-sqlite) file, `~/.local/share/kiki/state.db`. SQLite is a database that lives in a file, with no server. One file serves every [repo](../appendix-a-glossary.md#ext-repository), and no other program reads it.
 
-Four things live beside it: the [trash](../appendix-a-glossary.md#trash), [recovery copies](../appendix-a-glossary.md#recovery-copy), the generated [Rex](../appendix-a-glossary.md#rex) configuration, and generated [harness](../appendix-a-glossary.md#harness) settings. [Paths](../11-configuration.md#paths) says where. [Account folders](../appendix-a-glossary.md#account-folder) would be a fifth (proposed in [D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md)). The folder is readable only by you, because messages from [agents](../appendix-a-glossary.md#ext-agent) are stored in it.
+Five things live beside it: the [trash](../appendix-a-glossary.md#trash), [recovery copies](../appendix-a-glossary.md#recovery-copy), the generated [Rex](../appendix-a-glossary.md#rex) configuration, generated [harness](../appendix-a-glossary.md#harness) settings, and [account folders](../appendix-a-glossary.md#account-folder). [Paths](../11-configuration.md#paths) says where. The folder is readable only by you, because messages from [agents](../appendix-a-glossary.md#ext-agent) are stored in it.
 
 How kiki opens it:
 
@@ -70,7 +70,7 @@ CREATE TABLE threads (
   permissions     TEXT NOT NULL
                   CHECK (permissions IN ('ask','reviewed','unchecked')),
   harness         TEXT NOT NULL CHECK (harness IN ('claude-code','codex')),
-  account         TEXT NOT NULL DEFAULT 'default',  -- proposed in D-0028
+  account         TEXT NOT NULL DEFAULT 'default',
   pinned          INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0,1)),
   workspace_name  TEXT NOT NULL,
   workspace_path  TEXT NOT NULL COLLATE NOCASE,
@@ -129,7 +129,7 @@ CREATE TABLE sessions (
   session_id         TEXT PRIMARY KEY,
   thread_id          TEXT NOT NULL REFERENCES threads,
   attempt            INTEGER NOT NULL,
-  account            TEXT NOT NULL DEFAULT 'default',  -- proposed in D-0028
+  account            TEXT NOT NULL DEFAULT 'default',
   reason             TEXT NOT NULL
                      CHECK (reason IN ('new','reopen','restart','wake',
                      'handoff')),
@@ -144,7 +144,7 @@ CREATE TABLE sessions (
   harness_version    TEXT,
   resume_wake        TEXT REFERENCES wakes(wake_id),
   turn               TEXT CHECK (turn IN ('idle','working','finished','blocked')),
-  stop_error         TEXT,                             -- proposed in D-0028
+  stop_error         TEXT,
   background         INTEGER,
   last_hook          TEXT,
   last_hook_at       INTEGER,
@@ -237,7 +237,7 @@ CREATE TABLE wakes (
   state      TEXT NOT NULL
              CHECK (state IN ('waiting','sent','delivered','gave_up')),
   route      TEXT CHECK (route IN ('harness','restart')),
-  account    TEXT,                                     -- proposed in D-0028
+  account    TEXT,
   attempts   INTEGER NOT NULL DEFAULT 0,
   sent_at    INTEGER,
   restart_ok INTEGER,
@@ -446,8 +446,6 @@ CREATE UNIQUE INDEX one_rex_server ON rex_server((1))
 One row per start of the [dedicated Rex server](../appendix-a-glossary.md#dedicated-rex-server). See [The dedicated server](terminal-runtime.md#the-dedicated-server).
 
 ### `account_limits`
-
-This table is a proposal ([D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md)).
 
 ```sql
 CREATE TABLE account_limits (

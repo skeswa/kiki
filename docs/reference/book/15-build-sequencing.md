@@ -8,13 +8,13 @@ Nothing is built yet. Kiki rests on a few beliefs about how [Claude Code](append
 
 The [probe](appendix-a-glossary.md#probe) is a short set of experiments with no kiki in them. It uses [shell](appendix-a-glossary.md#ext-shell) scripts, scratch repositories, and real [harnesses](appendix-a-glossary.md#harness). It costs a little money, because real [models](appendix-a-glossary.md#ext-model) run.
 
-| When                                                                   | Which [observations](appendix-a-glossary.md#observation)              |
-| ---------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| First, in three working days                                           | 1 to 6, and 8                                                         |
-| Before [Stage 1](#stage-1-one-hosted-thread) ends                      | The [smaller probes](#smaller-probes) that stage names                |
-| Before [Stage 2](#stage-2-base-updates) starts                         | 7 and 10                                                              |
-| Before [Stage 3](#stage-3-autonomy) builds waking                      | 9                                                                     |
-| Before any [account](13-architecture/harness-adapter.md#accounts) code | The [account probes](#account-probes), if the owner approves accounts |
+| When                                                                   | Which [observations](appendix-a-glossary.md#observation)  |
+| ---------------------------------------------------------------------- | --------------------------------------------------------- |
+| First, in three working days                                           | 1 to 6, and 8                                             |
+| Before [Stage 1](#stage-1-one-hosted-thread) ends                      | The [smaller probes](#smaller-probes) that stage names    |
+| Before [Stage 2](#stage-2-base-updates) starts                         | 7 and 10                                                  |
+| Before [Stage 3](#stage-3-autonomy) builds waking                      | 9                                                         |
+| Before any [account](13-architecture/harness-adapter.md#accounts) code | The [account probes](#account-probes) that the part needs |
 
 Do not build the [cascade](05-cascade.md) before 1 to 8 and 10 have results. Three days is a limit: if they run out, write down what is known and ask the [owner](appendix-a-glossary.md#owner).
 
@@ -90,7 +90,7 @@ Every run starts from a fresh scratch repository. The harness gets a generated [
 
 ### Account probes
 
-These test the [accounts](13-architecture/harness-adapter.md#accounts) proposal ([D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md)). None has been run, and they wait for the [owner](appendix-a-glossary.md#owner)'s yes. The [investigation](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-12-07-harness-accounts.md) says where each claim came from. Each run uses a scratch account folder and the harness's own sign-in. No probe reads a login.
+These test [accounts](13-architecture/harness-adapter.md#accounts) ([D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md)). None has been run. The [investigation](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-12-07-harness-accounts.md) says where each claim came from. Each run uses a scratch account folder and the harness's own sign-in. No probe reads a login.
 
 | #   | What is tested                                                                                                                                                                                                            | Pass mark                                                                                                                                                                        | Needed by                                                      |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
@@ -102,8 +102,7 @@ These test the [accounts](13-architecture/harness-adapter.md#accounts) proposal 
 | A6  | Use an account folder for a week of real work, and change one setting from inside it                                                                                                                                      | Every link is still a link, and the change shows under both accounts                                                                                                             | Any second account                                             |
 | A7  | Start a harness by each path: new, reopen, restart, and [wake](appendix-a-glossary.md#wake) by restart                                                                                                                    | The session-start hook finds the right folder variable, every time                                                                                                               | Any second account                                             |
 | A8  | On a Mac with nobody at the screen, start a harness in a terminal of the [dedicated Rex server](appendix-a-glossary.md#dedicated-rex-server)                                                                              | It is signed in. Written down: whether the login was in the [Keychain](appendix-a-glossary.md#ext-keychain) or in a file                                                         | [Hosts with nobody logged in](16-roadmap.md#next)              |
-| A9  | Share `plugins/` between two account folders by a link                                                                                                                                                                    | Plugins load under both, and one installed under either shows under both                                                                                                         | The owner's question about plugins                             |
-| A10 | Two [Codex](appendix-a-glossary.md#codex) folders share one `auth.json` by a link, across a renewal of the login                                                                                                          | Both stay signed in                                                                                                                                                              | Only a design that shares a Codex login. The proposal does not |
+| A9  | Two [Codex](appendix-a-glossary.md#codex) folders share one `auth.json` by a link, across a renewal of the login                                                                                                          | Both stay signed in                                                                                                                                                              | Only a design that shares a Codex login. The proposal does not |
 
 ## What each result changes
 
@@ -159,7 +158,7 @@ Build, in this order:
 2. [`kk init`](09-commands.md#kk-init) and [`kk repo`](09-commands.md#kk-repo).
 3. Finding [unsaved files](03-threads.md#closing-a-thread), and refusing to close or clean up while there are any.
 4. The [dedicated Rex server](13-architecture/terminal-runtime.md#the-dedicated-server) and the [launcher](13-architecture/terminal-runtime.md#launching-an-agent-once).
-5. The Claude Code [adapter](13-architecture/harness-adapter.md#claude-code), then the [Codex](13-architecture/harness-adapter.md#codex) one, with [hooks](appendix-a-glossary.md#ext-hook) that only record. If the owner approves [accounts](13-architecture/harness-adapter.md#accounts), a thread records its account here, and [`kk account`](09-commands.md#kk-account) is built.
+5. The Claude Code [adapter](13-architecture/harness-adapter.md#claude-code), then the [Codex](13-architecture/harness-adapter.md#codex) one, with [hooks](appendix-a-glossary.md#ext-hook) that only record. A thread records its [account](13-architecture/harness-adapter.md#accounts) here, and [`kk account`](09-commands.md#kk-account) is built.
 6. [`kk new`](09-commands.md#kk-new), [`kk ls`](09-commands.md#kk-ls), [`kk status`](09-commands.md#kk-status), [`kk log`](09-commands.md#kk-log), [`kk events`](09-commands.md#kk-events), and [`kk switch`](09-commands.md#kk-switch).
 7. [`kk close`](09-commands.md#kk-close) without [gates](appendix-a-glossary.md#gate), the [trash](03-threads.md#cleanup-and-trash), [`kk reopen`](09-commands.md#kk-reopen), [`kk restart`](09-commands.md#kk-restart), and [`kk repair`](09-commands.md#kk-repair) for what exists so far.
 8. [`kk watch`](09-commands.md#kk-watch) and [notifications](12-observability.md#notifications).
@@ -201,7 +200,7 @@ Build, in this order:
 
 1. [Who is calling](04-authority.md#who-is-calling), [modes](04-authority.md#modes), [permission settings](04-authority.md#permission-settings), [the cap](04-authority.md#the-agent-cap), and [`kk set`](09-commands.md#kk-set).
 2. Helpers made by agents, [`kk wait`](09-commands.md#kk-wait), and [`kk prompt`](09-commands.md#kk-prompt).
-3. [Starting a turn](13-architecture/harness-adapter.md#starting-a-turn) by each route that passed, with the restart last. A [handoff](13-architecture/harness-adapter.md#at-a-usage-limit) uses the restart, if the owner approved it and [account probes](#account-probes) A1, A4, and A5 passed.
+3. [Starting a turn](13-architecture/harness-adapter.md#starting-a-turn) by each route that passed, with the restart last. A [handoff](13-architecture/harness-adapter.md#at-a-usage-limit) uses the restart, once [account probes](#account-probes) A1, A4, and A5 have passed.
 4. [Proposed work](07-publishing.md#proposed-work), [checks](07-publishing.md#checks), [approval](07-publishing.md#approval), and [folding](07-publishing.md#folding-into-a-parent).
 5. The [attention list](appendix-a-glossary.md#attention-list) and [approvals](10-interface/spec.md#approvals) in the TUI.
 

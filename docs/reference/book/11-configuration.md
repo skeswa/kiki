@@ -137,16 +137,16 @@ The lookup is the one network call that is on by default. It is read-only, and k
 | -------------------------------- | ------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `[harness.claude-code] bin`      | text         | `"claude"`    | [Claude Code](appendix-a-glossary.md#claude-code)'s program: a name on [`PATH`](appendix-a-glossary.md#ext-environment-variable), or a full path |
 | `[harness.claude-code] args`     | list of text | `[]`          | Extra arguments for it                                                                                                                           |
-| `[harness.claude-code] accounts` | list of text | `["default"]` | The [accounts](appendix-a-glossary.md#account) that Claude Code [threads](appendix-a-glossary.md#thread) may run under (proposed)                |
+| `[harness.claude-code] accounts` | list of text | `["default"]` | The [accounts](appendix-a-glossary.md#account) that Claude Code [threads](appendix-a-glossary.md#thread) may run under                           |
 | `[harness.codex] bin`            | text         | `"codex"`     | [Codex](appendix-a-glossary.md#codex)'s program: a name on `PATH`, or a full path                                                                |
 | `[harness.codex] args`           | list of text | `[]`          | Extra arguments for it                                                                                                                           |
-| `[harness.codex] accounts`       | list of text | `["default"]` | The accounts that Codex threads may run under (proposed)                                                                                         |
+| `[harness.codex] accounts`       | list of text | `["default"]` | The accounts that Codex threads may run under                                                                                                    |
 
 They apply at the next launch, for example [`kk restart`](09-commands.md#kk-restart). Do not set a permission mode in `args`. Kiki refuses arguments that it knows set one, so that `unchecked` cannot become a default by the back door.
 
 ## Accounts
 
-**This section is a proposal.** [D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md) records it, and the [owner](appendix-a-glossary.md#owner) has not approved it. It relies on [harness](appendix-a-glossary.md#harness) behavior that is not yet tested. [Accounts](13-architecture/harness-adapter.md#accounts) owns the rules.
+[Accounts](13-architecture/harness-adapter.md#accounts) owns the rules for this section ([D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md)). They rely on [harness](appendix-a-glossary.md#harness) behavior that is not yet tested.
 
 An [account](appendix-a-glossary.md#account) is one login to a harness's service. `accounts` in a [harness table](#harnesses) lists the ones that its [threads](appendix-a-glossary.md#thread) may run under:
 
@@ -198,10 +198,10 @@ If `rex` is not on [`PATH`](appendix-a-glossary.md#ext-environment-variable), ki
 | `operation_stuck`                                 | level        | `"loud"`  | An interrupted action can be neither finished nor undone                                                                       |
 | `rex_server_bad`                                  | level        | `"loud"`  | The [dedicated Rex server](appendix-a-glossary.md#dedicated-rex-server) is not usable                                          |
 | `rex_restarted`                                   | level        | `"loud"`  | The [Rex](appendix-a-glossary.md#rex) server restarted, so its agents stopped                                                  |
-| `usage_limit`                                     | level        | `"loud"`  | An [account](appendix-a-glossary.md#account) reached its usage limit, and kiki did not move the thread (proposed)              |
+| `usage_limit`                                     | level        | `"loud"`  | An [account](appendix-a-glossary.md#account) reached its usage limit, and kiki did not move the thread                         |
 | [`landed`](appendix-a-glossary.md#land)           | level        | `"soft"`  | Work landed and was cleaned up                                                                                                 |
 | `children_stopped`                                | level        | `"soft"`  | No [helper](appendix-a-glossary.md#helper) of a [parent](appendix-a-glossary.md#parent-thread) is running or proposed any more |
-| `handed_off`                                      | level        | `"soft"`  | Kiki moved a thread to another account after a usage limit (proposed)                                                          |
+| `handed_off`                                      | level        | `"soft"`  | Kiki moved a thread to another account after a usage limit                                                                     |
 
 | Level    | What you get                 |
 | -------- | ---------------------------- |
@@ -291,14 +291,14 @@ lookup = true
 [harness.claude-code]
 bin      = "claude"
 args     = []
-accounts = ["default"]      # proposed in D-0028
+accounts = ["default"]
 
 [harness.codex]
 bin      = "codex"
 args     = []
-accounts = ["default"]      # proposed in D-0028
+accounts = ["default"]
 
-[accounts]                  # proposed in D-0028
+[accounts]
 handoff     = "auto"
 limited_for = "5h"
 

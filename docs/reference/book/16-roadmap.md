@@ -55,7 +55,7 @@ Kiki could [draft](08-metadata.md) names and descriptions. It must first record 
 
 ### Other harnesses and tools
 
-Other [harnesses](appendix-a-glossary.md#harness) can join behind the [`Harness`](13-architecture/harness-adapter.md#what-an-adapter-does) interface. [Pi](appendix-a-glossary.md#ext-pi) is one the [owner](appendix-a-glossary.md#owner) may want. Its folder variable, `PI_CODING_AGENT_DIR`, would fit the proposed [accounts](13-architecture/harness-adapter.md#accounts) with no new structure. Claude models in Pi would need an [API key](appendix-a-glossary.md#ext-api-key), because Anthropic keeps subscription logins for its own apps. Kiki could also use jj's own code library, or GitHub's web [API](appendix-a-glossary.md#ext-api), in place of the command-line tools.
+Other [harnesses](appendix-a-glossary.md#harness) can join behind the [`Harness`](13-architecture/harness-adapter.md#what-an-adapter-does) interface. Kiki could also use jj's own code library, or GitHub's web [API](appendix-a-glossary.md#ext-api), in place of the command-line tools.
 
 ## Not planned
 

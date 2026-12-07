@@ -1,15 +1,15 @@
 # Can threads run under several harness accounts, and move between them?
 
 - Date: 2026-12-07
-- Type: Investigation
+- Type: Investigation / Outcome
 - Topic: Harness accounts
-- Related plan or decision: [D-0028](../../decisions/0028-run-threads-under-accounts.md), a proposal that the owner has not approved
+- Related plan or decision: [D-0028](../../decisions/0028-run-threads-under-accounts.md), which the owner approved on 2026-12-07
 
 ## Summary
 
 Probably yes, and without kiki ever touching a login. Each [harness](../../../docs/reference/book/appendix-a-glossary.md#harness) can be pointed at a different settings folder when it starts, and each folder holds its own login. Kiki already starts every harness itself, in one place, so it can choose the folder there.
 
-Three things are not settled:
+Three things were not settled when this was written. The owner settled the third on 2026-12-07; see [the answers](#the-owners-answers).
 
 1. **Nobody has resumed a conversation under a second account.** Claude Code shows a question when that happens. One variable is said to skip it, by a third party only.
 2. **Claude Code already waits at a usage limit.** It stays in the open session and continues after the reset. Moving the thread to another account must end that wait, and nobody has tried it.
@@ -170,7 +170,7 @@ These come from reading the reference book on 2026-12-07.
 
 ### What is recommended
 
-This is a recommendation. The owner has not approved it. [D-0028](../../decisions/0028-run-threads-under-accounts.md) records it as a proposal, and the book marks each part that comes from it.
+This was the agent's recommendation. The owner approved it on 2026-12-07, with [the answers below](#the-owners-answers). [D-0028](../../decisions/0028-run-threads-under-accounts.md) records the decision.
 
 1. **One settings folder for each account and harness, chosen when the harness starts.** `kk launch` sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. Pi would use `PI_CODING_AGENT_DIR`. No wrapper program, and no swapping of one shared login.
 2. **Each account folder is thin.** Only the login and `.claude.json` are real. The rest are symlinks to the owner's ordinary folder, so skills, settings, and conversations are shared.
@@ -195,7 +195,7 @@ Two additions came from reading the documentation and the book:
 
 ### Probes to run
 
-None has been run. [Build sequencing](../../../docs/reference/book/15-build-sequencing.md#account-probes) holds them with pass marks, as A1 to A10 in this order.
+None has been run. [Build sequencing](../../../docs/reference/book/15-build-sequencing.md#account-probes) holds them with pass marks. Probes 1 to 8 are A1 to A8 there, and probe 10 is A9.
 
 1. Resume a conversation under a second account folder that shares `projects/`, with and without the variable that skips the question.
 2. Start in a new workspace under a fresh account folder. Is the trust question asked once for each account?
@@ -205,7 +205,7 @@ None has been run. [Build sequencing](../../../docs/reference/book/15-build-sequ
 6. After a week of use, is every symlink in an account folder still a symlink?
 7. Does every way of starting a harness keep the folder variable: new, reopen, restart, and wake by restart?
 8. Can a Rex terminal reach the Keychain on a Mac with nobody at the screen?
-9. Share `plugins/` between two account folders by a symlink. Do plugins load under both?
+9. Share `plugins/` between two account folders by a symlink. Do plugins load under both? The owner chose to keep plugins separate, so the book does not carry this probe.
 10. Two Codex folders that share one `auth.json` by symlink, across a renewal. Needed only if the design ever shares a Codex login.
 
 ### Questions for the owner
@@ -218,6 +218,21 @@ None has been run. [Build sequencing](../../../docs/reference/book/15-build-sequ
 6. Is an API key acceptable for Claude models in Pi?
 7. Is this part of v1? Are the home servers?
 8. May kiki's folder hold a harness's login file, which changes user story 95?
+
+### The owner's answers
+
+The owner answered on 2026-12-07, in the same session, and approved the recommendation.
+
+1. Hand off by itself. Only offering stays a setting.
+2. Yes. Kiki may set the variable when more than one account is listed.
+3. Kiki makes the folders, and `~/.claude` is the account `default`.
+4. `StopFailure` alone for now. The status line is the next thing to weigh.
+5. No. Plugins stay separate for each account.
+6. Leave Pi out for now. The Pi facts above stay as a record, and the book plans nothing for it.
+7. Yes. The first version must run on the laptop and on two home Macs. That changes the scope of v1, so it gets its own decision record.
+8. Yes.
+
+The owner also confirmed that kiki is written in Rust, as [D-0025](../../decisions/0025-replace-the-daemon-with-a-watcher.md) says.
 
 ## Evidence and reproduction
 

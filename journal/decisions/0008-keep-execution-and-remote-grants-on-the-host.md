@@ -4,7 +4,7 @@
 - Decided by: agent, 2026-11-17, applying the owner's request to incorporate the remote-access refinements into the kiki design
 - Topic: Remote clients, portable profiles, and harness history
 - Supersedes: —
-- Superseded by: —
+- Superseded by: [D-0028](0028-run-threads-under-accounts.md), for one rule. A conversation may now resume under another account that the owner listed beside the first
 
 ## Decision
 

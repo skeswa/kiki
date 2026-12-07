@@ -139,11 +139,11 @@ Nothing is built. "I" is the [owner](appendix-a-glossary.md#owner), one develope
 ## Privacy
 
 94. I want nothing sent off this Mac by kiki unless I turned it on, so that private work stays private. One read-only `gh` lookup is on by default, only for a [thread](appendix-a-glossary.md#thread) whose [bookmark](appendix-a-glossary.md#bookmark) was already pushed. See [Nothing leaves the machine unless you turn it on](02-invariants.md#nothing-leaves-the-machine-unless-you-turn-it-on).
-95. I want no login and no stored [credentials](appendix-a-glossary.md#ext-credential), so that kiki holds nothing worth stealing. If the proposal below is approved, a [harness](appendix-a-glossary.md#harness)'s own login file may sit in an [account folder](appendix-a-glossary.md#account-folder) that kiki made. Kiki still never opens it.
+95. I want kiki to have no login of its own and to store no [credentials](appendix-a-glossary.md#ext-credential), so that kiki's own records hold nothing worth stealing. A [harness](appendix-a-glossary.md#harness) may keep its own login file in an [account folder](appendix-a-glossary.md#account-folder) that kiki made. Kiki never opens it.
 
 ## Accounts
 
-These three are proposed with [D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md). The [owner](appendix-a-glossary.md#owner) has not approved the design that answers them.
+[D-0028](https://github.com/skeswa/kiki/blob/main/journal/decisions/0028-run-threads-under-accounts.md) answers these three.
 
 96. I want to run a [thread](appendix-a-glossary.md#thread) under any of my [accounts](appendix-a-glossary.md#account) for a harness, so that work spreads over all the quota I pay for. See [Accounts](13-architecture/harness-adapter.md#accounts).
 97. I want a thread to move to another account when its account reaches a [usage limit](appendix-a-glossary.md#ext-usage-limit), so that work goes on without me. See [At a usage limit](13-architecture/harness-adapter.md#at-a-usage-limit).
