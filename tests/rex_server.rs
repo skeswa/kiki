@@ -2,9 +2,9 @@
 //! system, and recorded. See
 //! `docs/reference/book/13-architecture/terminal-runtime.md#the-dedicated-server`.
 //!
-//! No command needs a terminal yet, so these tests use `kk-test drive
-//! server` and `kk-test drive start`, which run the same library steps
-//! that `kk new` and `kk switch` will run.
+//! These tests use `kk-test drive server` and `kk-test drive start`. They
+//! run the same library steps that `kk new` and `kk restart` run, without
+//! the jj work around them, so each test stays short.
 
 mod support;
 
@@ -256,4 +256,70 @@ fn a_socket_path_over_the_macos_limit_is_refused_before_starting() {
     run.expect_code(5);
     assert!(run.stderr.contains("104"), "{}", run.stderr);
     assert!(home.rex_starts().is_empty());
+}
+
+#[test]
+fn an_agent_that_outlived_its_server_is_listed_and_only_the_owner_ends_it() {
+    let home = Home::new();
+    let repo = home.repo("app");
+    let repo_id = home.register(&repo);
+    let thread = home.add_thread(&repo, &repo_id, "login");
+    home.drive(&["start", &thread.id]).expect_ok();
+    let agent = wait_for("the agent to report in", SOON, || {
+        home.rows("SELECT pid FROM sessions WHERE state = 'running'")
+            .first()
+            .and_then(|row| row["pid"].as_i64())
+    });
+    let server = home.rex_starts()[0]["pid"].as_i64().unwrap();
+
+    // The server dies, and the agent keeps running: the fake does not hang
+    // up its terminals, as a server killed with SIGKILL might not.
+    // SAFETY: this only sends a signal to this test's fake server.
+    unsafe {
+        libc::kill(server as i32, libc::SIGKILL);
+    }
+    wait_for("the server to end", SOON, || {
+        (!process_exists(server)).then_some(())
+    });
+    home.drive(&["server"]).expect_ok();
+    assert!(process_exists(agent));
+
+    let listed = home.kk(&["repair", "--json"]);
+    listed.expect_ok();
+    let problem = listed.json()["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| problem["kind"] == "agent_outlived_server")
+        .cloned()
+        .unwrap_or_else(|| panic!("{}", listed.stdout));
+    assert_eq!(problem["choices"][0]["name"], "end");
+
+    // An agent may not end it; the owner may.
+    let other = home.add_thread(&repo, &repo_id, "other");
+    home.kk_env(
+        &repo,
+        &["repair", "login", "--choose", "end"],
+        &[("KIKI_THREAD", &other.id)],
+    )
+    .expect_code(3);
+    assert!(process_exists(agent));
+    // Its old terminal cannot be closed, so kiki waits on its clock and
+    // then signals the process.
+    let ending = home.spawn_kk(&repo, &["repair", "login", "--choose", "end"]);
+    let until = home.waiting_until(ending.id(), "end_wait");
+    home.set_clock(until);
+    ending.finish().expect_ok();
+    wait_for("the agent to end", SOON, || {
+        (!process_exists(agent)).then_some(())
+    });
+    let left = home.kk(&["repair", "--json"]).json()["problems"].clone();
+    assert!(
+        !left
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| problem["kind"] == "agent_outlived_server"),
+        "{left}"
+    );
 }

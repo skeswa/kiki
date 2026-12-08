@@ -164,6 +164,16 @@ fn check(
             ),
         ));
     }
+    // Checked before the turn: two harnesses need kk repair whether or not
+    // one of them is working.
+    if ending::live_runs(cx, store, thread_id)?.len() > 1 {
+        return Err(Failure::new(
+            4,
+            "two_harnesses",
+            format!("{} has two harness processes", row.slug),
+        )
+        .with_next(format!("kk repair {}", row.slug)));
+    }
     let agent = view::agent(store.reader(), thread_id)?;
     if agent.live && agent.display == "working" {
         return Err(Failure::new(
@@ -175,14 +185,6 @@ fn check(
                 row.slug
             ),
         ));
-    }
-    if ending::live_runs(cx, store, thread_id)?.len() > 1 {
-        return Err(Failure::new(
-            4,
-            "two_harnesses",
-            format!("{} has two harness processes", row.slug),
-        )
-        .with_next(format!("kk repair {}", row.slug)));
     }
     let resumable: bool = store
         .reader()
@@ -228,6 +230,13 @@ fn one(
     drop(server);
     let now = cx.now();
     let actor = create::caller_name();
+    // Hold the thread's lock while the operation is written, so it never
+    // starts while another kk, such as a close, works on the thread. The
+    // lock is let go before the wait for the agent: catch-up leaves the
+    // operation alone until its deadline.
+    let depth = operations::depth(store, thread_id)?;
+    let mut begin_lock = Held::new(&cx.locks);
+    super::close::lock_thread(&mut begin_lock, thread_id, depth)?;
     let operation_id = store.write(|tx| {
         let min_attempt: i64 = tx
             .query_row(
@@ -266,6 +275,7 @@ fn one(
         .map_err(db("set the operation's deadline"))?;
         Ok(id)
     })?;
+    drop(begin_lock);
     let started = std::time::Instant::now();
     let outcome = loop {
         let mut held = Held::new(&cx.locks);

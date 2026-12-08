@@ -1297,9 +1297,9 @@ const SOCKET_LIMIT: usize = 103;
 /// folder. On macOS `/tmp` is a link to `/private/tmp`, so the shorter
 /// spelling names the same folder.
 ///
-/// If that folder is still too long for the Rex socket, homes go in the
-/// nearest folder above it that is short enough. A deep scratch `TMPDIR`
-/// would otherwise fail every Rex test with `rex_socket_too_long`.
+/// If that folder is still too long for the Rex socket, the test stops
+/// and says so. It does not pick a folder higher up by itself: that folder
+/// may be one the tests must not write in, such as the home folder.
 fn short_base() -> PathBuf {
     let base = std::env::var_os("KIKI_TEST_TMPDIR")
         .map(PathBuf::from)
@@ -1312,10 +1312,14 @@ fn short_base() -> PathBuf {
         }
         _ => base,
     };
-    let fits = |dir: &Path| dir.as_os_str().len() + SOCKET_TAIL <= SOCKET_LIMIT;
-    base.ancestors()
-        .find(|dir| fits(dir))
-        .map_or(base.clone(), Path::to_path_buf)
+    let fits = base.as_os_str().len() + SOCKET_TAIL <= SOCKET_LIMIT;
+    assert!(
+        fits,
+        "{} is too long for the Rex socket path ({SOCKET_LIMIT} bytes at most); \
+         set KIKI_TEST_TMPDIR to a shorter folder",
+        base.display()
+    );
+    base
 }
 
 /// The real jj, found once on the `PATH` that the tests started with.

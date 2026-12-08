@@ -221,6 +221,13 @@ pub fn reopen(
         "old_unfinished": closed["unfinished"],
     });
     let actor = create::caller_name();
+    // Hold the thread's lock while the operation is written, so it never
+    // starts while another kk, such as a close, works on the thread. The
+    // lock is let go before the wait for the agent: catch-up leaves the
+    // operation alone until its deadline.
+    let depth = operations::depth(store, &thread_id)?;
+    let mut begin_lock = Held::new(&cx.locks);
+    super::close::lock_thread(&mut begin_lock, &thread_id, depth)?;
     let operation_id = store.write(|tx| {
         let changed = tx.execute(
             "UPDATE threads SET lifecycle = 'creating', touched_at = ?1
@@ -271,6 +278,7 @@ pub fn reopen(
         .map_err(db("set the operation's deadline"))?;
         Ok(id)
     })?;
+    drop(begin_lock);
 
     let outcome = drive(cx, store, &operation_id)?;
     let (error, copied) = result(store, &operation_id)?;

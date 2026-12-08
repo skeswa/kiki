@@ -44,6 +44,7 @@ use crate::operations::{
     self, Context, Mode as Drive, OperationKind, OperationRow, Outcome, Point, Step,
 };
 use crate::outside::harness::{HarnessKind, Permissions};
+use crate::outside::jj;
 use crate::outside::{Liveness, ProcessId};
 use crate::store::{Event, Store, new_id, record_event};
 
@@ -427,23 +428,18 @@ fn check_name_free(
     if open_thread_named(store, repo, name)?.is_some() {
         return Err(name_taken(name));
     }
-    let output = cx
-        .outside
-        .jj
-        .run(
-            &repo.root_path,
-            &[
-                "--ignore-working-copy",
-                "bookmark",
-                "list",
-                "--all-remotes",
-                &format!("exact:{name}"),
-                "-T",
-                r#"if(remote, remote, "") ++ "\n""#,
-            ],
-            &[],
-        )
-        .map_err(|error| error.into_failure("jj_failed"))?;
+    let output = read_now(
+        cx,
+        repo,
+        &[
+            "bookmark",
+            "list",
+            "--all-remotes",
+            &format!("exact:{name}"),
+            "-T",
+            r#"if(remote, remote, "") ++ "\n""#,
+        ],
+    )?;
     // `git` is jj's own record of the colocated Git repo, not a remote.
     let places: Vec<String> = output
         .stdout_text()
@@ -542,7 +538,11 @@ fn free_folder(
             .map_or_else(|| repo.root_path.clone(), Path::to_path_buf),
     };
     let parent = std::fs::canonicalize(&parent).unwrap_or(parent);
-    let names = workspace_names(cx, &repo.root_path)?;
+    let names: Vec<String> = read_now(cx, repo, &["workspace", "list", "-T", r#"name ++ "\n""#])?
+        .stdout_text()
+        .lines()
+        .map(str::to_string)
+        .collect();
     let stem = format!("{}-kiki-{}", folder_name(&repo.root_path), slug(name));
     for n in 1..1000 {
         let folder = if n == 1 {
@@ -571,6 +571,32 @@ fn free_folder(
             parent.display()
         ),
     ))
+}
+
+/// A check before anything is written: reads the repo as it is at jj's
+/// one operation head, with `--at-op`, so the read never writes. Without
+/// it, jj would join several heads first, which writes a new operation
+/// (`docs/reference/book/13-architecture/op-log-watcher.md#several-operation-heads`).
+/// The read takes no lock, since nothing is written. Kiki checks again
+/// when it acts, under the repo lock.
+fn read_now(
+    cx: &Context<'_>,
+    repo: &Repo,
+    args: &[&str],
+) -> Result<crate::outside::ProgramOutput, Failure> {
+    let heads = jj::list_op_heads(&repo.op_heads_path)
+        .map_err(|problem| Failure::outside("jj_unreadable", problem))?;
+    let [op] = heads.as_slice() else {
+        return Err(Failure::new(
+            6,
+            "several_heads",
+            "jj has several operation heads right now; run the command again",
+        ));
+    };
+    cx.outside
+        .jj
+        .read_at(&repo.root_path, op, args)
+        .map_err(|error| error.into_failure("jj_failed"))
 }
 
 /// The names of the workspaces jj knows in this repo.
@@ -1058,15 +1084,18 @@ impl Step for SessionStarted {
         &self,
         cx: &Context<'_>,
         op: &OperationRow,
-        before: &Value,
+        _before: &Value,
         _locks: &[RawFd],
     ) -> Result<Value, Failure> {
         let deadline = op.plan["deadline"].as_i64().unwrap_or(0);
+        // One connection for the whole wait. Opening the database every
+        // 5 ms costs far more than the read itself.
+        let store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
         loop {
-            if let Some(done) = self.check(cx, op, before)? {
+            if let Some(done) = reported(store.reader(), op)? {
                 return Ok(done);
             }
-            if let Some(why) = launch_ended(cx, &op.thread_id)? {
+            if let Some(why) = launch_ended_in(cx, store.reader(), &op.thread_id)? {
                 return Err(Failure::failed("agent_ended", why));
             }
             if cx.now() >= deadline {
@@ -1089,19 +1118,7 @@ impl Step for SessionStarted {
         _before: &Value,
     ) -> Result<Option<Value>, Failure> {
         let store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
-        let reported: Option<String> = store
-            .reader()
-            .query_row(
-                "SELECT session_id FROM sessions
-                 WHERE thread_id = ?1 AND harness_session_id IS NOT NULL
-                   AND state IN ('running','ended') AND attempt >= ?2
-                 ORDER BY attempt DESC LIMIT 1",
-                params![op.thread_id, min_attempt(op)],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(db("look for the session-start report"))?;
-        Ok(reported.map(|session_id| json!({ "session_id": session_id })))
+        reported(store.reader(), op)
     }
 
     fn undo(
@@ -1117,10 +1134,28 @@ impl Step for SessionStarted {
 
 /// Why the newest attempt can no longer report in, if it cannot: it
 /// failed, or its harness process is gone.
-fn launch_ended(cx: &Context<'_>, thread_id: &str) -> Result<Option<String>, Failure> {
-    let store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
-    let newest: Option<(String, Option<i64>, Option<i64>)> = store
-        .reader()
+/// The session that reported in for this operation's attempt, if any.
+fn reported(conn: &rusqlite::Connection, op: &OperationRow) -> Result<Option<Value>, Failure> {
+    let reported: Option<String> = conn
+        .query_row(
+            "SELECT session_id FROM sessions
+             WHERE thread_id = ?1 AND harness_session_id IS NOT NULL
+               AND state IN ('running','ended') AND attempt >= ?2
+             ORDER BY attempt DESC LIMIT 1",
+            params![op.thread_id, min_attempt(op)],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("look for the session-start report"))?;
+    Ok(reported.map(|session_id| json!({ "session_id": session_id })))
+}
+
+fn launch_ended_in(
+    cx: &Context<'_>,
+    conn: &rusqlite::Connection,
+    thread_id: &str,
+) -> Result<Option<String>, Failure> {
+    let newest: Option<(String, Option<i64>, Option<i64>)> = conn
         .query_row(
             "SELECT state, pid, start_time FROM sessions
              WHERE thread_id = ?1 ORDER BY attempt DESC LIMIT 1",
