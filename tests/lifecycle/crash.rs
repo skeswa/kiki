@@ -277,7 +277,7 @@ fn repair_settled(point: &str) {
     let state = w
         .home
         .rows("SELECT state FROM operations WHERE kind = 'repair'");
-    if point.starts_with("repair.check_still_true") {
+    if point.starts_with("repair.save") || point.starts_with("repair.check_still_true") {
         assert_eq!(state[0]["state"], "undone", "{point}");
         assert!(!folder.exists(), "{point}");
         w.kk(&["repair", "login", "--choose", "recreate"])
@@ -382,6 +382,8 @@ crash_tests!(RESTART_SETTLED, restart_settled, {
 });
 
 crash_tests!(REPAIR_SETTLED, repair_settled, {
+    repair_before_saving => "repair.save:before",
+    repair_after_saving => "repair.save:after",
     repair_before_looking_again => "repair.check_still_true:before",
     repair_after_looking_again => "repair.check_still_true:after",
     repair_before_applying => "repair.apply:before",
@@ -426,8 +428,10 @@ fn every_reachable_stop_point_has_a_crash_test() {
         [RESTART_SETTLED, RESTART_UNDOING].concat(),
         RESTART.steps(),
     );
-    // A restore and a repair are undone only when a step fails, which a
-    // crash does not cause; their forward points are each tested.
+    // A restore is undone only when a step fails, which a crash does not
+    // cause. A repair is undone after a crash before its change begins;
+    // `tests/recovery.rs` tests its undo points. Here, each forward point
+    // is tested.
     for (kind, tested) in [
         (&RESTORE as &dyn OperationKind, RESTORE_SETTLED.to_vec()),
         (&REPAIR, REPAIR_SETTLED.to_vec()),

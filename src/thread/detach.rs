@@ -46,6 +46,30 @@ pub fn detach(
 ) -> Result<Detached, Failure> {
     crate::caller::require_owner("kk detach")?;
     let thread_id = which::one(store, thread, cwd, "kk detach")?;
+    detach_thread(cx, store, thread_id, None, "owner")
+}
+
+/// Detaches a `diverged` child, as `kk repair <thread> --choose detach`
+/// does. `reason` is why it was diverged when repair showed it. Under the
+/// lock, the chain must still be diverged for that same reason, or
+/// nothing is done (exit code 4).
+pub(crate) fn detach_diverged(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    reason: &str,
+    actor: &str,
+) -> Result<Detached, Failure> {
+    detach_thread(cx, store, thread_id.to_string(), Some(reason), actor)
+}
+
+fn detach_thread(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: String,
+    diverged: Option<&str>,
+    actor: &str,
+) -> Result<Detached, Failure> {
     let row = view::row(store.reader(), &thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
     let Some(parent_id) = row.parent_id.clone() else {
@@ -80,7 +104,21 @@ pub fn detach(
             )
             .with_next(format!("kk repair {}", row.slug))
         })?;
-    if let Some(why) = &chain.diverged {
+    if chain.diverged.as_deref() != diverged
+        && let Some(expected) = diverged
+    {
+        return Err(Failure::new(
+            4,
+            "changed",
+            format!(
+                "{} is no longer diverged because {expected}, so nothing was done",
+                row.slug
+            ),
+        ));
+    }
+    if let Some(why) = &chain.diverged
+        && diverged.is_none()
+    {
         return Err(Failure::new(
             4,
             "diverged",
@@ -141,7 +179,7 @@ pub fn detach(
                 at: now,
                 repo_id: Some(&repo.repo_id),
                 thread_id: Some(&thread_id),
-                actor: "owner",
+                actor,
                 kind: "detached",
                 level: "silent",
                 detail: json!({
@@ -153,6 +191,13 @@ pub fn detach(
         )?;
         Ok(())
     })?;
+    // jj did not change, so catch-up would not read the chain again. Read
+    // it now, at the same jj operation, so the row stops saying `diverged`.
+    if diverged.is_some() {
+        let chains = chain::read_repo(cx, store.reader(), &repo.root_path, op, &repo.repo_id)?;
+        let now = cx.now();
+        store.write(|tx| chain::record(tx, &repo.repo_id, now, &chains).map(|_| ()))?;
+    }
     Ok(Detached {
         thread_id,
         repo,

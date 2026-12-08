@@ -421,7 +421,7 @@ fn point_at_repo(workspace: &Path, copy: &Path) -> Result<(), Failure> {
 }
 
 /// Makes a folder that only its owner may read, if it is missing.
-fn private_folder(path: &Path) -> Result<(), Failure> {
+pub(crate) fn private_folder(path: &Path) -> Result<(), Failure> {
     std::fs::create_dir_all(path)
         .and_then(|()| std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)))
         .map_err(|error| save_failed(path, error))
@@ -443,7 +443,7 @@ pub(crate) fn remove_folder(path: &Path) -> Result<(), Failure> {
 
 /// Copies one file or link, then checks that the copy reads the same
 /// (`05-cascade.md#saving-before-moving`, step 3).
-fn copy_checked(from: &Path, to: &Path) -> Result<(), Failure> {
+pub(crate) fn copy_checked(from: &Path, to: &Path) -> Result<(), Failure> {
     let entry = Entry::at(from).map_err(read_failed)?;
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(|error| save_failed(parent, error))?;
@@ -474,7 +474,7 @@ fn copy_checked(from: &Path, to: &Path) -> Result<(), Failure> {
 
 /// Copies a folder, file by file. At the top of a workspace, jj's and
 /// Git's own records (`.jj`, `.git`) are left out.
-fn copy_tree(from: &Path, to: &Path, top: bool) -> Result<(), Failure> {
+pub(crate) fn copy_tree(from: &Path, to: &Path, top: bool) -> Result<(), Failure> {
     std::fs::create_dir_all(to).map_err(|error| save_failed(to, error))?;
     let entries = std::fs::read_dir(from).map_err(read_failed_at(from))?;
     for entry in entries {

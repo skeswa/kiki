@@ -198,6 +198,10 @@ pub(crate) fn repair(
             text: listing(&found),
         });
     };
+    // Under --choose nothing was shown, so the repair looks only at what
+    // is true when it acts. Asked at a terminal, it also checks that the
+    // problem is still the one shown.
+    let mut shown = None;
     let choice = match choose {
         Some(choice) => choice.to_string(),
         None => {
@@ -221,12 +225,25 @@ pub(crate) fn repair(
                 });
             }
             match asker.choose(&listing(&found), &names)? {
-                Some(choice) => choice,
+                Some(choice) => {
+                    shown = found
+                        .iter()
+                        .find(|problem| problem.choices.iter().any(|c| c.name == choice))
+                        .map(|problem| problem.key.clone());
+                    choice
+                }
                 None => return Err(confirm::declined()),
             }
         }
     };
-    let applied = repair::apply(&cx, &mut store, &repos, &thread_id, &choice)?;
+    let applied = repair::apply(
+        &cx,
+        &mut store,
+        &repos,
+        &thread_id,
+        &choice,
+        shown.as_deref(),
+    )?;
     Ok(Output {
         json: json!({
             "problem": applied.problem.shape(),

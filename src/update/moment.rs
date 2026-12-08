@@ -436,7 +436,7 @@ pub fn next_quiet_end(conn: &rusqlite::Connection, now: i64) -> Result<Option<i6
 /// A short summary of every file in the folder: its path, kind, size,
 /// change time, and mode. jj's and Git's own records at the top are left
 /// out, because jj writes them when it only reads the folder.
-fn fingerprint(dir: &Path) -> String {
+pub(crate) fn fingerprint(dir: &Path) -> String {
     let mut hash = Sha1::new();
     let mut folders = vec![dir.to_path_buf()];
     let mut lines = Vec::new();

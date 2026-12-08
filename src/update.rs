@@ -347,7 +347,27 @@ fn keep_as_trash(
     plan: &Plan,
     now: i64,
 ) -> Result<(), Failure> {
-    let path = plan.recovery.to_string_lossy();
+    keep_folder_as_trash(
+        tx,
+        &op.repo_id,
+        &op.thread_id,
+        &plan.recovery,
+        plan.trash_days,
+        now,
+    )
+}
+
+/// Makes any recovery folder a `recovery` trash entry, kept for
+/// `trash_days`. Doing it twice is harmless.
+pub(crate) fn keep_folder_as_trash(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    thread_id: &str,
+    folder: &Path,
+    trash_days: u32,
+    now: i64,
+) -> Result<(), Failure> {
+    let path = folder.to_string_lossy();
     tx.execute(
         "INSERT INTO trash (entry_id, repo_id, thread_id, kind, original_path, trash_path,
            state, moved_at, delete_after, created_at)
@@ -355,11 +375,11 @@ fn keep_as_trash(
          ON CONFLICT (trash_path) DO NOTHING",
         params![
             new_id(),
-            op.repo_id,
-            op.thread_id,
+            repo_id,
+            thread_id,
             path,
             now,
-            now + i64::from(plan.trash_days) * crate::cleanup::trash::DAY_MS
+            now + i64::from(trash_days) * crate::cleanup::trash::DAY_MS
         ],
     )
     .map_err(db("keep the recovery copy"))?;

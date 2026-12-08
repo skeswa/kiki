@@ -11,7 +11,10 @@
 //! | reopening failed and left edits  | `adopt` the folder as active, or `leave`   |
 //! | the workspace folder is missing  | `restore`, `recreate`, or `close`          |
 //! | a trash entry has a late edit    | `restore-beside` the workspace, or `leave` |
-//! | the chain is diverged            | the jj commands to straighten it           |
+//! | the chain is diverged            | the jj commands to straighten it, or       |
+//! |                                  | `detach` a child from its parent           |
+//! | an update could not prove a file | `restore` the saved files in a new         |
+//! | (`recovery`)                     | revision, or `keep-<commit>` one copy      |
 //! | someone else moved the bookmark  | `put-back` on the finished tip, or `leave` |
 //! | the Rex server restarted         | `kk restart --all`                         |
 //! | two harness processes run        | `end-<attempt>` one of them, owner only    |
@@ -21,8 +24,9 @@
 //! Before it applies a choice, repair looks again. If the problem it
 //! showed is gone or changed, it stops with exit code 4. A choice that
 //! starts other work, such as a cleanup or a restore, runs it as that
-//! operation in the journal. Making a folder again is its own `repair`
-//! operation, with three steps: `check_still_true`, `apply`, and `prove`.
+//! operation in the journal. Making a folder again, and each recovery
+//! choice, is its own `repair` operation, with four steps: `save`,
+//! `check_still_true`, `apply`, and `prove` ([`recovery`]).
 //!
 //! An agent may take only the choices that discard nothing, and only for
 //! threads in its reach. The rest are the owner's
@@ -43,6 +47,8 @@ use crate::failure::Failure;
 use crate::operations::locks::Held;
 use crate::operations::{self, Context, Mode, OperationKind, OperationRow, Outcome, Point, Step};
 use crate::store::{Event, Store, record_event};
+
+mod recovery;
 
 /// One problem, and what may be done about it.
 #[derive(Debug, Clone)]
@@ -280,16 +286,36 @@ pub fn problems(
             }
             _ => {}
         }
+        if matches!(row.lifecycle.as_str(), "active" | "proposed")
+            && present
+            && let Some(rec) = recovery::look(cx, conn, row)?
+        {
+            found.push(recovery::problem(&rec, row));
+        }
         if let Some(why) = &row.diverged
             && !matches!(row.lifecycle.as_str(), "closed" | "failed")
         {
+            // Detaching makes the parent's revisions below the child its
+            // own, which settles only a child that sits on work its parent
+            // never finished (`03-threads.md#detaching`). The other
+            // reasons need jj.
+            let mut choices = Vec::new();
+            if row.parent_id.is_some() && why.contains("which was never finished there") {
+                choices.push(Choice {
+                    name: "detach".to_string(),
+                    text: "make it independent of its parent, keeping every revision".to_string(),
+                    // `kk detach` is the owner's command
+                    // (`09-commands.md#kk-detach`).
+                    owner_only: true,
+                });
+            }
             found.push(Problem {
-                key: format!("diverged:{}", row.thread_id),
+                key: format!("diverged:{}:{why}", row.thread_id),
                 kind: "diverged",
                 thread_id: Some(row.thread_id.clone()),
                 thread_name: Some(row.slug.clone()),
                 what: format!("its chain is diverged: {why}"),
-                choices: Vec::new(),
+                choices,
                 advice: vec![
                     format!(
                         "look:  jj log -r '{}::{}@'",
@@ -438,12 +464,47 @@ pub struct Applied {
 }
 
 /// Applies `choice` to the problem of `thread_id` that offers it.
+///
+/// `shown` is the key of the problem the person was shown, if they were
+/// shown one. If the problem has changed since, nothing is done, and the
+/// refusal (code 4) lists the problems as they are now.
 pub fn apply(
     cx: &Context<'_>,
     store: &mut Store,
     repos: &[Repo],
     thread_id: &str,
     choice: &str,
+    shown: Option<&str>,
+) -> Result<Applied, Failure> {
+    apply_once(cx, store, repos, thread_id, choice, shown).map_err(|failure| {
+        if failure.code != 4 || !matches!(failure.reason, "changed" | "no_such_choice") {
+            return failure;
+        }
+        let now = problems(cx, store, repos, Some(thread_id))
+            .map(|found| {
+                found
+                    .iter()
+                    .map(Problem::text)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        let message = if now.is_empty() {
+            format!("{}; no problem is left", failure.message)
+        } else {
+            format!("{}. Now:\n{now}", failure.message)
+        };
+        Failure::new(4, failure.reason, message).with_next("kk repair")
+    })
+}
+
+fn apply_once(
+    cx: &Context<'_>,
+    store: &mut Store,
+    repos: &[Repo],
+    thread_id: &str,
+    choice: &str,
+    shown: Option<&str>,
 ) -> Result<Applied, Failure> {
     let agent = std::env::var("KIKI_THREAD")
         .ok()
@@ -470,14 +531,20 @@ pub fn apply(
             4,
             "no_such_choice",
             format!("no problem of this thread offers {choice} now; it may be gone or changed"),
-        )
-        .with_next("kk repair"));
+        ));
     };
     if picked.owner_only && agent.is_some() {
         return Err(Failure::new(
             3,
             "owner_only",
             format!("only the owner may choose {choice}, because it may discard something"),
+        ));
+    }
+    if shown.is_some_and(|key| key != problem.key) {
+        return Err(Failure::new(
+            4,
+            "changed",
+            "what kk repair showed is no longer true, so nothing was done",
         ));
     }
     let actor = super::create::caller_name();
@@ -535,6 +602,26 @@ pub fn apply(
         ("two_harnesses" | "agent_outlived_server", name) if name.starts_with("end") => {
             let session_id = session_for(&problem, name)?;
             end_one(cx, store, thread_id, &session_id, &problem.key, &actor)?
+        }
+        ("recovery", name) => {
+            let row = row(store, thread_id)?;
+            recovery::apply(cx, store, &row, &problem, name, &actor)?
+        }
+        ("diverged", "detach") => {
+            let reason = problem
+                .key
+                .splitn(3, ':')
+                .nth(2)
+                .unwrap_or_default()
+                .to_string();
+            let detached = super::detach::detach_diverged(cx, store, thread_id, &reason, &actor)?;
+            format!(
+                "it no longer has a parent; its base is trunk {}, and it keeps {} revision(s) \
+                 from {}",
+                chain::short(&detached.base),
+                detached.taken_over,
+                detached.from
+            )
         }
         ("bookmark_moved", "put-back") => put_back(cx, store, thread_id, &problem.key, &actor)?,
         ("bookmark_moved", "leave") => {
@@ -1035,12 +1122,14 @@ fn recreate(
 }
 
 /// The `repair` operation: one choice that is not itself another
-/// operation. Only `recreate` is one so far.
+/// operation. Making a missing folder again is one, and so is each
+/// recovery choice ([`recovery`]). The plan says which, and each step
+/// below hands the work to that choice's own step.
 pub struct Repair;
 
 pub static REPAIR: Repair = Repair;
 
-const STEPS: &[&str] = &["check_still_true", "apply", "prove"];
+const STEPS: &[&str] = &["save", "check_still_true", "apply", "prove"];
 
 impl OperationKind for Repair {
     fn name(&self) -> &'static str {
@@ -1057,14 +1146,18 @@ impl OperationKind for Repair {
 
     fn step(&self, name: &str) -> Option<&'static dyn Step> {
         match name {
-            "check_still_true" => Some(&StillTrue),
-            "apply" => Some(&Recreate),
-            "prove" => Some(&Prove),
+            "save" => Some(&SAVE),
+            "check_still_true" => Some(&CHECK),
+            "apply" => Some(&APPLY),
+            "prove" => Some(&PROVE),
             _ => None,
         }
     }
 
     fn finish(&self, tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failure> {
+        if recovery::is_recovery(op) {
+            recovery::finish(tx, op, now)?;
+        }
         record_event(
             tx,
             &Event {
@@ -1080,12 +1173,146 @@ impl OperationKind for Repair {
         Ok(())
     }
 
-    fn undone(&self, _tx: &Transaction<'_>, _op: &OperationRow, _now: i64) -> Result<(), Failure> {
+    fn undone(&self, tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failure> {
+        if recovery::is_recovery(op) {
+            recovery::undone(tx, op, now)?;
+        }
+        Ok(())
+    }
+
+    /// A recovery choice changes the thread's files, so after a crash it
+    /// waits for a safe moment. Making a folder again changes no file
+    /// that anyone uses.
+    fn holds_back(
+        &self,
+        cx: &Context<'_>,
+        store: &mut Store,
+        op: &OperationRow,
+    ) -> Result<Option<String>, Failure> {
+        if recovery::is_recovery(op) {
+            return recovery::holds_back(cx, store, op);
+        }
+        Ok(None)
+    }
+}
+
+/// One step of the `repair` operation: the recovery choice's step, or the
+/// one that makes a missing folder again.
+struct ByChoice {
+    recovery: &'static dyn Step,
+    recreate: &'static dyn Step,
+    repo_lock: bool,
+}
+
+impl ByChoice {
+    fn pick(&self, op: &OperationRow) -> &'static dyn Step {
+        if recovery::is_recovery(op) {
+            self.recovery
+        } else {
+            self.recreate
+        }
+    }
+}
+
+static SAVE: ByChoice = ByChoice {
+    recovery: &recovery::Save,
+    recreate: &NothingToSave,
+    repo_lock: true,
+};
+static CHECK: ByChoice = ByChoice {
+    recovery: &recovery::StillTrue,
+    recreate: &StillTrue,
+    repo_lock: false,
+};
+static APPLY: ByChoice = ByChoice {
+    recovery: &recovery::Apply,
+    recreate: &Recreate,
+    repo_lock: true,
+};
+static PROVE: ByChoice = ByChoice {
+    recovery: &recovery::Prove,
+    recreate: &Prove,
+    repo_lock: true,
+};
+
+impl Step for ByChoice {
+    fn needs_repo_lock(&self) -> bool {
+        self.repo_lock
+    }
+
+    fn before(&self, cx: &Context<'_>, op: &OperationRow) -> Result<Value, Failure> {
+        self.pick(op).before(cx, op)
+    }
+
+    fn run(
+        &self,
+        cx: &Context<'_>,
+        op: &OperationRow,
+        before: &Value,
+        locks: &[RawFd],
+    ) -> Result<Value, Failure> {
+        self.pick(op).run(cx, op, before, locks)
+    }
+
+    fn check(
+        &self,
+        cx: &Context<'_>,
+        op: &OperationRow,
+        before: &Value,
+    ) -> Result<Option<Value>, Failure> {
+        self.pick(op).check(cx, op, before)
+    }
+
+    fn undo(
+        &self,
+        cx: &Context<'_>,
+        op: &OperationRow,
+        before: &Value,
+        locks: &[RawFd],
+    ) -> Result<(), Failure> {
+        self.pick(op).undo(cx, op, before, locks)
+    }
+}
+
+/// A missing folder has nothing to save.
+struct NothingToSave;
+
+impl Step for NothingToSave {
+    fn needs_repo_lock(&self) -> bool {
+        false
+    }
+
+    fn run(
+        &self,
+        _cx: &Context<'_>,
+        _op: &OperationRow,
+        _before: &Value,
+        _locks: &[RawFd],
+    ) -> Result<Value, Failure> {
+        Ok(json!({}))
+    }
+
+    fn check(
+        &self,
+        _cx: &Context<'_>,
+        _op: &OperationRow,
+        _before: &Value,
+    ) -> Result<Option<Value>, Failure> {
+        Ok(Some(json!({})))
+    }
+
+    fn undo(
+        &self,
+        _cx: &Context<'_>,
+        _op: &OperationRow,
+        _before: &Value,
+        _locks: &[RawFd],
+    ) -> Result<(), Failure> {
         Ok(())
     }
 }
 
-/// Step 1: the folder is still missing.
+/// Step 2: the folder is still missing.
 struct StillTrue;
 
 impl Step for StillTrue {
@@ -1130,7 +1357,7 @@ impl Step for StillTrue {
     }
 }
 
-/// Step 2: forget the workspace and add it again at the last working
+/// Step 3: forget the workspace and add it again at the last working
 /// revision. jj keeps that revision, so the new `@` sits on it.
 struct Recreate;
 
@@ -1234,7 +1461,7 @@ impl Step for Recreate {
     }
 }
 
-/// Step 3: proves the folder and the workspace are there.
+/// Step 4: proves the folder and the workspace are there.
 struct Prove;
 
 impl Step for Prove {
