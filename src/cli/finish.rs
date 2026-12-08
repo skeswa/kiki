@@ -7,7 +7,7 @@ use super::threads::{one_view, short};
 use super::{Output, Started, begin};
 use crate::failure::Failure;
 use crate::outside::Outside;
-use crate::thread::{detach, done, sync};
+use crate::thread::{detach, done, done_request, sync};
 
 /// `kk done -m <text>`: finishes the working revision.
 pub(crate) fn done(
@@ -15,7 +15,13 @@ pub(crate) fn done(
     thread: Option<&str>,
     message: &str,
 ) -> Result<Output, Failure> {
-    let Started { cx, mut store, cwd } = begin(outside)?;
+    let Started { cx, mut store, cwd } = match begin(outside) {
+        Ok(started) => started,
+        Err(failure) if done_request::cannot_write(&failure) && !message.trim().is_empty() => {
+            return requested(&failure, message);
+        }
+        Err(failure) => return Err(failure),
+    };
     let finished = done::done(&cx, &mut store, &cwd, thread, message)?;
     super::warn(&finished.warnings);
     let (_, view) = one_view(&cx, store.reader(), &finished.thread_id)?;
@@ -50,6 +56,22 @@ pub(crate) fn done(
     Ok(Output {
         json,
         text: lines.join("\n"),
+    })
+}
+
+/// An agent's `kk done` that could not write kiki's state, as inside
+/// Codex's sandbox, leaves a request for the `Stop` hook.
+fn requested(failure: &Failure, message: &str) -> Result<Output, Failure> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
+    let file = done_request::leave(&cwd, message)?;
+    Ok(Output {
+        json: json!({ "requested": true, "file": file, "why": failure.message }),
+        text: format!(
+            "kiki cannot write its state from here ({}), so it left the request in {}. \
+             Kiki finishes the work when this turn ends.",
+            failure.message,
+            file.display()
+        ),
     })
 }
 

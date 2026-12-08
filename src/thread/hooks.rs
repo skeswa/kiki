@@ -373,6 +373,15 @@ pub fn update_now(cx: &Context<'_>, store: &mut Store, recorded: Recorded) -> An
     // the turn goes on, so the update waits for the `Stop` that ends it
     // (`docs/reference/book/05-cascade.md#notes`).
     let ends_turn = found.chance == Some(Chance::Stop);
+    // A `kk done` that the sandbox stopped left a request to finish the
+    // work now (`03-threads.md#finishing-work`). A failure is a loud
+    // event, and the ask below still sees the unfinished work.
+    if ends_turn
+        && let Some(Ok(finished)) =
+            super::done_request::carry_out(cx, store, &found.thread_id, &found.workspace)
+    {
+        let _ = super::done_request::exclude(&finished.repo.root_path);
+    }
     let decision = match ends_turn {
         true => ask::at_stop(cx, store, turn).unwrap_or_default(),
         false => ask::Decision::default(),

@@ -904,6 +904,9 @@ impl Step for AddWorkspace {
         if folder.symlink_metadata().is_ok() {
             to_trash(cx, op, &folder)?;
         }
+        // Inside a sandbox, `kk done` may leave a request file in the
+        // folder; the exclude file keeps it out of commits.
+        super::done_request::exclude(&op.root_path)?;
         cx.outside
             .jj
             .run(

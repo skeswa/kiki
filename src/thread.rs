@@ -19,6 +19,7 @@ pub mod close;
 pub mod create;
 pub mod detach;
 pub mod done;
+pub mod done_request;
 pub mod ending;
 pub mod hooks;
 pub mod launch;

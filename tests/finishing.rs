@@ -401,3 +401,76 @@ fn a_stop_hook_killed_while_it_asks_asks_again_at_the_next_stop() {
         assert_eq!(w.status(&tests)["outcome"], "blocked", "{point}");
     }
 }
+
+/// Sets a file or folder's permission bits.
+fn set_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Codex's sandbox lets an agent write only in its own folder
+/// (`13-architecture/harness-adapter.md#finishing-work-in-the-sandbox`).
+/// The test plays it by making kiki's state folder read-only for the one
+/// `kk done` call. The command leaves a request file, and the `Stop` hook,
+/// which runs outside the sandbox, carries it out. The request file is in
+/// no commit.
+#[test]
+fn in_a_sandbox_kk_done_leaves_a_request_that_the_stop_hook_carries_out() {
+    let w = world();
+    let tests = w.helper();
+    let agent = w.home.live_agent(&tests, "codex");
+    std::fs::write(tests.workspace.join("cart.rs"), "fn cart() {}\n").unwrap();
+
+    let state = w.home.state_dir();
+    let db = state.join("state.db");
+    set_mode(&db, 0o444);
+    set_mode(&state, 0o555);
+    let run = w.home.kk_env(
+        &tests.workspace,
+        &["done", "-m", "Add the cart"],
+        &[("KIKI_THREAD", &tests.id)],
+    );
+    set_mode(&state, 0o755);
+    set_mode(&db, 0o644);
+    run.expect_ok();
+    assert!(run.stdout.contains("when this turn ends"), "{}", run.stdout);
+    let request = tests.workspace.join(".kk-request.json");
+    assert!(request.is_file());
+
+    let run = stop(&w.home, &agent, false);
+    run.expect_ok();
+    assert!(!request.exists());
+    // The work is finished, so the hook did not ask for it.
+    assert!(!run.stdout.contains("kk done -m"), "{}", run.stdout);
+    let finished = w.home.jj(
+        &tests.workspace,
+        &["log", "--no-graph", "-r", "@-", "-T", "description"],
+    );
+    assert_eq!(finished.trim(), "Add the cart");
+    let files = w.home.jj(&tests.workspace, &["file", "list", "-r", "@-"]);
+    assert!(files.contains("cart.rs"), "{files}");
+    assert!(!files.contains(".kk-request"), "{files}");
+    let exclude = std::fs::read_to_string(w.repo.join(".git/info/exclude")).unwrap();
+    assert!(exclude.contains("/.kk-request.json*"), "{exclude}");
+    assert_eq!(w.home.events_of("done_request").len(), 1);
+}
+
+/// Outside a sandbox, the owner's `kk done` that cannot write is an
+/// error, not a request.
+#[test]
+fn the_owners_kk_done_that_cannot_write_leaves_no_request() {
+    let w = world();
+    let tests = w.helper();
+    std::fs::write(tests.workspace.join("cart.rs"), "fn cart() {}\n").unwrap();
+    let state = w.home.state_dir();
+    let db = state.join("state.db");
+    set_mode(&db, 0o444);
+    set_mode(&state, 0o555);
+    let run = w
+        .home
+        .kk_in(&tests.workspace, &["done", "-m", "Add the cart"]);
+    set_mode(&state, 0o755);
+    set_mode(&db, 0o644);
+    assert_ne!(run.code, Some(0), "{run:?}");
+    assert!(!tests.workspace.join(".kk-request.json").exists());
+}
