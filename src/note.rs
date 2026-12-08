@@ -310,6 +310,87 @@ pub fn given(store: &mut Store, ids: &[String], session_id: &str, now: i64) -> R
     })
 }
 
+/// The notes that kiki already continued a turn of this session for, at a
+/// `Stop`. Each `turn_continued` event lists them ([`take`]).
+pub fn continued_for(
+    conn: &rusqlite::Connection,
+    thread_id: &str,
+    session_id: &str,
+) -> Result<std::collections::HashSet<String>, Failure> {
+    let mut statement = conn
+        .prepare(
+            "SELECT DISTINCT n.value FROM events e, json_each(e.detail, '$.notes') n
+             WHERE e.thread_id = ?1 AND e.kind = 'turn_continued'
+               AND json_extract(e.detail, '$.session_id') = ?2",
+        )
+        .map_err(db("read the continued turns"))?;
+    let ids = statement
+        .query_map(params![thread_id, session_id], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(db("read the continued turns"))?
+        .collect::<Result<_, _>>()
+        .map_err(db("read the continued turns"))?;
+    Ok(ids)
+}
+
+/// Gives up on notes that kiki already continued a turn for, when the
+/// agent stopped again and they still show as not seen (D-0033). Kiki
+/// continues a turn at most once for them, so the two `Stop` hooks never
+/// pass the turn back and forth forever. Each note gets a loud
+/// `delivery_failed`, which sends a notification, and `kk status` still
+/// counts it.
+pub fn abandon(
+    store: &mut Store,
+    target: Target<'_>,
+    ids: &[String],
+    now: i64,
+) -> Result<(), Failure> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    store.write(|tx| {
+        for id in ids {
+            let found: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT kind, attempts FROM notes
+                     WHERE note_id = ?1 AND seen_at IS NULL AND gave_up_at IS NULL",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .ok();
+            let Some((kind, attempts)) = found else {
+                continue;
+            };
+            tx.execute(
+                "UPDATE notes SET gave_up_at = ?2 WHERE note_id = ?1",
+                params![id, now],
+            )
+            .map_err(db("give up on a note"))?;
+            record_event(
+                tx,
+                &Event {
+                    at: now,
+                    repo_id: Some(target.repo_id),
+                    thread_id: Some(target.thread_id),
+                    actor: "kiki",
+                    kind: "delivery_failed",
+                    level: "loud",
+                    detail: json!({
+                        "note_id": id,
+                        "kind": kind,
+                        "attempts": attempts,
+                        "session_id": target.session_id,
+                        "why": "the agent stopped again after a continued turn, and the note \
+                                still shows as not seen",
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    })
+}
+
 /// Records that a command's output was this note, as `kk sync` prints the
 /// note of the update it ran. The agent that ran it reads the output as it
 /// would read a hook's, so the note counts as given to its session.

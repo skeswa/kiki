@@ -19,7 +19,7 @@
 //!   Codex turns kiki's answer into a new prompt, so a fresh key there
 //!   would ask without end.
 //! - A crash between taking the note and printing it leaves it ungiven.
-//!   The next `Stop` gives it again (provisional answer to issue #5).
+//!   The next `Stop` gives it again (D-0033).
 //!
 //! The ask lives in `threads.result` too: `prompt` is the prompt's key and
 //! `asked_at` the time of the open ask. While it is open, and for at most

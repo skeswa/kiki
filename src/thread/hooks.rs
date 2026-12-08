@@ -84,9 +84,13 @@ struct Found {
     /// about an update that a crash cut short.
     before: Vec<String>,
     /// At `Stop`: notes that waited before this hook, which the agent
-    /// should have had during the turn. A crash kept them back
-    /// (provisional answer to issue #5).
+    /// should have had during the turn. A crash kept them back. Kiki
+    /// continues the turn for them (D-0033).
     missed: Vec<String>,
+    /// At a `Stop` that ends a continued turn: notes that kiki already
+    /// continued a turn for, which still show as not seen. Kiki gives up
+    /// on them instead of continuing again (D-0033).
+    abandoned: Vec<String>,
 }
 
 /// What a hook prints, and the notes in it. The caller marks the notes as
@@ -217,7 +221,7 @@ pub fn record(
         before.insert(0, session_start_text(&live));
     }
     // What waited before this `Stop`, and before any update it runs.
-    let missed = match chance {
+    let missed: Vec<String> = match chance {
         Some(Chance::Stop) => note::waiting(store, &thread_id, &live.session_id, Chance::Stop)?
             .into_iter()
             // An ask to finish is decided afresh at each `Stop`
@@ -230,6 +234,24 @@ pub fn record(
             .map(|waiting| waiting.note_id)
             .collect(),
         _ => Vec::new(),
+    };
+    // At most one continuation for each `Stop` (D-0033). `stop_hook_active`
+    // says this turn was already continued. Then a missed note is not
+    // given here. One that kiki already continued a turn for is given up,
+    // loudly. Any other waits for the next prompt. Without this cap, two
+    // hooks could pass the turn back and forth like a ball, forever.
+    let (missed, abandoned) = match event.kind {
+        HookKind::Stopped {
+            continued: true, ..
+        } => {
+            let before = note::continued_for(store.reader(), &thread_id, &live.session_id)?;
+            let abandoned = missed
+                .into_iter()
+                .filter(|id| before.contains(id))
+                .collect();
+            (Vec::new(), abandoned)
+        }
+        _ => (missed, Vec::new()),
     };
     let output = match before.is_empty() {
         true => HookOutput::default(),
@@ -249,6 +271,7 @@ pub fn record(
             chance,
             before,
             missed,
+            abandoned,
         }),
     })
 }
@@ -346,7 +369,9 @@ fn safe_moment(
 /// | `Stop`                       | conflicts, an ask to finish, and notes a crash kept back |
 ///
 /// Text at `Stop` continues the turn, so an ordinary update note from this
-/// `Stop` waits for the next prompt. An ask to finish comes first and
+/// `Stop` waits for the next prompt. A note a crash kept back continues a
+/// turn at most once: at the `Stop` of a continued turn it is not given
+/// again (D-0033). An ask to finish comes first and
 /// leaves the update waiting ([`super::ask`]).
 ///
 /// A hook never fails because of this: on any error the agent goes on,
@@ -404,6 +429,18 @@ pub fn update_now(cx: &Context<'_>, store: &mut Store, recorded: Recorded) -> An
     {
         let _ = crate::arrive::fold_into(cx, store, &found.thread_id, Some(moment), false);
     }
+    // Give up on notes that a continued turn did not get across, before
+    // choosing what this hook gives, so none of them goes out again.
+    let _ = note::abandon(
+        store,
+        note::Target {
+            repo_id: &found.repo_id,
+            thread_id: &found.thread_id,
+            session_id: &found.session_id,
+        },
+        &found.abandoned,
+        cx.now(),
+    );
     // An update's note is stored with its result. A crash here leaves it
     // ungiven, and the next chance gives it.
     cx.stop("note.take:before");

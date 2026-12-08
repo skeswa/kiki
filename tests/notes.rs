@@ -337,12 +337,77 @@ fn a_hook_killed_after_its_update_loses_nothing_and_stop_gives_the_note() {
     assert_eq!(w.notes()[0]["attempts"], 0);
 
     // The agent never had it, so the end of the turn gives it and
-    // continues the turn (provisional answer to issue #5).
+    // continues the turn (D-0033).
     let note = context(&stop(&w.home, &agent, false)).expect("the note at Stop");
     assert!(note.contains(&format!("to auth {}", &a2[..8])), "{note}");
     assert_eq!(turn(&w.home, &agent), "working");
     assert_eq!(context(&stop(&w.home, &agent, true)), None);
     assert_eq!(w.notes()[0]["seen"], 1);
+}
+
+#[test]
+fn a_note_continues_a_turn_at_most_once_and_then_the_owner_is_told() {
+    let w = world();
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(context(&prompt(&w.home, &agent)), None);
+    w.home.finish(&w.auth, "a2.txt", "A2");
+
+    // A batch hook moves the files and dies before it takes the note.
+    w.home.stop_at("note.take:before");
+    let killed = batch(&w.home, &agent);
+    assert_eq!(killed.signal, Some(libc::SIGKILL), "{killed:?}");
+
+    // The `Stop` hook continues the turn with the note, prints it, and
+    // dies before it records that it did.
+    w.home.stop_at("note.give:after");
+    let printed = stop(&w.home, &agent, false);
+    assert_eq!(printed.signal, Some(libc::SIGKILL), "{printed:?}");
+    assert!(printed.stdout.contains("[kiki note"), "{printed:?}");
+    assert_eq!(w.home.events_of("turn_continued").len(), 1);
+
+    // The agent stops again, and the note still shows as not seen. Kiki
+    // does not continue the turn a second time: it gives up on the note
+    // and tells the owner loudly (D-0033).
+    assert_eq!(context(&stop(&w.home, &agent, true)), None);
+    assert_eq!(turn(&w.home, &agent), "finished");
+    assert_eq!(w.home.events_of("turn_continued").len(), 1);
+    let row = &w.notes()[0];
+    assert_eq!(
+        (row["seen"].clone(), row["gave_up"].clone()),
+        (json!(0), json!(1))
+    );
+    let failed = w.home.events_of("delivery_failed");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["level"], "loud");
+    let detail: Value = serde_json::from_str(failed[0]["detail"].as_str().unwrap()).unwrap();
+    assert!(
+        detail["why"].as_str().unwrap().contains("stopped again"),
+        "{detail}"
+    );
+
+    // Another continued `Stop` says nothing and raises nothing more.
+    assert_eq!(context(&stop(&w.home, &agent, true)), None);
+    assert_eq!(w.home.events_of("delivery_failed").len(), 1);
+}
+
+#[test]
+fn a_missed_note_at_a_turn_another_hook_continued_waits_for_the_next_prompt() {
+    let w = world();
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(context(&prompt(&w.home, &agent)), None);
+    let a2 = w.home.finish(&w.auth, "a2.txt", "A2");
+    w.home.stop_at("note.take:before");
+    let killed = batch(&w.home, &agent);
+    assert_eq!(killed.signal, Some(libc::SIGKILL), "{killed:?}");
+
+    // Another program's `Stop` hook already continued this turn, so kiki
+    // does not continue it again. Kiki never tried this note at a `Stop`,
+    // so it does not give up on it either.
+    assert_eq!(context(&stop(&w.home, &agent, true)), None);
+    assert!(w.home.events_of("turn_continued").is_empty());
+    assert!(w.home.events_of("delivery_failed").is_empty());
+    let note = context(&prompt(&w.home, &agent)).expect("the note");
+    assert!(note.contains(&format!("to auth {}", &a2[..8])), "{note}");
 }
 
 #[test]
