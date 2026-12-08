@@ -336,14 +336,15 @@ impl Tui<'_> {
             }
             Key::Char('o') => {
                 if let Some((id, _)) = self.target() {
-                    let result = cli::lifecycle::reopen(self.outside, &id, false);
+                    let result =
+                        cli::lifecycle::resume(self.outside, Some(&id), false, None, false);
                     self.finish(result);
                 }
             }
             Key::Char('s') => {
                 if let Some((id, _)) = self.target() {
                     let result =
-                        cli::lifecycle::restart(self.outside, Some(&id), false, None, false);
+                        cli::lifecycle::resume(self.outside, Some(&id), false, None, false);
                     self.finish(result);
                 }
             }

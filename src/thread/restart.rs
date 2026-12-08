@@ -1,4 +1,4 @@
-//! Restarting an agent: `kk restart`. See
+//! Restarting an agent: `kk resume`. See
 //! `docs/reference/book/03-threads.md#restarting-an-agent`.
 //!
 //! The steps, in the operations journal:
@@ -46,7 +46,7 @@ pub struct Restarted {
     pub warnings: Vec<String>,
 }
 
-/// Restarts one thread's agent, as `kk restart <thread>` does.
+/// Restarts one thread's agent, as `kk resume <thread>` does.
 pub fn restart(
     cx: &Context<'_>,
     store: &mut Store,
@@ -55,9 +55,9 @@ pub fn restart(
     account: Option<&str>,
     over_limit: bool,
 ) -> Result<Restarted, Failure> {
-    let thread_id = which::one(store, word, cwd, "kk restart")?;
+    let thread_id = which::one(store, word, cwd, "kk resume")?;
     crate::caller::require_owner_flag(over_limit, "--over-limit")?;
-    crate::caller::require_descendant(store, &thread_id, "kk restart")?;
+    crate::caller::require_descendant(store, &thread_id, "kk resume")?;
     check(cx, store, &thread_id, over_limit)?;
     one(cx, store, &thread_id, account, over_limit, Why::Asked)
 }
@@ -65,7 +65,7 @@ pub fn restart(
 /// Why a restart runs.
 #[derive(Debug, Clone, Copy)]
 enum Why<'a> {
-    /// Someone ran `kk restart`.
+    /// Someone ran `kk resume`.
     Asked,
     /// A wake that its harness's own route could not deliver, or a
     /// handoff to another account after a usage limit. The new run
@@ -136,7 +136,7 @@ pub fn passing(failure: &Failure) -> bool {
     ) || failure.message.contains(STARTED_A_TURN)
 }
 
-/// What `kk restart --all` did: those restarted, those left at the cap,
+/// What `kk resume --all` did: those restarted, those left at the cap,
 /// and those that failed, with why.
 #[derive(Debug, Clone, Default)]
 pub struct All {
@@ -153,7 +153,7 @@ pub fn restart_all(
     account: Option<&str>,
     over_limit: bool,
 ) -> Result<All, Failure> {
-    crate::caller::require_owner("kk restart --all")?;
+    crate::caller::require_owner("kk resume --all")?;
     let candidates: Vec<(String, String)> = {
         let conn = store.reader();
         let mut statement = conn

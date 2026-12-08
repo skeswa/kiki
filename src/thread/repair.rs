@@ -16,7 +16,7 @@
 //! | an update could not prove a file | `restore` the saved files in a new         |
 //! | (`recovery`)                     | revision, or `keep-<commit>` one copy      |
 //! | someone else moved the bookmark  | `put-back` on the finished tip, or `leave` |
-//! | the Rex server restarted         | `kk restart --all`                         |
+//! | the Rex server restarted         | `kk resume --all`                         |
 //! | two harness processes run        | `end-<attempt>` one of them, owner only    |
 //! | a harness outlived its server    | `end` it, owner only                       |
 //! | the Rex server is not usable     | advice: check it, or start a new one       |
@@ -228,7 +228,7 @@ pub fn problems(
                 choices: vec![
                     Choice {
                         name: "adopt".to_string(),
-                        text: "make it an active thread; kk restart starts its agent".to_string(),
+                        text: "make it an active thread; kk resume starts its agent".to_string(),
                         owner_only: false,
                     },
                     Choice {
@@ -439,7 +439,7 @@ pub fn problems(
                 ),
                 "try again: any command that needs a terminal, such as kk switch, checks it again"
                     .to_string(),
-                "start a new one: end that program yourself; the next kk new or kk restart \
+                "start a new one: end that program yourself; the next kk new or kk resume \
                  starts kiki's own"
                     .to_string(),
             ],
@@ -457,7 +457,7 @@ pub fn problems(
                 thread_name: None,
                 what: format!("the Rex server restarted, and {ended} agent(s) ended with it"),
                 choices: Vec::new(),
-                advice: vec!["kk restart --all".to_string()],
+                advice: vec!["kk resume --all".to_string()],
             });
         }
     }
@@ -588,7 +588,7 @@ fn apply_once(
         }
         ("creation_failed", "adopt") => {
             adopt(cx, store, thread_id, "failed", None, &actor, &problem.key)?;
-            "it is active; start its agent with kk restart".to_string()
+            "it is active; start its agent with kk resume".to_string()
         }
         ("reopen_left_edits", "adopt") => {
             let plan = last_plan(store, thread_id, "reopen")?;
@@ -601,7 +601,7 @@ fn apply_once(
                 &actor,
                 &problem.key,
             )?;
-            "it is active with the folder it had; start its agent with kk restart".to_string()
+            "it is active with the folder it had; start its agent with kk resume".to_string()
         }
         ("reopen_left_edits" | "trash_late_edit", "leave") => {
             leave(cx, store, thread_id, &problem.key, &actor)?;

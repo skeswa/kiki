@@ -142,7 +142,7 @@ The lookup is the one network call that is on by default. It is read-only, and k
 | `[harness.codex] args`           | list of text | `[]`          | Extra arguments for it                                                                                                                           |
 | `[harness.codex] accounts`       | list of text | `["default"]` | The accounts that Codex threads may run under                                                                                                    |
 
-They apply at the next launch, for example [`kk restart`](09-commands.md#kk-restart). Do not set a permission mode in `args`. Kiki refuses arguments that it knows set one, so that `unchecked` cannot become a default by the back door.
+They apply at the next launch, for example [`kk resume`](09-commands.md#kk-resume). Do not set a permission mode in `args`. Kiki refuses arguments that it knows set one, so that `unchecked` cannot become a default by the back door.
 
 ## Accounts
 

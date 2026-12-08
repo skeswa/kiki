@@ -302,7 +302,7 @@ fn attention_line(item: &Item, now: i64) -> AttentionModel {
             "·",
             format!("Rex restarted, {}", about.unwrap_or("agents stopped")),
             "Rex restarted",
-            "kk restart --all",
+            "kk resume --all",
         ),
         ("rex_server_bad", _) => ("!", "Rex server".to_string(), "Rex server", "kk repair"),
         ("operation_stuck", _) => ("!", "stuck operation".to_string(), "stuck", "f: repair"),

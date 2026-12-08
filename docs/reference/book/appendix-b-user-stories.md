@@ -105,8 +105,8 @@ Nothing is built. "I" is the [owner](appendix-a-glossary.md#owner), one develope
 
 ## Coming back
 
-73. I want [`kk reopen`](09-commands.md#kk-reopen) to restore a closed [thread](appendix-a-glossary.md#thread)'s files and conversation, so that parking a thread is cheap. A [landed](appendix-a-glossary.md#land) thread reopens on current [trunk](appendix-a-glossary.md#ext-trunk), and a [folded](appendix-a-glossary.md#fold) one on its parent's tip.
-74. I want [`kk restart --all`](09-commands.md#kk-restart) after crashes or a reboot to resume the same conversations, so that a bad night costs minutes.
+73. I want [`kk resume`](09-commands.md#kk-resume) to restore a closed [thread](appendix-a-glossary.md#thread)'s files and conversation, so that parking a thread is cheap. A [landed](appendix-a-glossary.md#land) thread reopens on current [trunk](appendix-a-glossary.md#ext-trunk), and a [folded](appendix-a-glossary.md#fold) one on its parent's tip.
+74. I want [`kk resume --all`](09-commands.md#kk-resume) after crashes or a reboot to resume the same conversations, so that a bad night costs minutes.
 75. I want any [`kk`](09-commands.md#kk) command to finish or undo what a crash interrupted, so that there is no special rescue mode. See [One recovery path](02-invariants.md#one-recovery-path).
 76. I want kiki to list problems with their choices, such as a stuck operation or a bad [Rex](appendix-a-glossary.md#rex) server, so that repair is a decision and not detective work. An [agent](appendix-a-glossary.md#ext-agent) may repair only threads beneath its own, and only with choices that discard nothing. See [Repair](03-threads.md#repair).
 

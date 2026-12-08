@@ -25,7 +25,7 @@ Every command starts with [catch-up](appendix-a-glossary.md#catch-up), even one 
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Every day     | [`new`](#kk-new), [`ls`](#kk-ls), [`status`](#kk-status), [`prompt`](#kk-prompt), [`switch`](#kk-switch), [`close`](#kk-close), [`approve`](#kk-approve), [`repair`](#kk-repair) |
 | For agents    | [`done`](#kk-done), [`sync`](#kk-sync), [`wait`](#kk-wait)                                                                                                                       |
-| Thread upkeep | [`set`](#kk-set), [`reopen`](#kk-reopen), [`restart`](#kk-restart), [`events`](#kk-events)                                                                                       |
+| Thread upkeep | [`set`](#kk-set), [`resume`](#kk-resume), [`events`](#kk-events)                                                                                                                 |
 | Setup         | [`init`](#kk-init), [`repo`](#kk-repo), [`config`](#kk-config), [`account`](#kk-account), [`trash`](#kk-trash)                                                                   |
 
 The owner chose this smaller surface in [D-0038](https://github.com/skeswa/kiki/blob/main/journal/decisions/0038-fold-the-command-surface.md). The help leaves out [`kk watch`](#kk-watch) and the [hidden commands](#hidden-commands), because kiki runs those itself.
@@ -465,7 +465,7 @@ Each entry is the thread shape plus `last_message`; the example leaves most fiel
 
 It saves the message and returns. An idle or finished agent is [woken](appendix-a-glossary.md#wake); a working agent gets the message when its turn ends. Kiki never types into a [terminal](appendix-a-glossary.md#ext-terminal). [Starting a turn](13-architecture/harness-adapter.md#starting-a-turn) has the routes, which are documented and not yet tested.
 
-It refuses with code 4 when the [thread](appendix-a-glossary.md#thread) is not `active`, or when its agent is `stopped`. For a stopped agent it names [`kk restart`](#kk-restart).
+It refuses with code 4 when the [thread](appendix-a-glossary.md#thread) is not `active`, or when its agent is `stopped`. For a stopped agent it names [`kk resume`](#kk-resume).
 
 ```text
 $ kk prompt cart-tests -m "Also cover an empty cart"
@@ -569,30 +569,44 @@ tax-rules  e02b7714  2 revisions, 4 files, +61 −12
 approved; fold waiting for a safe moment of checkout
 ```
 
-## `kk reopen`
+## `kk resume`
 
-`kk reopen <thread>` brings back a closed [thread](appendix-a-glossary.md#thread): a new [workspace](appendix-a-glossary.md#workspace) at the same path, and the same [agent](appendix-a-glossary.md#ext-agent) conversation. See [Reopening](03-threads.md#reopening).
+`kk resume <thread>` brings an [agent](appendix-a-glossary.md#ext-agent) back in the same conversation. The [thread](appendix-a-glossary.md#thread)'s state says how:
 
-**Who:** [descendants](appendix-a-glossary.md#descendant).
+| The thread is                         | What `kk resume` does                                                                                                                      |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `closed`                              | Reopens it: a new [workspace](appendix-a-glossary.md#workspace) at the same path, then the agent. See [Reopening](03-threads.md#reopening) |
+| Open, with a stopped or crashed agent | Starts the agent again in the same workspace. See [Restarting an agent](03-threads.md#restarting-an-agent)                                 |
+| Open, with an idle or finished agent  | Ends the agent first, then starts it again. A draft in its [prompt](appendix-a-glossary.md#ext-prompt) box is lost                         |
+| Open, with a `working` agent          | Refuses with code 4. To resume a hung agent, first end it in its [terminal](appendix-a-glossary.md#ext-terminal)                           |
+
+```text
+kk resume [<thread>] [--account <name>] [--over-limit]
+kk resume --all [--account <name>] [--over-limit]
+```
+
+**Who:** [descendants](appendix-a-glossary.md#descendant). `--all` and `--over-limit` are [owner](appendix-a-glossary.md#owner) only.
+
+For every thread:
+
+- It refuses with code 4 at the [agent cap](appendix-a-glossary.md#agent-cap). The owner may pass `--over-limit`.
+- The [JSON](appendix-a-glossary.md#ext-json) has `resumed`, which is `reopened` or `restarted`.
+
+For a closed thread:
 
 - A [landed](appendix-a-glossary.md#land) thread starts at the current [trunk](appendix-a-glossary.md#ext-trunk), so squashed work is not repeated. A [folded](appendix-a-glossary.md#fold) one starts at its [parent](appendix-a-glossary.md#parent-thread)'s tip. Any other starts at its own [finished tip](appendix-a-glossary.md#finished-tip).
 - [`kk events`](#kk-events) lists the old [revision](appendix-a-glossary.md#ext-revision) ids.
 - Ignored files such as `.env` come back if the folder is still in the [trash](appendix-a-glossary.md#trash).
-- It refuses with code 4 at the [agent cap](appendix-a-glossary.md#agent-cap), or if something else is at that path. The [owner](appendix-a-glossary.md#owner) may pass `--over-limit`.
+- It refuses with code 4 if something else is at that path.
+- It refuses `--account` with code 2. A reopened thread keeps its [account](appendix-a-glossary.md#account); resume it first, then move it.
 - If the agent does not report in, the thread stays closed. The new folder goes to the trash only if it has no edits; otherwise it is kept and [`kk repair`](#kk-repair) lists it.
 
-## `kk restart`
+For an open thread:
 
-`kk restart <thread> [--account <name>]` starts a stopped or crashed [agent](appendix-a-glossary.md#ext-agent) again in the same [workspace](appendix-a-glossary.md#workspace) and conversation. `kk restart --all` does this for every [thread](appendix-a-glossary.md#thread) whose agent is stopped or crashed, for example after a reboot. See [Restarting an agent](03-threads.md#restarting-an-agent).
+- `--account` moves the thread to that account and resumes the same conversation there. This is a [handoff](appendix-a-glossary.md#handoff) by hand. Without the flag, the thread keeps its account if that one is [usable](13-architecture/harness-adapter.md#choosing-an-account).
+- A turn that a [usage limit](13-architecture/harness-adapter.md#at-a-usage-limit) ended is over. So that agent may be resumed, under the checks for an idle one.
 
-**Who:** [descendants](appendix-a-glossary.md#descendant). `--all` is [owner](appendix-a-glossary.md#owner) only.
-
-- An agent that is idle or finished is ended first, then resumed. A draft in its [prompt](appendix-a-glossary.md#ext-prompt) box is lost.
-- It refuses with code 4 while the agent is `working`. To restart a hung agent, first end it in its [terminal](appendix-a-glossary.md#ext-terminal).
-- It refuses with code 4 at the [agent cap](appendix-a-glossary.md#agent-cap). The owner may pass `--over-limit`.
-- `--all` starts agents until the cap is reached and lists the rest, with code 4 if any are left.
-- `--account` moves the thread to that [account](appendix-a-glossary.md#account) and resumes the same conversation there. This is a [handoff](appendix-a-glossary.md#handoff) by hand. Without the flag, the thread keeps its account if that one is [usable](13-architecture/harness-adapter.md#choosing-an-account).
-- A turn that a [usage limit](13-architecture/harness-adapter.md#at-a-usage-limit) ended is over. So that agent may be restarted, under the checks for an idle one.
+`kk resume --all` resumes every open thread whose agent is stopped or crashed, for example after a reboot. It starts agents until the cap is reached and lists the rest, with code 4 if any are left. It never reopens a closed thread.
 
 ## `kk set`
 
@@ -600,12 +614,12 @@ approved; fold waiting for a safe moment of checkout
 
 **Who:** [owner](appendix-a-glossary.md#owner).
 
-| Flag                      | Takes effect                                                                                                                      |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `--mode <mode>`           | At once                                                                                                                           |
-| `--permissions <setting>` | At the next [`kk restart`](#kk-restart), because kiki only chooses the mode a [harness](appendix-a-glossary.md#harness) starts in |
-| `--pin`, `--no-pin`       | With the next [trunk update](appendix-a-glossary.md#base-update)                                                                  |
-| `--base trunk`            | At once. It goes alone, with no other flag                                                                                        |
+| Flag                      | Takes effect                                                                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `--mode <mode>`           | At once                                                                                                                         |
+| `--permissions <setting>` | At the next [`kk resume`](#kk-resume), because kiki only chooses the mode a [harness](appendix-a-glossary.md#harness) starts in |
+| `--pin`, `--no-pin`       | With the next [trunk update](appendix-a-glossary.md#base-update)                                                                |
+| `--base trunk`            | At once. It goes alone, with no other flag                                                                                      |
 
 A [child](appendix-a-glossary.md#parent-thread) can never be wider than its parent. So narrowing a parent narrows its [descendants](appendix-a-glossary.md#descendant), and widening a child past its parent is refused with code 4.
 
@@ -632,7 +646,7 @@ cart-tests no longer follows checkout; its base is trunk 4f1c2a90
 
 A repair is an [operation](13-architecture/op-log-watcher.md#finishing-interrupted-work) like any other. It waits for a [safe moment](appendix-a-glossary.md#safe-moment), saves, and looks again. If what it showed is no longer true, it stops with code 4. A copy that was not chosen stays in the [recovery copies](appendix-a-glossary.md#recovery-copy) for as long as [trash](appendix-a-glossary.md#trash) does.
 
-Some problems belong to no thread: an operation that is stuck, a bad [Rex](appendix-a-glossary.md#rex) server, or a trash entry with a late edit. `kk repair` lists them, and after a Rex restart it points to [`kk restart --all`](#kk-restart).
+Some problems belong to no thread: an operation that is stuck, a bad [Rex](appendix-a-glossary.md#rex) server, or a trash entry with a late edit. `kk repair` lists them, and after a Rex restart it points to [`kk resume --all`](#kk-resume).
 
 ```text
 $ kk repair tax-rules
@@ -643,7 +657,7 @@ recovery: an update could not prove that src/tax.rs was kept
 Choice:
 ```
 
-A crashed agent is not a problem for repair: use `kk restart`.
+A crashed agent is not a problem for repair: use `kk resume`.
 
 ## `kk events`
 
@@ -685,7 +699,7 @@ The example is spread over lines to be easy to read. A real event takes one line
 
 - `kk trash ls` lists entries, their sizes, and the day each is deleted. An entry that changed after cleanup shows `late edit` and is not deleted by age.
 - Ignored files, such as `.env`, go to the [trash](appendix-a-glossary.md#trash) with their folder and are deleted with it.
-- `kk trash restore <entry>` moves a folder back to its old path, as a plain folder. It refuses with code 4 if the path is taken. To get a working [thread](appendix-a-glossary.md#thread), use [`kk reopen`](#kk-reopen).
+- `kk trash restore <entry>` moves a folder back to its old path, as a plain folder. It refuses with code 4 if the path is taken. To get a working [thread](appendix-a-glossary.md#thread), use [`kk resume`](#kk-resume).
 - `kk trash empty` deletes every entry now, after it [asks](#confirmation). The plan names each entry with a late edit.
 
 ```text

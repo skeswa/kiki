@@ -351,7 +351,7 @@ fn consider(
 
     let plan = match &candidate.why {
         Why::Landed { tip, .. } => Plan {
-            // `kk reopen` starts a thread that closed as `arrived` at the
+            // `kk resume` starts a thread that closed as `arrived` at the
             // current trunk, which is right for work that landed.
             how: "arrived".to_string(),
             covered_head: Some(head),

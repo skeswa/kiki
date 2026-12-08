@@ -312,7 +312,7 @@ The folder also holds [ignored files](https://git-scm.com/docs/gitignore), such 
 
 ## Reopening
 
-[`kk reopen`](09-commands.md#kk-reopen) brings back a closed [thread](appendix-a-glossary.md#thread) with the same `thread_id`. The steps are journaled like [creation](#creating-a-thread):
+[`kk resume`](09-commands.md#kk-resume) of a closed [thread](appendix-a-glossary.md#thread) brings it back with the same `thread_id`. The steps are journaled like [creation](#creating-a-thread):
 
 1. [Catch up](appendix-a-glossary.md#catch-up). Check [the cap](appendix-a-glossary.md#agent-cap). In one [transaction](appendix-a-glossary.md#ext-transaction), reserve the name and the path and set the state to `creating`. Refuse if something else now uses either.
 2. Add a new [workspace](appendix-a-glossary.md#workspace) at the old path, at the place in the table below.
@@ -334,11 +334,11 @@ The [event list](appendix-a-glossary.md#event-list) names the old revision ids. 
 
 ## Restarting an agent
 
-[`kk restart`](09-commands.md#kk-restart) starts the [harness](appendix-a-glossary.md#harness) again in the same [thread](appendix-a-glossary.md#thread) and resumes its conversation. Use it after a crash or a [Rex server](appendix-a-glossary.md#dedicated-rex-server) restart. `--all` does this for each thread whose [agent](appendix-a-glossary.md#ext-agent) is `stopped` or crashed.
+[`kk resume`](09-commands.md#kk-resume) of an open [thread](appendix-a-glossary.md#thread) starts its [harness](appendix-a-glossary.md#harness) again and resumes its conversation. Use it after a crash or a [Rex server](appendix-a-glossary.md#dedicated-rex-server) restart. `--all` does this for each thread whose [agent](appendix-a-glossary.md#ext-agent) is `stopped` or crashed.
 
 Kiki first checks the recorded [process id](appendix-a-glossary.md#ext-process) and start time. If that harness still runs, kiki restarts it only when the agent is idle. If two harnesses are found, kiki refuses and points to [repair](#repair). Next it ends the old harness and terminal. With no harness running, it applies a waiting [base update](appendix-a-glossary.md#base-update). Then it launches a new attempt. [The cap](appendix-a-glossary.md#agent-cap) applies. If the conversation cannot be resumed, the thread shows `stopped` with the reason. Kiki does not start a new conversation in its place.
 
-A restart keeps the thread's [account](appendix-a-glossary.md#account) if that account is still [usable](13-architecture/harness-adapter.md#choosing-an-account), and chooses another if not. `kk restart --account <name>` moves the thread to the account you name. Either way the same conversation resumes. A turn that a [usage limit](appendix-a-glossary.md#ext-usage-limit) ended is over, so kiki may restart that agent under the checks for an idle one. Kiki can also do this by itself, as a [handoff](13-architecture/harness-adapter.md#at-a-usage-limit).
+A restart keeps the thread's [account](appendix-a-glossary.md#account) if that account is still [usable](13-architecture/harness-adapter.md#choosing-an-account), and chooses another if not. `kk resume --account <name>` moves the thread to the account you name. Either way the same conversation resumes. A turn that a [usage limit](appendix-a-glossary.md#ext-usage-limit) ended is over, so kiki may restart that agent under the checks for an idle one. Kiki can also do this by itself, as a [handoff](13-architecture/harness-adapter.md#at-a-usage-limit).
 
 ## Detaching
 
@@ -363,7 +363,7 @@ Applying a choice is a step-by-step operation in the [operations journal](append
 | [Bookmark](appendix-a-glossary.md#bookmark) moved by someone else                                       | Put it back, or leave it                                                                                                   |
 | Creation failed                                                                                         | Adopt it as `active`, or clean it up                                                                                       |
 | Two [harness](appendix-a-glossary.md#harness) processes for one [thread](appendix-a-glossary.md#thread) | End one; only the owner may                                                                                                |
-| [Rex server](appendix-a-glossary.md#dedicated-rex-server) restarted                                     | [`kk restart --all`](09-commands.md#kk-restart)                                                                            |
+| [Rex server](appendix-a-glossary.md#dedicated-rex-server) restarted                                     | [`kk resume --all`](09-commands.md#kk-resume)                                                                              |
 | Rex server is not answering, or is the wrong one                                                        | Check it and try again, or start a new one                                                                                 |
 | Operation is stuck                                                                                      | Try its next step again, or undo it                                                                                        |
 | Late edit in trash                                                                                      | Restore the entry beside the workspace, or leave it                                                                        |
@@ -372,7 +372,7 @@ Applying a choice is a step-by-step operation in the [operations journal](append
 
 Three problems can be found only by asking [Rex](appendix-a-glossary.md#rex) or [jj](appendix-a-glossary.md#ext-jj): a missing terminal, two terminals, and a workspace that is missing in jj. These are the deep checks. The [watcher](appendix-a-glossary.md#watcher) runs them on its timer and after each Rex event. It [saves what it finds](13-architecture/schema.md#tables), with the time of the check. [`kk ls`](09-commands.md#kk-ls) and the [attention list](appendix-a-glossary.md#attention-list) show those saved results and their age, so they stay fast. With no watcher running, they show nothing new. `kk repair` runs the checks again, live, before it fixes anything ([D-0037](https://github.com/skeswa/kiki/blob/main/journal/decisions/0037-show-saved-deep-checks-in-kk-ls.md)).
 
-Making a missing folder again cannot bring back edits that jj had not yet snapshotted. Repair says so first. Once you fix a `diverged` chain in jj, the next [catch-up](appendix-a-glossary.md#catch-up) clears the condition. A crashed harness is not a repair: use `kk restart`.
+Making a missing folder again cannot bring back edits that jj had not yet snapshotted. Repair says so first. Once you fix a `diverged` chain in jj, the next [catch-up](appendix-a-glossary.md#catch-up) clears the condition. A crashed harness is not a repair: use `kk resume`.
 
 ## Workspaces are not a sandbox
 

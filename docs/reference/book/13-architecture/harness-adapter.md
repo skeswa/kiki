@@ -226,7 +226,7 @@ Step 3 is the one harness question that kiki settles in advance. Claude Code ask
 
 Every start goes through `kk launch`: a new [thread](../appendix-a-glossary.md#thread), a reopen, a restart, and a [wake](../appendix-a-glossary.md#wake) by restart. [Rex](../appendix-a-glossary.md#rex) restores no program by itself, because its server runs with `--restore=false`. So no path starts a harness without its folder.
 
-Kiki still checks. The [session-start hook](#session-start) compares the folder variable that it inherited with the thread's account. If they differ, kiki records the event `wrong_account_folder`, and [`kk status`](../09-commands.md#kk-status) shows it. Kiki ends nothing by itself. [`kk restart`](../09-commands.md#kk-restart) starts the harness again with the right folder.
+Kiki still checks. The [session-start hook](#session-start) compares the folder variable that it inherited with the thread's account. If they differ, kiki records the event `wrong_account_folder`, and [`kk status`](../09-commands.md#kk-status) shows it. Kiki ends nothing by itself. [`kk resume`](../09-commands.md#kk-resume) starts the harness again with the right folder.
 
 Before a launch, kiki asks the harness whether the account is signed in on this Mac, with `claude auth status` or `codex login status`. That asks the harness a question. It does not look at the login.
 
@@ -234,7 +234,7 @@ Before a launch, kiki asks the harness whether the account is signed in on this 
 
 A [thread](../appendix-a-glossary.md#thread) records its [account](../appendix-a-glossary.md#account). At each launch kiki takes the first of these:
 
-1. the `--account` flag of [`kk new`](../09-commands.md#kk-new) or [`kk restart`](../09-commands.md#kk-restart);
+1. the `--account` flag of [`kk new`](../09-commands.md#kk-new) or [`kk resume`](../09-commands.md#kk-resume);
 2. the thread's recorded account, if it is usable;
 3. the usable account with the fewest live [agents](../appendix-a-glossary.md#ext-agent) on this Mac. A tie goes to the one listed first.
 
@@ -276,7 +276,7 @@ Three limits of this design:
 
 - **A mark is local.** Quota belongs to an account on every Mac. Each Mac learns of a limit only from its own threads.
 - **A short refusal may look the same.** The service can also refuse for a few seconds when it is busy. Whether `error` tells that apart from a used-up subscription is not known.
-- **Codex limits are invisible.** The [Codex hooks page](https://developers.openai.com/codex/hooks) lists no [hook](../appendix-a-glossary.md#ext-hook) for a turn that an error ended. With one Codex account there is nowhere to move a thread anyway. `kk restart --account` works by hand.
+- **Codex limits are invisible.** The [Codex hooks page](https://developers.openai.com/codex/hooks) lists no [hook](../appendix-a-glossary.md#ext-hook) for a turn that an error ended. With one Codex account there is nowhere to move a thread anyway. `kk resume --account` works by hand.
 
 A handoff applies to [guarded](../appendix-a-glossary.md#guarded) threads too. It continues work that Claude Code would have continued by itself after the reset.
 
@@ -350,7 +350,7 @@ Kiki shows an [agent](../appendix-a-glossary.md#ext-agent) as `blocked` in these
 
 | Sign                                                                                          | Meaning                                                                                                                                                              |
 | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The recorded process is gone, nobody asked it to end, and neither Rex nor the Mac restarted   | It crashed. [`kk restart`](../09-commands.md#kk-restart) resumes the conversation                                                                                    |
+| The recorded process is gone, nobody asked it to end, and neither Rex nor the Mac restarted   | It crashed. [`kk resume`](../09-commands.md#kk-resume) resumes the conversation                                                                                      |
 | [Claude Code](../appendix-a-glossary.md#claude-code): `Notification` with `permission_prompt` | It waits for you                                                                                                                                                     |
 | [Codex](../appendix-a-glossary.md#codex): no `SessionStart` within 10 seconds of starting     | Its hooks do not run, most likely because their [trust](#hook-trust) is missing. Run `kk account trust <name> --harness codex`                                       |
 | [Codex](../appendix-a-glossary.md#codex): `PermissionRequest`                                 | It may wait for you, or a reviewer may answer                                                                                                                        |
@@ -359,9 +359,9 @@ Kiki shows an [agent](../appendix-a-glossary.md#ext-agent) as `blocked` in these
 
 The next [hook](../appendix-a-glossary.md#ext-hook) of a turn clears the sign. Claude Code documents that `permission_prompt` comes about six seconds after the question, and only if nobody types (not yet tested; see [Observations](../15-build-sequencing.md#observations)).
 
-If the [Rex](../appendix-a-glossary.md#rex) server or the Mac [restarted](terminal-runtime.md#after-a-server-restart), its agents are `stopped`, not `blocked`. `kk restart --all` restarts stopped and crashed threads.
+If the [Rex](../appendix-a-glossary.md#rex) server or the Mac [restarted](terminal-runtime.md#after-a-server-restart), its agents are `stopped`, not `blocked`. `kk resume --all` restarts stopped and crashed threads.
 
-Everything else is shown as `working`. That includes an interrupted turn and an agent that hangs. Kiki does not restart a hung agent, because it cannot tell a hang from a long step. [`kk ls`](../09-commands.md#kk-ls) shows how long ago the last hook came. You decide with `kk restart`.
+Everything else is shown as `working`. That includes an interrupted turn and an agent that hangs. Kiki does not restart a hung agent, because it cannot tell a hang from a long step. [`kk ls`](../09-commands.md#kk-ls) shows how long ago the last hook came. You decide with `kk resume`.
 
 A crash is not a repair problem. Two [harnesses](../appendix-a-glossary.md#harness) found for one [thread](../appendix-a-glossary.md#thread) are, and [only the owner may end one](../03-threads.md#repair).
 

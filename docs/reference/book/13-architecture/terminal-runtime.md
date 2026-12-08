@@ -48,7 +48,7 @@ rex --autostart=false server run
 - `init.lua` holds only a comment. Kiki rewrites it before each start.
 - The program is [`[rex] bin`](../11-configuration.md#rex), or `rex` on the `PATH`, or the copy inside Rex.app.
 
-**When it starts.** A command that needs a terminal starts it: [`kk new`](../09-commands.md#kk-new), [`kk reopen`](../09-commands.md#kk-reopen), [`kk restart`](../09-commands.md#kk-restart), or [`kk switch`](../09-commands.md#kk-switch). [Hooks](../appendix-a-glossary.md#hook-entry) and the [watcher](../appendix-a-glossary.md#watcher) never do. Neither does a command from inside an [agent](../appendix-a-glossary.md#ext-agent): it ends with code 5. A server started inside an agent's [sandbox](../appendix-a-glossary.md#ext-sandbox) would pass that sandbox to every terminal.
+**When it starts.** A command that needs a terminal starts it: [`kk new`](../09-commands.md#kk-new), [`kk resume`](../09-commands.md#kk-resume), or [`kk switch`](../09-commands.md#kk-switch). [Hooks](../appendix-a-glossary.md#hook-entry) and the [watcher](../appendix-a-glossary.md#watcher) never do. Neither does a command from inside an [agent](../appendix-a-glossary.md#ext-agent): it ends with code 5. A server started inside an agent's [sandbox](../appendix-a-glossary.md#ext-sandbox) would pass that sandbox to every terminal.
 
 **Starting it once:**
 
@@ -155,7 +155,7 @@ A program that fails in its first quarter second leaves its terminal open with t
 
 **On a home Mac**, nobody sits at the screen, and you reach it over [SSH](../appendix-a-glossary.md#ext-ssh). The plan is to see its terminals in Rex.app on the laptop, connected to that Mac's dedicated server through Rex's own list of hosts. The owner called this probable, not final ([D-0029](https://github.com/skeswa/kiki/blob/main/journal/decisions/0029-run-v1-on-three-macs.md)). None of it is tested; [home Mac probe](../15-build-sequencing.md#home-mac-probes) M3 comes first. Until then, `kk switch` over SSH finds no viewer and prints the session's label.
 
-Nothing else needs a viewer. A thread with no running [agent](../appendix-a-glossary.md#ext-agent) still has its session, and `kk switch` names [`kk restart`](../09-commands.md#kk-restart).
+Nothing else needs a viewer. A thread with no running [agent](../appendix-a-glossary.md#ext-agent) still has its session, and `kk switch` names [`kk resume`](../09-commands.md#kk-resume).
 
 **Is someone looking?** A [wake](../appendix-a-glossary.md#wake) that must restart the [harness](../appendix-a-glossary.md#harness) waits while Rex.app shows that terminal, up to [`[wake] restart_after`](../11-configuration.md#notes-and-wakes). A viewed terminal has an owner, and an unviewed one had none (measured with a test client, not with Rex.app). If kiki cannot tell, it waits the full time.
 
@@ -184,7 +184,7 @@ A changed `instance_id` means a new server. It changed on every restart (measure
 - It clears each [thread's](../appendix-a-glossary.md#thread) [Rex](../appendix-a-glossary.md#rex) session.
 - It ends each [session row](../appendix-a-glossary.md#session-row) whose [process](../appendix-a-glossary.md#ext-process) is gone.
 
-Those threads show [`stopped`](../03-threads.md#agent-display), not `blocked`, and the same holds after the machine restarts. [`kk repair`](../09-commands.md#kk-repair) lists the restart, and one [attention event](../appendix-a-glossary.md#attention-event) names them. No agent starts by itself. [`kk restart --all`](../09-commands.md#kk-restart) resumes the conversation of each `stopped` or crashed thread in a new session, up to the [agent cap](../appendix-a-glossary.md#agent-cap). Files and revisions are untouched.
+Those threads show [`stopped`](../03-threads.md#agent-display), not `blocked`, and the same holds after the machine restarts. [`kk repair`](../09-commands.md#kk-repair) lists the restart, and one [attention event](../appendix-a-glossary.md#attention-event) names them. No agent starts by itself. [`kk resume --all`](../09-commands.md#kk-resume) resumes the conversation of each `stopped` or crashed thread in a new session, up to the [agent cap](../appendix-a-glossary.md#agent-cap). Files and revisions are untouched.
 
 **An agent may survive its server.** When the server was killed, an ordinary program ended, but one that ignored [hang-up](../appendix-a-glossary.md#ext-hangup) kept running (measured). Its row stays live, so kiki refuses to start a second agent there. `kk repair` offers the [owner](../appendix-a-glossary.md#owner) to end it.
 

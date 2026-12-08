@@ -1,4 +1,4 @@
-//! `kk restart`. See `docs/reference/book/03-threads.md#restarting-an-agent`.
+//! `kk resume` of a stopped or crashed agent. See `docs/reference/book/03-threads.md#restarting-an-agent`.
 
 use serde_json::json;
 
@@ -36,8 +36,11 @@ fn conversation(w: &World, slug: &str) -> serde_json::Value {
 fn a_crashed_harness_restarts_on_the_same_conversation_with_one_harness() {
     let w = world();
     crashed(&w, "login");
-    let run = w.kk(&["restart", "login", "--json"]);
+    // The old command is gone (D-0038).
+    w.kk(&["restart", "login"]).expect_code(2);
+    let run = w.kk(&["resume", "login", "--json"]);
     run.expect_ok();
+    assert_eq!(run.json()["resumed"], "restarted");
     let live = w.live_sessions("login");
     assert_eq!(live.len(), 1);
     assert_eq!(live[0]["harness_session_id"], conversation(&w, "login"));
@@ -51,7 +54,7 @@ fn an_idle_agent_is_ended_first_and_only_its_terminal_closes() {
     let w = world();
     w.new_thread("login");
     let old = w.live_sessions("login")[0]["pid"].clone();
-    w.kk(&["restart", "login"]).expect_ok();
+    w.kk(&["resume", "login"]).expect_ok();
     let live = w.live_sessions("login");
     assert_eq!(live.len(), 1);
     assert_ne!(live[0]["pid"], old);
@@ -75,13 +78,13 @@ fn restart_is_refused_while_the_agent_works_or_with_nothing_to_resume() {
     wait_for("the turn to start", SOON, || {
         (w.live_sessions("login")[0]["turn"] == "working").then_some(())
     });
-    let run = w.kk(&["restart", "login", "--json"]);
+    let run = w.kk(&["resume", "login", "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "agent_working");
 
     // A thread that never ran has no conversation to resume.
     w.home.add_thread(&w.repo, &w.repo_id, "quiet");
-    let run = w.kk(&["restart", "quiet", "--json"]);
+    let run = w.kk(&["resume", "quiet", "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "nothing_to_resume");
 }
@@ -94,10 +97,10 @@ fn restart_all_starts_agents_up_to_the_cap_and_lists_the_rest() {
     crashed(&w, "two");
     let me = w.id("one");
     w.home
-        .kk_env(&w.repo, &["restart", "--all"], &[("KIKI_THREAD", &me)])
+        .kk_env(&w.repo, &["resume", "--all"], &[("KIKI_THREAD", &me)])
         .expect_code(3);
 
-    let run = w.kk(&["restart", "--all", "--json"]);
+    let run = w.kk(&["resume", "--all", "--json"]);
     run.expect_code(4);
     let error = &run.json()["error"];
     assert_eq!(error["reason"], "agent_cap");
@@ -112,7 +115,7 @@ fn restart_all_starts_agents_up_to_the_cap_and_lists_the_rest() {
     assert_eq!(w.live_sessions("one").len(), 1);
     assert!(w.live_sessions("two").is_empty());
 
-    w.kk(&["restart", "--all", "--over-limit"]).expect_ok();
+    w.kk(&["resume", "--all", "--over-limit"]).expect_ok();
     assert_eq!(w.live_sessions("two").len(), 1);
 }
 
@@ -125,7 +128,7 @@ fn restart_with_an_account_moves_the_thread_and_resumes_the_same_conversation() 
     std::fs::create_dir_all(w.home.state_dir().join("accounts/claude-code/second")).unwrap();
     w.new_thread("login");
     assert_eq!(w.thread("login")["account"], "default");
-    let run = w.kk(&["restart", "login", "--account", "second", "--json"]);
+    let run = w.kk(&["resume", "login", "--account", "second", "--json"]);
     run.expect_ok();
     assert_eq!(run.json()["account"], "second");
     assert_eq!(w.thread("login")["account"], "second");

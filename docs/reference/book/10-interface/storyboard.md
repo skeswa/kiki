@@ -260,14 +260,14 @@ $ kk ls
 main  0d96b13
 └─ offline-sync    ──  ·  stopped   claude-code
    └─ sync-screen  ──  ·  stopped   codex
-$ kk restart --all
+$ kk resume --all
 restarted  offline-sync  same conversation
 restarted  sync-screen   same conversation
 ```
 
 The first [`kk ls`](../09-commands.md#kk-ls) caught up, saw that the old [processes](../appendix-a-glossary.md#ext-process) were gone, and started the [watcher](../appendix-a-glossary.md#watcher). The fetch brought two new [commits](../appendix-a-glossary.md#ext-commit) on [trunk](../appendix-a-glossary.md#ext-trunk). No [harness](../appendix-a-glossary.md#harness) was running, so [trunk updates](../05-cascade.md#trunk) could happen at once: `offline-sync` moved onto the new trunk, and `sync-screen` moved after it.
 
-Then [`kk restart`](../09-commands.md#kk-restart) resumed both conversations. No [agent](../appendix-a-glossary.md#ext-agent) is [woken](../appendix-a-glossary.md#wake). Each one reads its [note](../appendix-a-glossary.md#note) with its next [prompt](../appendix-a-glossary.md#ext-prompt).
+Then [`kk resume`](../09-commands.md#kk-resume) resumed both conversations. No [agent](../appendix-a-glossary.md#ext-agent) is [woken](../appendix-a-glossary.md#wake). Each one reads its [note](../appendix-a-glossary.md#note) with its next [prompt](../appendix-a-glossary.md#ext-prompt).
 
 ## Act 9: A squash lands
 
@@ -330,14 +330,14 @@ The tree shows `⇡ proposed`. The [agent](../appendix-a-glossary.md#ext-agent) 
 The login page stays, so the fix is wanted after all:
 
 ```console
-$ kk reopen fix-login
+$ kk resume fix-login
 reopened  fix-login  at e07b1c9
 folder    ~/code/kestrel-kiki-fix-login
 restored  .env.local (from the trash)
 agent     claude-code, same conversation
 ```
 
-[`kk reopen`](../09-commands.md#kk-reopen) made a new [workspace](../appendix-a-glossary.md#workspace) at the [thread](../appendix-a-glossary.md#thread)'s [finished tip](../appendix-a-glossary.md#finished-tip), in the same place as before. The ignored file came back because the [trash](../appendix-a-glossary.md#trash) still had it. [Trunk](../appendix-a-glossary.md#ext-trunk) moved while the thread was closed, so a [base update](../appendix-a-glossary.md#base-update) is waiting.
+[`kk resume`](../09-commands.md#kk-resume) made a new [workspace](../appendix-a-glossary.md#workspace) at the [thread](../appendix-a-glossary.md#thread)'s [finished tip](../appendix-a-glossary.md#finished-tip), in the same place as before. The ignored file came back because the [trash](../appendix-a-glossary.md#trash) still had it. [Trunk](../appendix-a-glossary.md#ext-trunk) moved while the thread was closed, so a [base update](../appendix-a-glossary.md#base-update) is waiting.
 
 Mara types into [Rex.app](../appendix-a-glossary.md#rex-app): "Add a test for the reset link, then stop." When that turn ends, the thread moves onto the new trunk. The [agent](../appendix-a-glossary.md#ext-agent) reads the [note](../appendix-a-glossary.md#note) with her [prompt](../appendix-a-glossary.md#ext-prompt) after that.
 
@@ -349,7 +349,7 @@ Mara types into [Rex.app](../appendix-a-glossary.md#rex-app): "Add a test for th
 | Answered one permission [prompt](../appendix-a-glossary.md#ext-prompt)        | Refused a [helper](../appendix-a-glossary.md#helper) with no [base](../appendix-a-glossary.md#base) to stand on, and one over the cap                                                 |
 | Read the code and decided what to [land](../appendix-a-glossary.md#land)      | [Folded](../appendix-a-glossary.md#fold) two helpers after their [checks](../appendix-a-glossary.md#check)                                                                            |
 | Pushed once and [squashed](../appendix-a-glossary.md#ext-squash) once by hand | Moved children after a rewrite, a [conflict](../appendix-a-glossary.md#ext-conflict), and two [trunk](../appendix-a-glossary.md#ext-trunk) changes                                    |
-| Ran [`kk restart`](../09-commands.md#kk-restart) once                         | Noticed two landings and [cleaned up](../appendix-a-glossary.md#cleanup) four folders by itself                                                                                       |
+| Ran [`kk resume`](../09-commands.md#kk-resume) once                           | Noticed two landings and [cleaned up](../appendix-a-glossary.md#cleanup) four folders by itself                                                                                       |
 
 She typed no `jj workspace` command. Success for [v1](../appendix-a-glossary.md#v1) is [two such weeks with three or more related agents](../01-orientation.md#what-v1-must-do).
 

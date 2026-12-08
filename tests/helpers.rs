@@ -274,7 +274,7 @@ fn kk_prompt_refuses_a_thread_that_cannot_take_a_turn() {
     let run = w.kk(&["prompt", "stopped", "-m", "go", "--json"]);
     run.expect_code(4);
     assert_eq!(reason(&run), "agent_stopped");
-    assert_eq!(run.json()["error"]["next"], json!(["kk restart stopped"]));
+    assert_eq!(run.json()["error"]["next"], json!(["kk resume stopped"]));
     let run = w.kk(&["prompt", "gone", "-m", "go", "--json"]);
     run.expect_code(4);
     assert_eq!(reason(&run), "not_active");

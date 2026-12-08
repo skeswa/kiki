@@ -425,8 +425,8 @@ fn help_lists_every_key_with_its_command() {
         ("p ", "kk prompt"),
         ("a ", "kk approve"),
         ("x ", "kk close"),
-        ("o ", "kk reopen"),
-        ("s ", "kk restart"),
+        ("o ", "kk resume"),
+        ("s ", "kk resume"),
         ("f ", "kk repair"),
         ("e ", "kk events --thread"),
         ("z ", "kk ls --all"),
@@ -542,7 +542,7 @@ fn x_closes_a_thread_with_no_work_at_once_and_o_reopens_it() {
     );
     assert!(!shown.last().contains("empty  "), "{}", shown.last());
 
-    // `o` on the closed thread, shown with `z`, reopens it as `kk reopen` does.
+    // `o` on the closed thread, shown with `z`, reopens it as `kk resume` does.
     let shown = home.kk_on_screen(&repo, "size 100 30\nkey z\nkey o\nsnap\nkey q\n");
     shown.run.expect_ok();
     assert!(shown.last().contains("reopened  empty"), "{}", shown.last());
@@ -616,10 +616,10 @@ fn enter_on_a_closed_thread_names_kk_reopen() {
         "{}",
         shown.last()
     );
-    assert!(shown.last().contains("try: kk reopen gone"));
+    assert!(shown.last().contains("try: kk resume gone"));
     let direct = home.kk_in(&repo, &["switch", "gone"]);
     direct.expect_code(4);
-    assert!(direct.stderr.contains("kk reopen gone"));
+    assert!(direct.stderr.contains("kk resume gone"));
 }
 
 #[test]
@@ -656,14 +656,14 @@ fn s_n_and_tab_act_like_kk_restart_kk_new_base_and_the_attention_list() {
     let [restarted, child, focused, repaired, back] = shown.screens.as_slice() else {
         panic!("five screens: {:?}", shown.screens);
     };
-    // `s` restarts the agent, as `kk restart login` does.
+    // `s` restarts the agent, as `kk resume login` does.
     assert!(
         restarted.contains(" restarted login under account default"),
         "{restarted}"
     );
     // ...and `N` below starts one more, for the new child.
     assert_eq!(home.harness_starts().len(), starts + 2);
-    let direct = home.kk_in(&repo, &["restart", "login"]);
+    let direct = home.kk_in(&repo, &["resume", "login"]);
     assert_eq!(
         direct.stdout.trim(),
         "restarted login under account default"
@@ -940,7 +940,7 @@ fn the_attention_list_names_each_cause_newest_first_with_its_age_and_key() {
             "·  kiki",
             "Rex restarted, 1 stopped",
             "5h",
-            "kk restart --all",
+            "kk resume --all",
         ),
         (
             "!  kiki",
@@ -1054,7 +1054,7 @@ fn p_sends_a_prompt_as_kk_prompt_does_and_the_could_not_continue_line_leaves() {
         refused.contains("asleep's agent is not running"),
         "{refused}"
     );
-    assert!(refused.contains("try: kk restart asleep"), "{refused}");
+    assert!(refused.contains("try: kk resume asleep"), "{refused}");
     assert!(direct.stderr.contains("asleep's agent is not running"));
     assert!(!left.contains("╭ prompt"), "{left}");
 }

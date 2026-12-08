@@ -661,7 +661,7 @@ fn the_crash_tests_cover_every_reachable_stop_point() {
     assert_eq!(covered, wanted);
 }
 
-/// The row "Landed by a squash, then cleaned up: `kk reopen`. At the
+/// The row "Landed by a squash, then cleaned up: `kk resume`. At the
 /// current trunk, with none of the squashed work replayed. Old revision
 /// ids are in the events."
 #[test]
@@ -679,7 +679,7 @@ fn a_landed_thread_that_was_cleaned_up_reopens_at_todays_trunk() {
     let trunk = w.home.commit(&w.repo, "main@origin");
 
     let conversation = w.home.save_conversation(&auth);
-    let run = w.kk(&["reopen", "auth", "--json"]);
+    let run = w.kk(&["resume", "auth", "--json"]);
     run.expect_ok();
     assert_eq!(run.json()["start"], json!(trunk));
     let row = w.thread("auth");

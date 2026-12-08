@@ -18,7 +18,7 @@
 //!    Either only if it is still where kiki put it.
 //!
 //! Then the thread is `closed`. Its row and its harness session id stay,
-//! so `kk reopen` can bring it back.
+//! so `kk resume` can bring it back.
 //!
 //! **Forget before rename.** The book renames first and forgets second.
 //! In a colocated repo (jj and Git side by side), jj also keeps a Git
@@ -26,7 +26,7 @@
 //! folder is still in place. Measured on jj 0.46.0: after a rename and then
 //! a forget, Git kept the record, and a later `jj workspace add` at the
 //! same path failed ("a missing but already registered worktree"). So
-//! `kk reopen` could never use the old path. Kiki forgets first, and the
+//! `kk resume` could never use the old path. Kiki forgets first, and the
 //! point after which it only goes forward is the forget.
 //!
 //! **A late edit** is any change that the close decision did not cover,
@@ -636,7 +636,7 @@ impl Step for RenameToTrash {
 /// Drops Git's record of worktrees whose folders are gone. In a colocated
 /// repo, Git keeps a "worktree" record for each jj workspace, and jj
 /// removes it only while the folder is still there. Without this, Git
-/// would refuse the same path when `kk reopen` adds the workspace again.
+/// would refuse the same path when `kk resume` adds the workspace again.
 /// jj runs `git worktree prune` for kiki. In a repo with no Git beside
 /// it, this fails, which changes nothing.
 pub fn prune_worktrees(cx: &Context<'_>, op: &OperationRow) {

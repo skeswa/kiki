@@ -185,7 +185,7 @@ fn the_parents_agent_folds_its_helper_and_the_output_names_both_old_tips() {
     assert_eq!(f.w.home.events_of("folded").len(), 1);
 }
 
-/// The row "Folded: `kk reopen`. At the parent's tip": the newest
+/// The row "Folded: `kk resume`. At the parent's tip": the newest
 /// finished tip of the parent, which now holds the helper's work too.
 /// The helper is a child of its parent again, and the event names its
 /// old revision.
@@ -200,7 +200,7 @@ fn a_folded_helper_reopens_at_its_parents_tip() {
     assert_eq!(f.row("auth")["tip_commit"], json!(newer));
 
     f.w.home.save_conversation(&f.helper);
-    let run = f.w.kk(&["reopen", "helper", "--json"]);
+    let run = f.w.kk(&["resume", "helper", "--json"]);
     run.expect_ok();
     assert_eq!(run.json()["start"], json!(newer));
     let helper = f.row("helper");

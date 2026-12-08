@@ -163,10 +163,7 @@ fn with_handoff_offer_nothing_is_ended_and_the_event_names_the_restart() {
     assert_eq!(limited.len(), 1);
     assert_eq!(limited[0]["moved"], false);
     let next = limited[0]["next"].to_string();
-    assert!(
-        next.contains("kk restart login --account default"),
-        "{next}"
-    );
+    assert!(next.contains("kk resume login --account default"), "{next}");
     assert_eq!(w.running().len(), 1);
 }
 

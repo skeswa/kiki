@@ -997,7 +997,7 @@ impl Home {
 
     /// Gives a thread made by [`Home::add_thread`] a saved conversation:
     /// one harness run that ended, as a closed thread's agent leaves.
-    /// `kk reopen` resumes the newest saved conversation, and refuses a
+    /// `kk resume` resumes the newest saved conversation, and refuses a
     /// thread that has none. Returns the harness's session id.
     pub fn save_conversation(&self, thread: &Thread) -> String {
         let session_id = kiki::store::new_id();

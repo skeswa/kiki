@@ -105,7 +105,7 @@ pub fn start_agent(
 }
 
 /// [`start_agent`], under the account `account` if one is given, as
-/// `kk new --account` and `kk restart --account` ask. Without one, kiki
+/// `kk new --account` and `kk resume --account` ask. Without one, kiki
 /// chooses (`harness-adapter.md#choosing-an-account`). The choice is
 /// saved on the thread and on the new session row.
 ///

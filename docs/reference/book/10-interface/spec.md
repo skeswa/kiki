@@ -72,8 +72,8 @@ The [attention list](../appendix-a-glossary.md#attention-list) names everything 
 
 | What happened                                                                                                                                                             | Shown as                                  | What to do                                                      |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------- |
-| The [agent](../appendix-a-glossary.md#ext-agent) crashed                                                                                                                  | `◐ agent crashed`                         | [`kk restart`](../09-commands.md#kk-restart)                    |
-| The Mac or [Rex](../appendix-a-glossary.md#rex) restarted                                                                                                                 | `· Rex restarted, 3 stopped`              | `kk restart --all`                                              |
+| The [agent](../appendix-a-glossary.md#ext-agent) crashed                                                                                                                  | `◐ agent crashed`                         | [`kk resume`](../09-commands.md#kk-resume)                      |
+| The Mac or [Rex](../appendix-a-glossary.md#rex) restarted                                                                                                                 | `· Rex restarted, 3 stopped`              | `kk resume --all`                                               |
 | The [watcher](../appendix-a-glossary.md#watcher)'s last deep check found the terminal missing                                                                             | `! terminal missing, checked 6m ago`      | [`kk repair`](../09-commands.md#kk-repair)                      |
 | The watcher's last deep check found two terminals                                                                                                                         | `! two terminals, checked 6m ago`         | `kk repair`                                                     |
 | The watcher's last deep check found that jj lost the workspace                                                                                                            | `! jj lost its workspace, checked 6m ago` | `kk repair`                                                     |
@@ -182,8 +182,8 @@ Keys act on the selected row. Each one is a command you could have typed.
 | `p`                | Send the [agent](../appendix-a-glossary.md#ext-agent) a [prompt](../appendix-a-glossary.md#ext-prompt) | [`kk prompt`](../09-commands.md#kk-prompt)          |
 | `a`                | Open the [approval](../appendix-a-glossary.md#approval) card                                           | [`kk approve`](../09-commands.md#kk-approve)        |
 | `x`                | Close the thread                                                                                       | [`kk close`](../09-commands.md#kk-close)            |
-| `o`                | Reopen a closed thread                                                                                 | [`kk reopen`](../09-commands.md#kk-reopen)          |
-| `s`                | Restart a stopped agent                                                                                | [`kk restart`](../09-commands.md#kk-restart)        |
+| `o`                | Reopen a closed thread                                                                                 | [`kk resume`](../09-commands.md#kk-resume)          |
+| `s`                | Restart a stopped agent                                                                                | [`kk resume`](../09-commands.md#kk-resume)          |
 | `f`                | Show repair choices                                                                                    | [`kk repair`](../09-commands.md#kk-repair)          |
 | `e`                | Show this thread's events                                                                              | [`kk events --thread`](../09-commands.md#kk-events) |
 | `z`                | Show or hide closed threads                                                                            | [`kk ls --all`](../09-commands.md#kk-ls)            |
@@ -206,7 +206,7 @@ Actions that can be rare or far-reaching have no key. Run them as commands: `kk 
 
 Kiki moves a window only when you ask. An update, a [wake](../appendix-a-glossary.md#wake), a notification, or a [cleanup](../appendix-a-glossary.md#cleanup) never brings a window to the front.
 
-A thread with a [`stopped`](../appendix-a-glossary.md#agent-display-states) agent can still be shown, with whatever its terminals last printed. A [`closed`](../03-threads.md#lifecycle) thread has no terminals, so `enter` names [`kk reopen`](../09-commands.md#kk-reopen).
+A thread with a [`stopped`](../appendix-a-glossary.md#agent-display-states) agent can still be shown, with whatever its terminals last printed. A [`closed`](../03-threads.md#lifecycle) thread has no terminals, so `enter` names [`kk resume`](../09-commands.md#kk-resume).
 
 That Rex.app can open kiki's server, and that kiki can move one window, are documented, not yet tested; see [Observations](../15-build-sequencing.md#observations). If it fails, kiki needs its own terminal client ([D-0023](https://github.com/skeswa/kiki/blob/main/journal/decisions/0023-let-rex-app-draw-terminals.md)).
 

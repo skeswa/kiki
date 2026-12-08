@@ -172,5 +172,5 @@ fn a_gone_session_names_kk_restart_and_an_agent_may_not_switch() {
     let run = home.kk_in(&repo, &["switch", "login", "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "session_gone");
-    assert_eq!(run.json()["error"]["next"], json!(["kk restart login"]));
+    assert_eq!(run.json()["error"]["next"], json!(["kk resume login"]));
 }

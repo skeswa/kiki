@@ -6,7 +6,7 @@ A transcript would be a local, searchable record of what you and an [agent](appe
 
 Kiki has no transcript in [v1](appendix-a-glossary.md#v1). It is planned for [after v1](16-roadmap.md#later). Nothing in v1 depends on it.
 
-Until then, your [harness](appendix-a-glossary.md#harness) keeps its own conversation files. [`kk reopen`](09-commands.md#kk-reopen) and [`kk restart`](09-commands.md#kk-restart) resume that same conversation. Kiki does keep two small pieces of text: a child's [last message](03-threads.md#finishing-work), and the [event list](12-observability.md#events), which records actions rather than talk.
+Until then, your [harness](appendix-a-glossary.md#harness) keeps its own conversation files. [`kk resume`](09-commands.md#kk-resume) resumes that same conversation. Kiki does keep two small pieces of text: a child's [last message](03-threads.md#finishing-work), and the [event list](12-observability.md#events), which records actions rather than talk.
 
 ## What it would store
 

@@ -190,7 +190,7 @@ fn closed_with_agent(w: &World) -> PathBuf {
     w.folder("login")
 }
 
-/// A crash in `kk reopen` before the step that waits for the report has
+/// A crash in `kk resume` before the step that waits for the report has
 /// ended: once its 60 seconds pass, catch-up undoes it, and the thread is
 /// closed again, as with creating a thread.
 fn reopen_undone(point: &str) {
@@ -198,7 +198,7 @@ fn reopen_undone(point: &str) {
     let folder = closed_with_agent(&w);
     w.home
         .harness_script("default", json!({ "session_start": false }));
-    killed_at(&w, point, &["reopen", "login"]);
+    killed_at(&w, point, &["resume", "login"]);
     w.home.advance_clock(Duration::from_secs(61));
     catch_up_until_settled(&w, point);
     assert_eq!(w.thread("login")["lifecycle"], "closed", "{point}");
@@ -211,11 +211,11 @@ fn reopen_undone(point: &str) {
     again_changes_nothing(&w, point);
 }
 
-/// A crash in `kk reopen` after the report: catch-up finishes it.
+/// A crash in `kk resume` after the report: catch-up finishes it.
 fn reopen_finished(point: &str) {
     let w = world();
     let folder = closed_with_agent(&w);
-    killed_at(&w, point, &["reopen", "login"]);
+    killed_at(&w, point, &["resume", "login"]);
     wait_for_report(&w, 2);
     w.home.advance_clock(Duration::from_secs(61));
     catch_up_until_settled(&w, point);
@@ -225,7 +225,7 @@ fn reopen_finished(point: &str) {
     again_changes_nothing(&w, point);
 }
 
-/// A crash in `kk restart`: once its 60 seconds pass, catch-up finishes
+/// A crash in `kk resume`: once its 60 seconds pass, catch-up finishes
 /// or undoes it. Either way there is at most one harness, on the same
 /// conversation.
 fn restart_settled(point: &str) {
@@ -242,7 +242,7 @@ fn restart_settled(point: &str) {
         w.home
             .harness_script("default", json!({ "session_start": false }));
     }
-    killed_at(&w, point, &["restart", "login"]);
+    killed_at(&w, point, &["resume", "login"]);
     if reported {
         wait_for_report(&w, 2);
     }
@@ -453,7 +453,7 @@ fn reopen_while_undoing(point: &str) {
     w.home
         .harness_script("default", json!({ "session_start": false }));
     w.home.stop_at(point);
-    let mut reopen = w.home.spawn_kk(&w.repo, &["reopen", "login"]);
+    let mut reopen = w.home.spawn_kk(&w.repo, &["resume", "login"]);
     reopen.wait_for("the harness to start", || {
         (w.home.harness_starts().len() == 2).then_some(())
     });
@@ -487,7 +487,7 @@ fn restart_while_undoing(point: &str) {
     w.home
         .harness_script("default", json!({ "session_start": false }));
     w.home.stop_at(point);
-    let mut restart = w.home.spawn_kk(&w.repo, &["restart", "login"]);
+    let mut restart = w.home.spawn_kk(&w.repo, &["resume", "login"]);
     restart.wait_for("the new harness to start", || {
         (w.home.harness_starts().len() == 2).then_some(())
     });

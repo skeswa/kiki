@@ -995,7 +995,7 @@ fn stopped_by_error(
                 )
                 .map_err(db("read the limit marks"))?;
             if !marked {
-                next.push(format!("kk restart {} --account {account}", live.slug));
+                next.push(format!("kk resume {} --account {account}", live.slug));
             }
         }
         (
@@ -1114,7 +1114,7 @@ fn subagent_event(
 }
 
 /// Records `wrong_account_folder` if the harness did not get its
-/// account's folder. Kiki ends nothing; `kk restart` starts it again
+/// account's folder. Kiki ends nothing; `kk resume` starts it again
 /// with the right one (`harness-adapter.md#launching-under-an-account`).
 fn check_account_folder(
     tx: &Transaction<'_>,
@@ -1197,7 +1197,7 @@ fn session_start_text(live: &Live) -> String {
     if live.mode == "autonomous" {
         text.push_str(
             "\n- This thread is autonomous. You may start helper threads below it with \
-             `kk new`, and use `kk prompt`, `kk close`, `kk reopen`, `kk restart`, and \
+             `kk new`, and use `kk prompt`, `kk close`, `kk resume`, and \
              `kk repair` on the threads you or your helpers started. You may always read \
              with `kk ls`, `kk status`, and `kk events`, and wait with `kk wait`.",
         );

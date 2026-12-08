@@ -37,7 +37,7 @@ pub struct Prompted {
 /// its reach, never its own (`docs/reference/book/04-authority.md#what-an-agent-may-do`).
 /// It refuses with code 4 when the thread is not `active` or no harness
 /// runs for it, because then no turn can start. For that case it names
-/// `kk restart`, which resumes the conversation.
+/// `kk resume`, which resumes the conversation.
 pub fn prompt(
     cx: &Context<'_>,
     store: &mut Store,
@@ -70,14 +70,14 @@ pub fn prompt(
     }
     let agent = view::agent(store.reader(), &thread_id)?;
     // A crashed agent shows `blocked`, but like a stopped one it has no
-    // harness to start a turn in. Both need `kk restart`.
+    // harness to start a turn in. Both need `kk resume`.
     if !agent.live {
         return Err(Failure::new(
             4,
             "agent_stopped",
             format!("{name}'s agent is not running; start it again, and then send the message"),
         )
-        .with_next(format!("kk restart {name}")));
+        .with_next(format!("kk resume {name}")));
     }
     let now = cx.now();
     let actor = crate::caller::actor();

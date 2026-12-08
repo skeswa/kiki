@@ -3,7 +3,7 @@
 //! `docs/reference/book/13-architecture/terminal-runtime.md#the-dedicated-server`.
 //!
 //! These tests use `kk-test drive server` and `kk-test drive start`. They
-//! run the same library steps that `kk new` and `kk restart` run, without
+//! run the same library steps that `kk new` and `kk resume` run, without
 //! the jj work around them, so each test stays short.
 
 mod support;

@@ -47,9 +47,9 @@ pub(crate) fn switch(
             "thread_closed",
             format!("{name} is closed, so it has no terminals"),
         )
-        .with_next(format!("kk reopen {name}")));
+        .with_next(format!("kk resume {name}")));
     }
-    let restart = format!("kk restart {name}");
+    let restart = format!("kk resume {name}");
     let Some(session_id) = row.rex_session.clone() else {
         return Err(
             Failure::new(4, "no_session", format!("{name} has no terminals")).with_next(restart),

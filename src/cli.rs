@@ -161,7 +161,7 @@ enum Command {
         #[arg(long)]
         mode: Option<String>,
         /// `ask`, `reviewed`, or `unchecked`. It counts from the next time
-        /// the harness starts, such as after `kk restart`.
+        /// the harness starts, such as after `kk resume`.
         #[arg(long)]
         permissions: Option<String>,
         /// Make it a pinned thread, which gets no updates from trunk.
@@ -219,19 +219,9 @@ enum Command {
         as_commit: Option<String>,
     },
 
-    /// Bring back a closed thread: a new workspace at the same path, and
-    /// the same agent conversation.
-    Reopen {
-        /// A thread's name or id.
-        thread: String,
-        /// Start the agent even when the live-agent cap is reached.
-        #[arg(long)]
-        over_limit: bool,
-    },
-
-    /// Start a stopped or crashed agent again, in the same workspace and
-    /// conversation.
-    Restart {
+    /// Bring an agent back in the same conversation: reopen a closed
+    /// thread, or start a stopped or crashed agent again.
+    Resume {
         /// A thread's name or id. The default is the current thread.
         thread: Option<String>,
         /// Every thread whose agent is stopped or crashed.
@@ -429,7 +419,7 @@ const HELP_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("For agents", &["done", "sync", "wait"]),
-    ("Thread upkeep", &["set", "reopen", "restart", "events"]),
+    ("Thread upkeep", &["set", "resume", "events"]),
     ("Setup", &["init", "repo", "config", "account", "trash"]),
 ];
 
@@ -637,8 +627,6 @@ pub fn run(outside: Outside) -> ExitCode {
         Some(Command::Wait { .. }) => unreachable!("kk wait returns above"),
         Some(Command::Set {
             thread,
-            mode,
-            permissions,
             base: Some(base),
             ..
         }) => finish::detach(&outside, &thread, &base),
@@ -700,15 +688,12 @@ pub fn run(outside: Outside) -> ExitCode {
             reject,
             message,
         }) => lifecycle::approve(&outside, &thread, reject.then_some(message).flatten(), None),
-        Some(Command::Reopen { thread, over_limit }) => {
-            lifecycle::reopen(&outside, &thread, over_limit)
-        }
-        Some(Command::Restart {
+        Some(Command::Resume {
             thread,
             all,
             account,
             over_limit,
-        }) => lifecycle::restart(
+        }) => lifecycle::resume(
             &outside,
             thread.as_deref(),
             all,

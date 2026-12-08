@@ -1,4 +1,4 @@
-//! Reopening a closed thread: `kk reopen`. See
+//! Reopening a closed thread: `kk resume`. See
 //! `docs/reference/book/03-threads.md#reopening`.
 //!
 //! The thread keeps its `thread_id`. Kiki adds a new workspace at the old
@@ -57,7 +57,7 @@ const STEPS: &[&str] = &[
     "session_started",
 ];
 
-/// What `kk reopen` did.
+/// What `kk resume` did.
 #[derive(Debug, Clone)]
 pub struct Reopened {
     pub thread_id: String,
@@ -75,7 +75,7 @@ pub struct Reopened {
     pub warnings: Vec<String>,
 }
 
-/// Reopens a closed thread, as `kk reopen` does.
+/// Reopens a closed thread, as `kk resume` does.
 pub fn reopen(
     cx: &Context<'_>,
     store: &mut Store,
@@ -83,14 +83,14 @@ pub fn reopen(
     word: &str,
     over_limit: bool,
 ) -> Result<Reopened, Failure> {
-    let thread_id = which::one(store, Some(word), cwd, "kk reopen")?;
+    let thread_id = which::one(store, Some(word), cwd, "kk resume")?;
     let row = view::row(store.reader(), &thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {word}")))?;
     let repo = super::close::repo_of(store, &row.repo_id)?;
     let settings = config::Config::load()?.settings(Some(&repo.root_path));
 
     crate::caller::require_owner_flag(over_limit, "--over-limit")?;
-    crate::caller::require_descendant(store, &thread_id, "kk reopen")?;
+    crate::caller::require_descendant(store, &thread_id, "kk resume")?;
     if row.lifecycle != "closed" {
         return Err(Failure::new(
             4,

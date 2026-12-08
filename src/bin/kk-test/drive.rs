@@ -2,7 +2,7 @@
 //! so tests can drive them end to end through the real program.
 //!
 //! `kk new` and `kk switch` now call the dedicated Rex server and the
-//! launcher. `kk restart` starts an agent again, but only to resume a
+//! launcher. `kk resume` starts an agent again, but only to resume a
 //! conversation, and a thread made by the kit has none. So tests that
 //! start a first agent on such a thread use:
 //!

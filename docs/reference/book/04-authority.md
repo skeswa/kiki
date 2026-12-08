@@ -41,18 +41,18 @@ Each [thread](appendix-a-glossary.md#thread) has one of two modes.
 
 A child that an agent starts gets its parent's mode and [permission setting](appendix-a-glossary.md#permission-setting). **A child can never be wider than its parent.** [`kk new`](09-commands.md#kk-new) and [`kk set`](09-commands.md#kk-set) refuse a wider value. If you narrow a thread, kiki narrows its [descendants](appendix-a-glossary.md#descendant) too.
 
-`kk set <thread> --mode` takes effect at the next command. A new permission setting takes effect when the [harness](appendix-a-glossary.md#harness) next starts, for example after [`kk restart`](09-commands.md#kk-restart).
+`kk set <thread> --mode` takes effect at the next command. A new permission setting takes effect when the [harness](appendix-a-glossary.md#harness) next starts, for example after [`kk resume`](09-commands.md#kk-resume).
 
 ## What an agent may do
 
-| Command                                                                                                                                                            | [Guarded](appendix-a-glossary.md#guarded) | [Autonomous](appendix-a-glossary.md#autonomous)                 |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- | --------------------------------------------------------------- |
-| Reading: [`kk ls`](09-commands.md#kk-ls), [`kk status`](09-commands.md#kk-status), [`kk events`](09-commands.md#kk-events)                                         | Yes                                       | Yes                                                             |
-| Waiting: [`kk wait`](09-commands.md#kk-wait)                                                                                                                       | Yes                                       | Yes                                                             |
-| [`kk done`](09-commands.md#kk-done) and [`kk sync`](09-commands.md#kk-sync), on its own [thread](appendix-a-glossary.md#thread)                                    | Yes                                       | Yes                                                             |
-| [`kk new`](09-commands.md#kk-new), below its own thread                                                                                                            | No                                        | Yes                                                             |
-| [`kk prompt`](09-commands.md#kk-prompt), [`kk close`](09-commands.md#kk-close), [`kk reopen`](09-commands.md#kk-reopen), [`kk restart`](09-commands.md#kk-restart) | No                                        | For threads in its reach                                        |
-| [`kk repair`](09-commands.md#kk-repair)                                                                                                                            | No                                        | For threads in its reach, and only choices that discard nothing |
+| Command                                                                                                                         | [Guarded](appendix-a-glossary.md#guarded) | [Autonomous](appendix-a-glossary.md#autonomous)                 |
+| ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------- |
+| Reading: [`kk ls`](09-commands.md#kk-ls), [`kk status`](09-commands.md#kk-status), [`kk events`](09-commands.md#kk-events)      | Yes                                       | Yes                                                             |
+| Waiting: [`kk wait`](09-commands.md#kk-wait)                                                                                    | Yes                                       | Yes                                                             |
+| [`kk done`](09-commands.md#kk-done) and [`kk sync`](09-commands.md#kk-sync), on its own [thread](appendix-a-glossary.md#thread) | Yes                                       | Yes                                                             |
+| [`kk new`](09-commands.md#kk-new), below its own thread                                                                         | No                                        | Yes                                                             |
+| [`kk prompt`](09-commands.md#kk-prompt), [`kk close`](09-commands.md#kk-close), [`kk resume`](09-commands.md#kk-resume)         | No                                        | For threads in its reach                                        |
+| [`kk repair`](09-commands.md#kk-repair)                                                                                         | No                                        | For threads in its reach, and only choices that discard nothing |
 
 An agent's **reach** is the threads that it, or an agent below it, created. A thread that you started on top of a [helper](appendix-a-glossary.md#helper) is not in anyone's reach but yours. The agent cannot close that helper while your thread sits on it.
 
@@ -104,7 +104,7 @@ In `unchecked`, nothing stops a mistake or a hostile web page. You must write `-
 
 Every running harness counts, except in threads that are `proposed` or `arrived`. So work that waits for review does not use a slot. There is one exception to the limit: a thread that a failed check sends back may put the repo over it. Kiki then starts no new agent until the repo is under it again.
 
-At the cap, [`kk new`](09-commands.md#kk-new), [`kk reopen`](09-commands.md#kk-reopen), and [`kk restart`](09-commands.md#kk-restart) refuse with [code 4](09-commands.md#exit-codes). The [owner](appendix-a-glossary.md#owner) may pass `--over-limit` for one command. An agent has to wait, or close a thread it started.
+At the cap, [`kk new`](09-commands.md#kk-new) and [`kk resume`](09-commands.md#kk-resume) refuse with [code 4](09-commands.md#exit-codes). The [owner](appendix-a-glossary.md#owner) may pass `--over-limit` for one command. An agent has to wait, or close a thread it started.
 
 ## Confirming destructive commands
 

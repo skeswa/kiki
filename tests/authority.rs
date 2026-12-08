@@ -175,7 +175,7 @@ fn an_autonomous_agent_manages_the_helper_it_made_and_each_step_names_it() {
         &["prompt", "helper", "-m", "Add the tests"],
     )
     .expect_ok();
-    w.kk_as(&auth, &at_auth, &["restart", "helper"]).expect_ok();
+    w.kk_as(&auth, &at_auth, &["resume", "helper"]).expect_ok();
 
     // Someone deletes the helper's bookmark. Putting it back discards
     // nothing, so the agent may choose it.
@@ -189,7 +189,7 @@ fn an_autonomous_agent_manages_the_helper_it_made_and_each_step_names_it() {
 
     w.kk_as(&auth, &at_auth, &["close", "helper"]).expect_ok();
     assert_eq!(w.row("helper")["lifecycle"], "closed");
-    w.kk_as(&auth, &at_auth, &["reopen", "helper"]).expect_ok();
+    w.kk_as(&auth, &at_auth, &["resume", "helper"]).expect_ok();
     assert_eq!(w.row("helper")["lifecycle"], "active");
 
     for kind in [
@@ -303,7 +303,7 @@ fn a_guarded_agent_reads_finishes_and_syncs_but_manages_nothing_until_widened() 
     for args in [
         vec!["new", "more", "--json"],
         vec!["close", "helper", "--json"],
-        vec!["restart", "helper", "--json"],
+        vec!["resume", "helper", "--json"],
         vec!["repair", "--json"],
     ] {
         let run = w.kk_as(&auth, &at_auth, &args);
@@ -414,11 +414,11 @@ fn a_new_permission_setting_counts_from_the_next_start_of_the_harness() {
 
     let run = w.kk(&["set", "auth", "--permissions", "ask"]);
     run.expect_ok();
-    assert!(run.stdout.contains("kk restart auth"), "{}", run.stdout);
+    assert!(run.stdout.contains("kk resume auth"), "{}", run.stdout);
     // The running harness keeps its mode: kiki never changes it.
     assert_eq!(w.home.harness_starts().len(), 1);
 
-    w.kk(&["restart", "auth"]).expect_ok();
+    w.kk(&["resume", "auth"]).expect_ok();
     assert_eq!(mode_of_last_start(&w), "default");
 }
 

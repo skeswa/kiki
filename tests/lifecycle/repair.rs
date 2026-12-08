@@ -225,7 +225,7 @@ fn two_harnesses_are_both_shown_and_only_the_owner_may_end_one() {
     assert!(pids.iter().all(|pid| super::support::process_exists(*pid)));
 
     // A restart refuses and points to repair.
-    let restart = w.kk(&["restart", "login", "--json"]);
+    let restart = w.kk(&["resume", "login", "--json"]);
     restart.expect_code(4);
     assert_eq!(restart.json()["error"]["reason"], "two_harnesses");
 

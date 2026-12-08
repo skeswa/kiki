@@ -1,4 +1,4 @@
-//! `kk close`, `kk reopen`, `kk restart`, `kk repair`, and `kk trash`: the
+//! `kk close`, `kk resume`, `kk resume`, `kk repair`, and `kk trash`: the
 //! commands that end, bring back, and mend threads. The rules are in
 //! `docs/reference/book/09-commands.md`, and the work is done in
 //! [`crate::thread`] and [`crate::cleanup`].
@@ -320,10 +320,89 @@ pub(crate) fn approval_card(
     crate::thread::approve::card(&cx, &store, thread_id)
 }
 
-/// `kk reopen`.
-pub(crate) fn reopen(outside: &Outside, thread: &str, over_limit: bool) -> Result<Output, Failure> {
+/// `kk resume`: brings an agent back in the same conversation
+/// (`docs/reference/book/09-commands.md#kk-resume`).
+///
+/// The thread's state says how. A closed thread is reopened: it gets a new
+/// workspace first. Any other thread has its agent started again where it
+/// is. `all` means every thread whose agent is stopped or crashed.
+pub(crate) fn resume(
+    outside: &Outside,
+    thread: Option<&str>,
+    all: bool,
+    account: Option<&str>,
+    over_limit: bool,
+) -> Result<Output, Failure> {
+    use crate::thread::restart;
     let Started { cx, mut store, cwd } = begin(outside)?;
-    let done = crate::thread::reopen::reopen(&cx, &mut store, &cwd, thread, over_limit)?;
+    if !all {
+        let thread_id = crate::thread::which::one(&store, thread, &cwd, "kk resume")?;
+        let closed = crate::thread::view::row(store.reader(), &thread_id)?
+            .is_some_and(|row| row.lifecycle == "closed");
+        if !closed {
+            let done =
+                restart::restart(&cx, &mut store, &cwd, Some(&thread_id), account, over_limit)?;
+            super::warn(&done.warnings);
+            return Ok(Output {
+                json: json!({
+                    "thread_id": done.thread_id,
+                    "name": done.name,
+                    "resumed": "restarted",
+                    "account": done.account,
+                }),
+                text: format!("restarted {} under account {}", done.name, done.account),
+            });
+        }
+        // A reopened thread keeps its account. Moving it is a second step,
+        // so that a failed move cannot leave a half-made workspace.
+        if account.is_some() {
+            return Err(Failure::new(
+                2,
+                "account_with_closed",
+                "--account moves a thread that is not closed; resume it first, then move it",
+            ));
+        }
+        return reopened(&cx, &mut store, &cwd, &thread_id, over_limit);
+    }
+    let done = restart::restart_all(&cx, &mut store, account, over_limit)?;
+    for one in &done.restarted {
+        super::warn(&one.warnings);
+    }
+    let names: Vec<&str> = done.restarted.iter().map(|one| one.name.as_str()).collect();
+    let mut lines = vec![if names.is_empty() {
+        "restarted none".to_string()
+    } else {
+        format!("restarted {}", names.join(", "))
+    }];
+    for (name, why) in &done.failed {
+        lines.push(format!("failed    {name}: {why}"));
+    }
+    if !done.left.is_empty() {
+        lines.push(format!(
+            "left      {} (the agent cap is reached)",
+            done.left.join(", ")
+        ));
+        return Err(Failure::new(4, "agent_cap", lines.join("\n"))
+            .with_next("kk resume --all --over-limit"));
+    }
+    if !done.failed.is_empty() {
+        return Err(Failure::failed("restart_failed", lines.join("\n")));
+    }
+    Ok(Output {
+        json: json!({ "restarted": names, "left": done.left }),
+        text: lines.join("\n"),
+    })
+}
+
+/// `kk resume` of a closed thread: reopens it and prints what came back.
+fn reopened(
+    cx: &crate::operations::Context<'_>,
+    store: &mut crate::store::Store,
+    cwd: &std::path::Path,
+    thread: &str,
+    over_limit: bool,
+) -> Result<Output, Failure> {
+    let done = crate::thread::reopen::reopen(cx, store, cwd, thread, over_limit)?;
     super::warn(&done.warnings);
     let mut lines = vec![format!(
         "reopened  {} at {}\n  {}",
@@ -347,6 +426,7 @@ pub(crate) fn reopen(outside: &Outside, thread: &str, over_limit: bool) -> Resul
             "thread_id": done.thread_id,
             "name": done.name,
             "lifecycle": "active",
+            "resumed": "reopened",
             "workspace": done.workspace,
             "start": done.start,
             "closed_how": done.how,
@@ -354,54 +434,6 @@ pub(crate) fn reopen(outside: &Outside, thread: &str, over_limit: bool) -> Resul
             "old_unfinished": done.unfinished,
             "copied": done.copied,
         }),
-        text: lines.join("\n"),
-    })
-}
-
-/// `kk restart`, for one thread or with `--all`.
-pub(crate) fn restart(
-    outside: &Outside,
-    thread: Option<&str>,
-    all: bool,
-    account: Option<&str>,
-    over_limit: bool,
-) -> Result<Output, Failure> {
-    use crate::thread::restart;
-    let Started { cx, mut store, cwd } = begin(outside)?;
-    if !all {
-        let done = restart::restart(&cx, &mut store, &cwd, thread, account, over_limit)?;
-        super::warn(&done.warnings);
-        return Ok(Output {
-            json: json!({ "thread_id": done.thread_id, "name": done.name, "account": done.account }),
-            text: format!("restarted {} under account {}", done.name, done.account),
-        });
-    }
-    let done = restart::restart_all(&cx, &mut store, account, over_limit)?;
-    for one in &done.restarted {
-        super::warn(&one.warnings);
-    }
-    let names: Vec<&str> = done.restarted.iter().map(|one| one.name.as_str()).collect();
-    let mut lines = vec![if names.is_empty() {
-        "restarted none".to_string()
-    } else {
-        format!("restarted {}", names.join(", "))
-    }];
-    for (name, why) in &done.failed {
-        lines.push(format!("failed    {name}: {why}"));
-    }
-    if !done.left.is_empty() {
-        lines.push(format!(
-            "left      {} (the agent cap is reached)",
-            done.left.join(", ")
-        ));
-        return Err(Failure::new(4, "agent_cap", lines.join("\n"))
-            .with_next("kk restart --all --over-limit"));
-    }
-    if !done.failed.is_empty() {
-        return Err(Failure::failed("restart_failed", lines.join("\n")));
-    }
-    Ok(Output {
-        json: json!({ "restarted": names, "left": done.left }),
         text: lines.join("\n"),
     })
 }
@@ -611,7 +643,7 @@ pub(crate) fn trash_restore(outside: &Outside, word: &str) -> Result<Output, Fai
     Ok(Output {
         json: json!({ "entry_id": entry.entry_id, "path": to }),
         text: format!(
-            "restored  {} to {}, as a plain folder. kk reopen {} makes it a thread again",
+            "restored  {} to {}, as a plain folder. kk resume {} makes it a thread again",
             entry.short(),
             tilde(&to),
             entry.thread_name

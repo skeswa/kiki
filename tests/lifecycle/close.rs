@@ -484,7 +484,7 @@ fn a_renamed_bookmark_rex_label_or_folder_is_still_the_same_thread() {
     .unwrap();
     drop(rex);
     assert_eq!(shown_id(&w), json!(thread_id));
-    w.kk(&["restart", "login"]).expect_ok();
+    w.kk(&["resume", "login"]).expect_ok();
     assert_eq!(w.live_sessions("login").len(), 1);
 
     // The folder: the thread stays, with its folder reported missing.
@@ -511,7 +511,7 @@ fn close_refuses_while_the_remembered_tip_is_above_at() {
     let first = w.finish_revision("login", "src/one.txt", "one\n");
     let tip = w.finish_revision("login", "src/two.txt", "two\n");
     w.kk(&["close", "login", "--keep", "--json"]).expect_ok();
-    w.kk(&["reopen", "login"]).expect_ok();
+    w.kk(&["resume", "login"]).expect_ok();
     // The reopened agent's first turn ends before the close.
     wait_for("the agent's turn to end", SOON, || {
         w.live_sessions("login")

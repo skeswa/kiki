@@ -80,7 +80,7 @@ pub(crate) fn set(
     }
     if let Some(permissions) = was("permissions") {
         lines.push(format!(
-            "  permissions  {permissions}; counts from the next start of its agent, such as kk restart {}",
+            "  permissions  {permissions}; counts from the next start of its agent, such as kk resume {}",
             view.name()
         ));
     }
@@ -540,7 +540,7 @@ pub(crate) fn status(
     if messages_waiting + notes_waiting > 0 {
         let given_up = match notes_given_up {
             0 => String::new(),
-            n => format!(" ({n} not delivered after every try; see kk switch or kk restart)"),
+            n => format!(" ({n} not delivered after every try; see kk switch or kk resume)"),
         };
         lines.push(format!(
             "  waiting   {} and {}{given_up}",

@@ -26,7 +26,7 @@ Commands used every day have one short word:
 
 - [`new`](09-commands.md#kk-new), [`switch`](09-commands.md#kk-switch), [`ls`](09-commands.md#kk-ls), [`status`](09-commands.md#kk-status)
 - [`done`](09-commands.md#kk-done), [`sync`](09-commands.md#kk-sync), [`wait`](09-commands.md#kk-wait), [`prompt`](09-commands.md#kk-prompt)
-- [`close`](09-commands.md#kk-close), [`approve`](09-commands.md#kk-approve), [`reopen`](09-commands.md#kk-reopen), [`restart`](09-commands.md#kk-restart), [`repair`](09-commands.md#kk-repair)
+- [`close`](09-commands.md#kk-close), [`approve`](09-commands.md#kk-approve), [`resume`](09-commands.md#kk-resume), [`repair`](09-commands.md#kk-repair)
 
 Commands that look after kiki itself are grouped under a second word, as in [`kk repo ls`](09-commands.md#kk-repo), [`kk trash restore`](09-commands.md#kk-trash), and [`kk config show`](09-commands.md#kk-config).
 

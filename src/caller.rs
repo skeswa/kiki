@@ -184,7 +184,7 @@ pub fn require_own_thread(thread_id: &str, command: &str) -> Result<(), Failure>
 }
 
 /// The rule for "descendants" commands, such as `kk close` and
-/// `kk restart`: the owner for any thread; an autonomous agent for threads
+/// `kk resume`: the owner for any thread; an autonomous agent for threads
 /// in its reach, and never for its own thread.
 ///
 /// Like everything here, it reads the agent's mode now, so `kk set --mode`

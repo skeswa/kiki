@@ -1,4 +1,4 @@
-//! `kk reopen`. See `docs/reference/book/03-threads.md#reopening`.
+//! `kk resume` of a closed thread. See `docs/reference/book/03-threads.md#reopening`.
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -19,9 +19,17 @@ fn a_kept_thread_reopens_at_its_tip_with_its_ignored_files_and_conversation() {
     let folder = w.folder("login");
     assert!(!folder.exists());
 
-    let run = w.kk(&["reopen", "login", "--json"]);
+    // A closed thread keeps its account when it comes back, and the old
+    // command is gone (D-0038).
+    let run = w.kk(&["resume", "login", "--account", "work", "--json"]);
+    run.expect_code(2);
+    assert_eq!(run.json()["error"]["reason"], "account_with_closed");
+    w.kk(&["reopen", "login"]).expect_code(2);
+
+    let run = w.kk(&["resume", "login", "--json"]);
     run.expect_ok();
     let shown = run.json();
+    assert_eq!(shown["resumed"], "reopened");
     assert_eq!(shown["lifecycle"], "active");
     assert_eq!(shown["start"], json!(tip));
     assert_eq!(shown["copied"], json!([".env"]));
@@ -60,7 +68,7 @@ fn a_thread_with_no_changes_reopens_at_its_base_with_a_new_bookmark() {
     let made = w.new_thread("login");
     w.kk(&["close", "login"]).expect_ok();
     assert!(!w.bookmarks().contains("login "));
-    let run = w.kk(&["reopen", "login", "--json"]);
+    let run = w.kk(&["resume", "login", "--json"]);
     run.expect_ok();
     assert_eq!(run.json()["start"], made["synced_base"]);
     assert!(w.bookmarks().contains("login "), "{}", w.bookmarks());
@@ -78,7 +86,7 @@ fn reopen_prints_how_to_bring_back_unfinished_work() {
         .as_str()
         .unwrap()
         .to_string();
-    let run = w.kk(&["reopen", "login"]);
+    let run = w.kk(&["resume", "login"]);
     run.expect_ok();
     assert!(
         run.stderr.contains(&format!("jj restore --from {commit}")),
@@ -95,7 +103,7 @@ fn two_reopens_at_once_let_one_win() {
     let start = || {
         w.home
             .command(KK_TEST)
-            .args(["reopen", "login", "--json"])
+            .args(["resume", "login", "--json"])
             .current_dir(&w.repo)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -118,10 +126,10 @@ fn reopen_is_refused_at_the_agent_cap_unless_the_owner_goes_over() {
     w.new_thread("login");
     w.kk(&["close", "login"]).expect_ok();
     w.new_thread("other");
-    let run = w.kk(&["reopen", "login", "--json"]);
+    let run = w.kk(&["resume", "login", "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "agent_cap");
-    w.kk(&["reopen", "login", "--over-limit"]).expect_ok();
+    w.kk(&["resume", "login", "--over-limit"]).expect_ok();
     assert_eq!(w.thread("login")["lifecycle"], "active");
 }
 
@@ -139,7 +147,7 @@ fn an_agent_that_never_reports_in_leaves_the_thread_closed_and_edits_for_repair(
         }),
     );
     let folder = w.folder("login");
-    let mut reopen = w.home.spawn_kk(&w.repo, &["reopen", "login", "--json"]);
+    let mut reopen = w.home.spawn_kk(&w.repo, &["resume", "login", "--json"]);
     reopen.wait_for("the harness to write", || {
         folder.join("src/new.txt").is_file().then_some(())
     });

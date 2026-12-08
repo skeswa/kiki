@@ -1314,7 +1314,7 @@ pub fn save_handoff(
 
 /// For a launch that resumes a conversation, in the claim's transaction:
 /// the message its first prompt carries. A run started for a wake carries
-/// that wake. Any other resume, such as the owner's `kk restart`, takes
+/// that wake. Any other resume, such as the owner's `kk resume`, takes
 /// the thread's waiting wake, so its messages go with it and are not sent
 /// twice. Returns `None` with no wake.
 pub fn for_resume(
