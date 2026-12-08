@@ -39,6 +39,7 @@ use serde_json::json;
 use crate::failure::Failure;
 use crate::store::{Event, Store, new_id, record_event};
 
+pub mod children;
 pub mod wake;
 
 /// A hook that can carry a note's text to the agent.

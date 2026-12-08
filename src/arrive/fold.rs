@@ -443,6 +443,9 @@ fn record(tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failu
         ));
     }
     crate::note::store_with_id(tx, &note_id, parent_id, "folded", arrival_id, &text, now)?;
+    // If this was the last helper on its way, the parent is woken with the
+    // news (reason 2 in `harness-adapter.md#starting-a-turn`).
+    crate::note::children::settle(tx, parent_id, now)?;
     Ok(())
 }
 

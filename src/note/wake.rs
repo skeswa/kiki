@@ -559,11 +559,56 @@ pub fn run(cx: &Context<'_>, store: &mut Store, thread_id: &str) -> Result<(), F
     let Some(wake) = open(store.reader(), thread_id)? else {
         return Ok(());
     };
+    if wake.state == "waiting" && read_already(cx, store, &wake)? {
+        return Ok(());
+    }
     let settings = settings(&live.root);
     match wake.state.as_str() {
         "sent" => after_sending(cx, store, wake, settings),
         _ => send(cx, store, &live, wake, settings),
     }
+}
+
+/// A waiting wake whose notes the agent already read at its hooks, as a
+/// parent in a turn reads its children's results at its next tool batch.
+/// Sending it would only repeat them, so it ends as delivered. A handoff
+/// is never read this way: it must restart the agent.
+fn read_already(cx: &Context<'_>, store: &mut Store, wake: &Open) -> Result<bool, Failure> {
+    if wake.account.is_some() {
+        return Ok(false);
+    }
+    let now = cx.now();
+    store.write(|tx| {
+        let unread: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM notes WHERE wake_id = ?1
+                   AND seen_at IS NULL AND gave_up_at IS NULL)",
+                [&wake.wake_id],
+                |row| row.get(0),
+            )
+            .map_err(db("read a wake's notes"))?;
+        if unread {
+            return Ok(false);
+        }
+        let changed = tx
+            .execute(
+                "UPDATE wakes SET state = 'delivered', ended_at = ?2
+                 WHERE wake_id = ?1 AND state = 'waiting'",
+                params![wake.wake_id, now],
+            )
+            .map_err(db("end a wake"))?;
+        if changed > 0 {
+            event(
+                tx,
+                wake,
+                "wake_delivered",
+                "silent",
+                json!({"wake_id": wake.wake_id, "attempts": wake.attempts, "seen_in": "hooks"}),
+                now,
+            )?;
+        }
+        Ok(true)
+    })
 }
 
 /// Messages from `kk prompt` that came while a wake was `sent` wait with

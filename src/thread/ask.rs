@@ -194,6 +194,11 @@ pub fn ended(
             params![turn.thread_id, outcome],
         )
         .map_err(db("store the outcome"))?;
+        // A turn that a note goes on with has not ended yet: its result
+        // goes to the parent at the `Stop` that ends it.
+        if !continues {
+            note::children::turn_ended(tx, turn.thread_id, turn.session_id, outcome, now)?;
+        }
         if outcome != "blocked" {
             return Ok(());
         }

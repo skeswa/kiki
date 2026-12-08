@@ -523,3 +523,196 @@ fn an_idle_update_with_conflicts_leaves_a_guarded_agent_asleep_and_tells_the_own
             .any(|entry| entry["kind"] == "woken")
     );
 }
+
+// Results from children, and reason 2: no helper runs or is proposed any
+// more (`harness-adapter.md#results-from-children`).
+
+/// `auth` with an idle stand-in agent, its helpers `h1` and `h2` that its
+/// agent made, and `tests`, a child the owner made. None of the children
+/// has an agent yet.
+struct Family {
+    home: Home,
+    repo: PathBuf,
+    auth: Thread,
+    h1: Thread,
+    h2: Thread,
+    tests: Thread,
+    auth_agent: support::LiveAgent,
+}
+
+fn family(more: &str) -> Family {
+    let home = Home::new();
+    let repo = std::fs::canonicalize(home.repo("app")).unwrap();
+    let repo_id = home.register(&repo);
+    home.write_config(&format!("[update]\nquiet_period = \"0s\"\n{more}"));
+    let trunk = home.commit(&repo, "main");
+    let auth = home.add_thread(&repo, &repo_id, "auth");
+    let h1 = home.add_child(&repo, &repo_id, "h1", &auth, &trunk);
+    let h2 = home.add_child(&repo, &repo_id, "h2", &auth, &trunk);
+    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
+    home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET created_by = ?1 WHERE thread_id IN (?2, ?3)",
+            [&auth.id, &h1.id, &h2.id],
+        )
+        .unwrap();
+    });
+    let auth_agent = home.live_agent(&auth, "claude-code");
+    Family {
+        home,
+        repo,
+        auth,
+        h1,
+        h2,
+        tests,
+        auth_agent,
+    }
+}
+
+impl Family {
+    /// Gives `thread` a stand-in agent that is in a turn.
+    fn working(&self, thread: &Thread) -> support::LiveAgent {
+        let agent = self.home.live_agent(thread, "claude-code");
+        self.home
+            .agent_hook(&agent, "UserPromptSubmit", json!({"prompt": "go"}))
+            .expect_ok();
+        agent
+    }
+
+    fn stop(&self, agent: &support::LiveAgent, message: &str) {
+        self.home
+            .agent_hook(
+                agent,
+                "Stop",
+                json!({
+                    "stop_hook_active": false,
+                    "last_assistant_message": message,
+                    "background_tasks": [],
+                }),
+            )
+            .expect_ok();
+    }
+
+    fn wakes(&self) -> Vec<Value> {
+        self.home.rows(&format!(
+            "SELECT * FROM wakes WHERE thread_id = '{}' ORDER BY created_at, rowid",
+            self.auth.id
+        ))
+    }
+
+    /// The texts of the notes in a wake, oldest first.
+    fn in_wake(&self, wake: &Value) -> Vec<String> {
+        self.home
+            .rows(&format!(
+                "SELECT text FROM notes WHERE wake_id = '{}' ORDER BY created_at, rowid",
+                wake["wake_id"].as_str().unwrap()
+            ))
+            .into_iter()
+            .map(|note| note["text"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+#[test]
+fn the_parent_is_woken_once_after_its_last_running_helper_stops_with_both_results() {
+    let f = family("");
+    let a1 = f.working(&f.h1);
+    let a2 = f.working(&f.h2);
+    let at = f.working(&f.tests);
+
+    // The first helper stops: its result waits for the parent, with no
+    // wake, since the second still runs.
+    f.stop(&a1, "Added the login form.");
+    assert!(f.wakes().is_empty(), "{:?}", f.wakes());
+    let results = f.home.rows(&format!(
+        "SELECT * FROM notes WHERE thread_id = '{}' AND kind = 'child_result'",
+        f.auth.id
+    ));
+    assert_eq!(results.len(), 1);
+    let text = results[0]["text"].as_str().unwrap();
+    assert!(text.contains("Your child h1 ended its turn: done."), "{text}");
+    assert!(text.contains("Added the login form."), "{text}");
+
+    // The second stops: one wake, holding both results. `tests` still
+    // runs, but the owner made it, so it is not a helper.
+    f.stop(&a2, "Wrote the session store.");
+    let wakes = f.wakes();
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert_eq!(wakes[0]["state"], "waiting");
+    let texts = f.in_wake(&wakes[0]);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("h1") && texts[0].contains("Added the login form."));
+    assert!(texts[1].contains("h2") && texts[1].contains("Wrote the session store."));
+    let stopped = f.home.events_of("children_stopped");
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0]["thread_id"], json!(f.auth.id));
+    assert_eq!(stopped[0]["level"], "soft");
+
+    // The owner's child sends its result, but wakes nobody.
+    f.stop(&at, "The tests pass.");
+    assert_eq!(f.wakes().len(), 1);
+    assert_eq!(f.home.events_of("children_stopped").len(), 1);
+    let _ = &f.repo;
+}
+
+#[test]
+fn a_proposed_helper_holds_the_wake_back_until_it_folds_then_wakes_once_more() {
+    let f = family("[arrive.parent]\napproval = \"human\"\n");
+    f.home.finish(&f.h1, "login.txt", "Add the login form");
+    let run = f.home.kk_env(
+        &f.auth.workspace,
+        &["close", "h1", "--json"],
+        &[("KIKI_THREAD", &f.auth.id)],
+    );
+    run.expect_ok();
+    assert_eq!(run.json()["how"], "proposed", "{}", run.stdout);
+
+    // h2 stops, but h1 is still proposed: no wake yet.
+    let a2 = f.working(&f.h2);
+    f.stop(&a2, "Wrote the session store.");
+    assert!(f.wakes().is_empty(), "{:?}", f.wakes());
+
+    // The owner approves, h1 folds into the idle parent, and the parent
+    // gets one wake with h2's result and the fold.
+    f.home.kk_in(&f.repo, &["approve", "h1"]).expect_ok();
+    let wakes = f.wakes();
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    let texts = f.in_wake(&wakes[0]);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("Wrote the session store."), "{texts:?}");
+    assert!(texts[1].contains("Your helper h1 folded"), "{texts:?}");
+    assert_eq!(f.home.events_of("children_stopped").len(), 1);
+}
+
+#[test]
+fn a_wake_whose_notes_the_parent_already_read_is_not_sent() {
+    let f = family("");
+    let a1 = f.working(&f.h1);
+    f.stop(&a1, "Added the login form.");
+    let wake = f.wakes().remove(0);
+
+    // The owner wrote to the parent first: its prompt carries the result,
+    // and the turn goes on past it.
+    let parent = &f.auth_agent;
+    let prompt = f
+        .home
+        .agent_hook(parent, "UserPromptSubmit", json!({"prompt": "go on"}));
+    prompt.expect_ok();
+    assert!(
+        prompt.stdout.contains("Added the login form."),
+        "{}",
+        prompt.stdout
+    );
+    f.stop(parent, "Merged it.");
+
+    // The wake step finds nothing left to say.
+    let run = f.home.drive(&["wakes"]);
+    run.expect_ok();
+    let wake = f
+        .wakes()
+        .into_iter()
+        .find(|found| found["wake_id"] == wake["wake_id"])
+        .unwrap();
+    assert_eq!(wake["state"], "delivered");
+    assert!(f.home.harness_starts().is_empty());
+}

@@ -879,6 +879,9 @@ fn check_failed(
                 &text,
                 now,
             )?;
+            // The helper is `active` again, so it may have been the last
+            // one on its way (reason 2 in `harness-adapter.md#starting-a-turn`).
+            crate::note::children::settle(tx, parent, now)?;
         }
         if gave_up {
             event(
