@@ -140,3 +140,78 @@ fn follow_prints_new_events_as_they_happen() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// 14-testing.md, "Commands and output": a cursor from earlier, then
+/// `--follow`, prints every later event once, in order. The stored
+/// events and the live ones meet while other commands keep writing, so a
+/// repeat or a gap would show at that seam.
+#[test]
+fn a_cursor_then_follow_prints_every_later_event_once_in_order() {
+    let (home, app, _blog) = setup();
+    let cursor = lines(&home.kk(&["events", "--json"]).stdout)[0]["seq"]
+        .as_i64()
+        .unwrap();
+
+    // Writers start before the follower, and go on while it starts.
+    let writers: Vec<_> = (0..4)
+        .map(|n| {
+            let flag = if n % 2 == 0 { "--pin" } else { "--no-pin" };
+            home.command(KK_TEST)
+                .args(["set", "login", flag])
+                .current_dir(&app)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let mut child = home
+        .command(KK_TEST)
+        .args([
+            "events",
+            "--since",
+            &cursor.to_string(),
+            "--follow",
+            "--json",
+        ])
+        .current_dir(home.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    for writer in writers {
+        support::finish(writer);
+    }
+    // One more event after the follower surely runs.
+    home.kk_in(&app, &["set", "login", "--mode", "guarded"])
+        .expect_ok();
+
+    let expected: Vec<i64> = home
+        .rows(&format!(
+            "SELECT seq FROM events WHERE seq > {cursor} ORDER BY seq"
+        ))
+        .iter()
+        .map(|row| row["seq"].as_i64().unwrap())
+        .collect();
+    assert!(expected.len() >= 2, "{expected:?}");
+    let mut printed = Vec::new();
+    while printed.last() != expected.last() {
+        let line = receive
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("printed {printed:?}, expected {expected:?}"));
+        let event: Value = serde_json::from_str(&line).unwrap();
+        printed.push(event["seq"].as_i64().unwrap());
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(printed, expected);
+}
