@@ -434,9 +434,12 @@ fn run_inner(
     let me = outside.processes.this_process().ok_or_else(|| {
         Failure::outside("no_process", "the check runner cannot read its own process")
     })?;
+    // The tip is in the name because the gates restart when the tip
+    // changes, and the check at the old tip may still run in its folder.
     let name = format!(
-        "kiki-check-{}-{position}-{attempt}",
-        &arrival_id[arrival_id.len().saturating_sub(8)..]
+        "kiki-check-{}-{}-{position}-{attempt}",
+        &arrival_id[arrival_id.len().saturating_sub(8)..],
+        crate::chain::short(tip)
     );
     let folder = state_dir.join("checks").join(&name);
     let deadline = cx.now() + job.timeout.as_millis() as i64;
