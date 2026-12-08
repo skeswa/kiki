@@ -345,6 +345,7 @@ During [`proposed`](appendix-a-glossary.md#proposed), `arrival` holds `target`, 
 - If you set `[done] check`, that command runs first. If it fails, nothing is committed, its output is printed, and `kk done` exits with 1.
 - It refuses with code 4 when there are no changes, and when the thread is stale, [`diverged`](appendix-a-glossary.md#diverged), or in [`recovery`](appendix-a-glossary.md#recovery). For a stale [workspace](appendix-a-glossary.md#workspace) it names [`kk sync`](#kk-sync).
 - It also refuses with code 4 while the working revision or a [revision](appendix-a-glossary.md#ext-revision) beneath it has [conflicts](appendix-a-glossary.md#ext-conflict). Editing files fixes only the working revision. `kk done` prints the command that moves the fix down.
+- It refuses once with code 4, reason `undoes_update`, when the [working revision](appendix-a-glossary.md#working-revision) [puts back lines](05-cascade.md#edits-that-undo-an-update) that the last [base update](appendix-a-glossary.md#base-update) replaced. It leaves a [note](appendix-a-glossary.md#note) that names the files. Run `kk done` again if you meant it: it goes ahead, and records the soft event [`base_change_undone`](12-observability.md#attention-events). There is no flag for this.
 - If [jj](appendix-a-glossary.md#ext-jj) left a file out, because it is above jj's size limit (1 MiB by default), `kk done` finishes the rest. It names that file, which still counts as [unfinished work](appendix-a-glossary.md#unfinished-work).
 - `jj commit` works too. [Catch-up](appendix-a-glossary.md#catch-up) notices it, but `[done] check` does not run.
 
@@ -361,6 +362,12 @@ fix the file, then run: jj squash --into e02b7714
 ```
 
 [Conflicts](05-cascade.md#conflicts) explains why.
+
+```text
+$ kk done -m "Rewrite the session loader"
+refused: src/session.ts puts back what the last base update replaced
+read it again, and redo your edit; or run kk done again if you meant it
+```
 
 In [Codex](appendix-a-glossary.md#codex)'s [sandbox](appendix-a-glossary.md#ext-sandbox), committing to a [colocated](appendix-a-glossary.md#ext-colocated-repository) repo failed when measured. [Codex](13-architecture/harness-adapter.md#codex) has the plan, which may make `kk done` leave a request for a [hook](appendix-a-glossary.md#ext-hook) to carry out. Every other [`kk`](appendix-a-glossary.md#kk) command must also write kiki's database from inside that sandbox. [Observation 8](15-build-sequencing.md#observations) tests them all.
 

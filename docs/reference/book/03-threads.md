@@ -212,12 +212,13 @@ At session start, the [agent](appendix-a-glossary.md#ext-agent) gets a few hundr
 `kk done` does this:
 
 1. Refuse, with [exit code](appendix-a-glossary.md#ext-exit-code) 4 and the reason, if `@` is empty, the [workspace is stale](appendix-a-glossary.md#ext-stale-workspace), or the thread is [`diverged`](appendix-a-glossary.md#diverged) or in [`recovery`](appendix-a-glossary.md#recovery). Refuse too if a [revision](appendix-a-glossary.md#ext-revision) on the [owned chain](appendix-a-glossary.md#owned-chain) has [conflicts](appendix-a-glossary.md#ext-conflict). For one beneath `@`, print the `jj squash --into` command that fixes it.
-2. Run the `[done] check` command, if you set one. The default is none. If it fails, print its output and stop. If files changed while it ran, stop and ask for another run.
-3. [Commit](appendix-a-glossary.md#ext-commit) `@` with the description.
-4. Move the [bookmark](appendix-a-glossary.md#bookmark) to the [finished tip](appendix-a-glossary.md#finished-tip).
-5. Print which children will be updated.
+2. Refuse once, with code 4 and the reason `undoes_update`, if `@` [puts back what the last base update replaced](05-cascade.md#edits-that-undo-an-update). Kiki leaves a [note](appendix-a-glossary.md#note) that names the files. The next `kk done` goes ahead and records the soft event `base_change_undone`.
+3. Run the `[done] check` command, if you set one. The default is none. If it fails, print its output and stop. If files changed while it ran, stop and ask for another run.
+4. [Commit](appendix-a-glossary.md#ext-commit) `@` with the description.
+5. Move the [bookmark](appendix-a-glossary.md#bookmark) to the [finished tip](appendix-a-glossary.md#finished-tip).
+6. Print which children will be updated.
 
-If kiki is killed after step 3, the next [catch-up](appendix-a-glossary.md#catch-up) moves the bookmark and queues the updates. A plain `jj commit` works too. Catch-up sees it the same way, but no `[done]` check runs.
+If kiki is killed after step 4, the next [catch-up](appendix-a-glossary.md#catch-up) moves the bookmark and queues the updates. A plain `jj commit` works too. Catch-up sees it the same way, but no `[done]` check runs.
 
 **When a turn ends.** Suppose there is [unfinished work](appendix-a-glossary.md#unfinished-work), and the thread is a [helper](appendix-a-glossary.md#helper), has children, or was asked to [arrive](appendix-a-glossary.md#arrive). The `Stop` [hook](appendix-a-glossary.md#ext-hook) then continues the turn with one [note](appendix-a-glossary.md#note). It asks the agent to finish, or to say why not. Kiki asks at most `[done] ask_attempts` times per [prompt](appendix-a-glossary.md#ext-prompt) (default 1). Then it lets the agent stop. The thread shows `unfinished, 3 files` after that, or when `[done] ask_timeout` (default `10m`) has passed. Continuing a turn this way is documented, not yet tested; see [Observations](15-build-sequencing.md#observations).
 

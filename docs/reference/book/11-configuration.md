@@ -202,6 +202,7 @@ If `rex` is not on [`PATH`](appendix-a-glossary.md#ext-environment-variable), ki
 | `usage_limit`                                     | level        | `"loud"`  | An [account](appendix-a-glossary.md#account) reached its usage limit, and kiki did not move the thread                         |
 | [`landed`](appendix-a-glossary.md#land)           | level        | `"soft"`  | Work landed and was cleaned up                                                                                                 |
 | `children_stopped`                                | level        | `"soft"`  | No [helper](appendix-a-glossary.md#helper) of a [parent](appendix-a-glossary.md#parent-thread) is running or proposed any more |
+| `base_change_undone`                              | level        | `"soft"`  | Finished work undoes the last [base update](appendix-a-glossary.md#base-update) in some files, on purpose                      |
 | `handed_off`                                      | level        | `"soft"`  | Kiki moved a thread to another account after a usage limit                                                                     |
 
 | Level    | What you get                 |
@@ -308,26 +309,27 @@ bin = "rex"
 app = "/Applications/Rex.app"
 
 [notifications]
-provider         = "macos"
-command          = []
-agent_blocked    = "loud"
-agent_crashed    = "loud"
-conflicted       = "loud"
-recovery         = "loud"
-diverged         = "loud"
-gate_failed      = "loud"
-approval_wanted  = "loud"
-delivery_failed  = "loud"
-trash_disk_low   = "loud"
-trash_late_edit  = "loud"
-operation_stuck  = "loud"
-rex_server_bad   = "loud"
-rex_restarted    = "loud"
-updates_in_place = "loud"
-usage_limit      = "loud"
-landed           = "soft"
-children_stopped = "soft"
-handed_off       = "soft"
+provider           = "macos"
+command            = []
+agent_blocked      = "loud"
+agent_crashed      = "loud"
+conflicted         = "loud"
+recovery           = "loud"
+diverged           = "loud"
+gate_failed        = "loud"
+approval_wanted    = "loud"
+delivery_failed    = "loud"
+trash_disk_low     = "loud"
+trash_late_edit    = "loud"
+operation_stuck    = "loud"
+rex_server_bad     = "loud"
+rex_restarted      = "loud"
+updates_in_place   = "loud"
+usage_limit        = "loud"
+landed             = "soft"
+children_stopped   = "soft"
+handed_off         = "soft"
+base_change_undone = "soft"
 
 [paths]
 state_dir       = "~/.local/share/kiki"
