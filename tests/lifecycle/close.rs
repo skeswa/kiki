@@ -3,6 +3,7 @@
 //! `docs/reference/book/03-threads.md#cleanup-and-trash`.
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -364,4 +365,101 @@ fn an_edit_during_cleanup_stops_it_and_the_thread_is_active_again() {
     assert_eq!(late.len(), 1);
     assert_eq!(late[0]["level"], "loud");
     assert!(w.trash().is_empty());
+}
+
+/// The cleanup table's row "Unlanded and stale: never cleaned up; listed".
+#[test]
+fn an_unlanded_thread_untouched_for_22_days_is_stale_and_never_cleaned_up_by_itself() {
+    let w = world();
+    let made = w.home.add_thread(&w.repo, &w.repo_id, "idea");
+    let day = Duration::from_secs(86_400);
+    let conditions = || {
+        let listed = w.kk(&["ls", "--json"]);
+        listed.expect_ok();
+        listed.json()["repos"][0]["threads"][0]["conditions"].clone()
+    };
+
+    w.home.advance_clock(day * 20);
+    assert!(!conditions().as_array().unwrap().contains(&json!("stale")));
+    w.home.advance_clock(day * 2);
+    assert!(conditions().as_array().unwrap().contains(&json!("stale")));
+    let text = w.kk(&["ls"]);
+    assert!(
+        line_with(&text.stdout, "idea").contains("stale"),
+        "{}",
+        text.stdout
+    );
+
+    // Even the watcher, which does all due work, leaves it alone.
+    let _watcher = w.home.start_watcher();
+    w.home.advance_clock(day * 30);
+    w.kk(&["ls"]).expect_ok();
+    assert_eq!(w.thread("idea")["lifecycle"], "active");
+    assert!(made.workspace.is_dir());
+    assert!(w.trash().is_empty());
+}
+
+fn line_with<'a>(text: &'a str, word: &str) -> &'a str {
+    text.lines()
+        .find(|line| line.contains(word))
+        .unwrap_or_else(|| panic!("no {word} in {text}"))
+}
+
+/// The row "A renamed folder, bookmark, or Rex label: the same thread".
+/// kiki names a thread by its `thread_id`, never by a name someone can
+/// change.
+#[test]
+fn a_renamed_bookmark_rex_label_or_folder_is_still_the_same_thread() {
+    let w = world();
+    let made = w.new_thread("login");
+    let thread_id = made["thread"]["thread_id"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| w.id("login"));
+    let shown_id = |w: &super::World| {
+        let listed = w.kk(&["ls", "--json"]);
+        listed.expect_ok();
+        listed.json()["repos"][0]["threads"][0]["thread_id"].clone()
+    };
+
+    // The bookmark.
+    w.home
+        .jj(&w.repo, &["bookmark", "rename", "login", "login-renamed"]);
+    assert_eq!(shown_id(&w), json!(thread_id));
+    w.kk(&["status", "login"]).expect_ok();
+
+    // The Rex label.
+    let outside = w.home.outside();
+    let socket = kiki::thread::rex_server::spec(&w.home.state_dir()).socket;
+    let mut rex = outside
+        .rex
+        .connect(&socket, Duration::from_secs(5))
+        .unwrap_or_else(|_| panic!("no fake Rex server"));
+    let session = w.thread("login")["rex_session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    rex.call(
+        "session.set_label",
+        json!({ "session_id": session, "label": "someone else's" }),
+    )
+    .unwrap();
+    drop(rex);
+    assert_eq!(shown_id(&w), json!(thread_id));
+    w.kk(&["restart", "login"]).expect_ok();
+    assert_eq!(w.live_sessions("login").len(), 1);
+
+    // The folder: the thread stays, with its folder reported missing.
+    let moved = w.home.path().join("moved-away");
+    std::fs::rename(w.folder("login"), &moved).unwrap();
+    assert_eq!(shown_id(&w), json!(thread_id));
+    let status = w.kk(&["status", "login", "--json"]);
+    status.expect_ok();
+    assert_eq!(status.json()["thread_id"], json!(thread_id));
+    assert_eq!(status.json()["problems"][0]["kind"], "folder_missing");
+    std::fs::rename(&moved, w.folder("login")).unwrap();
+    assert_eq!(
+        w.kk(&["status", "login", "--json"]).json()["problems"],
+        json!([])
+    );
 }

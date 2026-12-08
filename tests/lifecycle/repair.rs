@@ -39,6 +39,10 @@ fn a_missing_folder_is_listed_and_made_again_at_the_last_working_revision() {
     let asked = w.kk(&["repair", "login"]);
     asked.expect_code(3);
     assert!(asked.stderr.contains("recreate"), "{}", asked.stderr);
+    // With --json it is a read, which a script answers with --choose.
+    let listed = w.kk(&["repair", "login", "--json"]);
+    listed.expect_ok();
+    assert_eq!(listed.json()["problems"][0]["kind"], "folder_missing");
 
     // An agent may not take a choice that is the owner's.
     let other = w.home.add_thread(&w.repo, &w.repo_id, "other");

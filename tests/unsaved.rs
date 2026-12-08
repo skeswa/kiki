@@ -1,11 +1,12 @@
 //! End-to-end tests of unsaved files: files that jj did not save and that
 //! are not ignored (`docs/reference/book/02-invariants.md#unsaved-files`).
 //!
-//! Each test makes a real jj repo and a thread folder, writes files into
-//! it, and asks kiki's guard, which close, a fold, and cleanup call before
-//! they move anything. Those commands are not built yet, so the tests call
-//! the guard itself, with real jj through the shim and the real database.
-//! The rows are in `docs/reference/book/14-testing.md#no-edit-is-lost`.
+//! Each test makes a real jj repo and a thread folder and writes files into
+//! it. `kk close` is built, so its rows run the real `kk`. A fold and
+//! automatic cleanup are not built yet, so for them the tests call kiki's
+//! guard itself, which each will call before it moves anything, with real
+//! jj through the shim and the real database. The rows are in
+//! `docs/reference/book/14-testing.md#no-edit-is-lost`.
 
 mod support;
 
@@ -312,4 +313,34 @@ fn a_warning_kiki_cannot_read_is_an_error_not_silence() {
         assert_eq!(failure.code, 5);
         assert!(thread.unsaved_events().is_empty());
     }
+}
+
+#[test]
+fn kk_close_names_an_unsaved_file_and_closes_once_it_is_ignored() {
+    let thread = thread();
+    let kk = |args: &[&str]| thread.home.kk_in(&thread.repo, args);
+    let bytes = thread.write("big.bin", TOO_BIG);
+
+    for _ in 0..2 {
+        let run = kk(&["close", "tests", "--unfinished", "--json"]);
+        run.expect_code(4);
+        let error = &run.json()["error"];
+        assert_eq!(error["reason"], unsaved::REASON);
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("\"big.bin\""), "{message}");
+        assert!(thread.folder.join("big.bin").is_file());
+    }
+    assert_eq!(
+        thread.home.rows("SELECT lifecycle FROM threads")[0]["lifecycle"],
+        "active"
+    );
+
+    // Ignoring it lets the close go on, and the ignored file goes to the
+    // trash with the folder, byte for byte.
+    std::fs::write(thread.folder.join(".gitignore"), "big.bin\n").unwrap();
+    let run = kk(&["close", "tests", "--unfinished", "--json"]);
+    run.expect_ok();
+    let moved = thread.home.rows("SELECT trash_path FROM trash");
+    let moved = PathBuf::from(moved[0]["trash_path"].as_str().unwrap());
+    assert_eq!(std::fs::read(moved.join("big.bin")).unwrap(), bytes);
 }

@@ -340,6 +340,33 @@ fn an_agent_that_never_reports_in_fails_the_thread_and_trashes_the_folder() {
     home.kk_in(&repo, &["new", "login"]).expect_ok();
 }
 
+/// The row "Rex starts the launcher in the wrong folder": the launcher
+/// refuses, so no harness starts, and the thread ends `failed`.
+#[test]
+fn a_launcher_started_in_the_wrong_folder_refuses_and_the_thread_fails() {
+    let (home, repo, _) = setup();
+    home.rex_fault(
+        "home",
+        json!({"method": "session.create", "action": "wrong_cwd"}),
+    );
+
+    let mut new = home.spawn_kk(&repo, &["new", "login", "--json"]);
+    let block = new.wait_for("the terminal", || home.rex_blocks().into_iter().next());
+    let output = new.wait_for("the launcher to refuse", || {
+        let output = home.rex_block_output(block["block_id"].as_str().unwrap());
+        output.contains("claimed nothing").then_some(output)
+    });
+    assert!(output.contains("not in the thread's folder"), "{output}");
+
+    home.advance_clock(Duration::from_secs(61));
+    let run = new.finish();
+    run.expect_code(1);
+    assert_eq!(run.json()["error"]["reason"], "create_failed");
+    assert_eq!(thread(&home, "login")["lifecycle"], "failed");
+    assert!(home.harness_starts().is_empty());
+    assert!(!folder(&home, "login").exists());
+}
+
 #[test]
 fn a_lost_session_create_reply_still_starts_one_harness() {
     let (home, repo, _) = setup();

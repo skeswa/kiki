@@ -271,7 +271,13 @@ impl Plan {
                 ),
             )
             .with_next("kk ls")
-            .with_next("kk close <thread>"));
+            .with_next(
+                if self.open.iter().any(|(_, lifecycle)| lifecycle == "failed") {
+                    "kk repair <thread>"
+                } else {
+                    "kk close <thread>"
+                },
+            ));
         }
         if self.unfinished_operations > 0 {
             return Err(Failure::new(
@@ -302,7 +308,7 @@ fn plan(conn: &Connection, repo: &Repo) -> Result<Plan, Failure> {
     let mut statement = conn
         .prepare(
             "SELECT thread_id FROM threads
-             WHERE repo_id = ?1 AND lifecycle IN ('closed','failed') ORDER BY thread_id",
+             WHERE repo_id = ?1 AND lifecycle = 'closed' ORDER BY thread_id",
         )
         .map_err(db("list the threads"))?;
     let closed = statement
@@ -329,14 +335,14 @@ fn plan(conn: &Connection, repo: &Repo) -> Result<Plan, Failure> {
 
 /// Threads of a repo that are not closed, as `(name, lifecycle)`.
 ///
-/// A `failed` thread counts as closed: its creation ended and nothing runs
-/// in it. Any folder it left behind stays on disk, and its revisions stay
-/// in jj.
+/// A `failed` thread is not closed. Its creation ended, but it may have
+/// left a folder with edits, and `kk repair` decides what becomes of it
+/// (`docs/reference/book/09-commands.md#kk-repo`).
 fn open_threads(conn: &Connection, repo_id: &str) -> Result<Vec<(String, String)>, Failure> {
     let mut statement = conn
         .prepare(
             "SELECT slug, lifecycle FROM threads
-             WHERE repo_id = ?1 AND lifecycle NOT IN ('closed','failed') ORDER BY slug",
+             WHERE repo_id = ?1 AND lifecycle <> 'closed' ORDER BY slug",
         )
         .map_err(db("list the threads"))?;
     statement

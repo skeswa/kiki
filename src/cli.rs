@@ -313,6 +313,24 @@ pub fn run(outside: Outside) -> ExitCode {
         // the agent or drops its prompt. So a hook with arguments that clap
         // refuses ends quietly with 0 instead.
         Err(_) if is_hook_call() => return ExitCode::SUCCESS,
+        // With `--json`, a mistake in the command is an error object on
+        // standard output too, as for every other error
+        // (`docs/reference/book/09-commands.md#output-for-scripts`). Help
+        // and the version are not mistakes, and print as usual.
+        Err(error) if wants_json() && error.use_stderr() => {
+            let message = error.render().to_string();
+            let first = message
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches("error: ")
+                .to_string();
+            report(
+                true,
+                &Failure::new(2, "usage", first).with_next("kk --help"),
+            );
+            return ExitCode::from(2);
+        }
         // Clap prints its own message and ends with code 2 when the command
         // is typed wrong, which matches kiki's exit codes.
         Err(error) => error.exit(),
@@ -468,6 +486,11 @@ pub fn run(outside: Outside) -> ExitCode {
 
 /// Whether the first word that is not a flag is `hook`, as in
 /// `kk --json hook Stop`.
+/// Whether `--json` is among the arguments, for a command clap refused.
+fn wants_json() -> bool {
+    std::env::args_os().skip(1).any(|word| word == "--json")
+}
+
 fn is_hook_call() -> bool {
     std::env::args_os()
         .skip(1)

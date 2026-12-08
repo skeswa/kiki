@@ -211,12 +211,14 @@ pub(crate) fn repair(
                     text: listing(&found),
                 });
             }
+            // With --json and no choice it is a read: it prints the
+            // problems and their choices, and a script then passes one
+            // with --choose.
             if json_out {
-                return Err(Failure::new(
-                    3,
-                    "needs_terminal",
-                    "pass --choose <choice> with --json",
-                ));
+                return Ok(Output {
+                    json: shapes(&found),
+                    text: listing(&found),
+                });
             }
             match asker.choose(&listing(&found), &names)? {
                 Some(choice) => choice,

@@ -205,6 +205,29 @@ fn unregister_refuses_while_a_thread_is_open() {
 }
 
 #[test]
+fn unregister_refuses_while_a_failed_thread_waits_for_repair() {
+    let home = Home::new();
+    let repo = home.repo("shop");
+    home.kk_in(&repo, &["init"]).expect_ok();
+    let repo_id = home.rows("SELECT repo_id FROM repos")[0]["repo_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // A failed create may have kept a folder with edits; kk repair
+    // decides what becomes of it, so the repo is not forgotten yet.
+    home.add_thread_row(&repo_id, "cart", "failed");
+    let run = home.kk_in(&repo, &["repo", "unregister"]);
+    run.expect_code(4);
+    assert!(run.stderr.contains("cart (failed)"), "{}", run.stderr);
+    assert!(run.stderr.contains("kk repair <thread>"), "{}", run.stderr);
+    assert_eq!(
+        home.rows("SELECT * FROM repos WHERE unregistered_at IS NULL")
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn unregister_outside_a_managed_repo_is_code_2() {
     let home = Home::new();
     let repo = home.repo("shop");

@@ -369,3 +369,27 @@ fn looking_changes_nothing_in_jj() {
     }
     assert_eq!(home.op_heads(&repo), heads);
 }
+
+#[test]
+fn a_mistyped_command_with_json_prints_a_json_error() {
+    let (home, repo, _) = setup();
+    let run = home.kk_in(&repo, &["ls", "--json", "--no-such-flag"]);
+    run.expect_code(2);
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], 2);
+    assert_eq!(error["reason"], "usage");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("--no-such-flag"),
+        "{error}"
+    );
+    // Without --json, clap's own message goes to standard error.
+    let run = home.kk_in(&repo, &["ls", "--no-such-flag"]);
+    run.expect_code(2);
+    assert!(run.stdout.is_empty());
+    assert!(run.stderr.contains("--no-such-flag"), "{}", run.stderr);
+    // Help is not a mistake.
+    home.kk_in(&repo, &["ls", "--json", "--help"]).expect_ok();
+}
