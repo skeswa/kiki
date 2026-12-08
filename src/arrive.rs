@@ -622,10 +622,21 @@ fn next(
     if tip_now != arrival.tip || base_now != arrival.base {
         // The base moved and jj moved the thread with it: what was
         // approved did not change, so the approval moves to the new tip.
-        // A new tip of the agent's own drops it.
+        // A new tip of the agent's own drops it, even when it came while
+        // the base update waited, so both changes are seen at once.
         let rebased = base_now != arrival.base;
         let approved = match (&arrival.approved_tip, rebased) {
-            (Some(old), true) if *old == arrival.tip => Some(tip_now.clone()),
+            (Some(old), true)
+                if *old == arrival.tip
+                    && same_changes(
+                        cx,
+                        &thread.root,
+                        (&arrival.base, &arrival.tip),
+                        (&base_now, &tip_now),
+                    )? =>
+            {
+                Some(tip_now.clone())
+            }
             _ => None,
         };
         store.write(|tx| {
@@ -719,6 +730,40 @@ fn next(
         },
         _ => Ok(Next::Stop),
     }
+}
+
+/// Whether the revisions from `new.0` to `new.1` are the ones from `old.0`
+/// to `old.1`, moved: the same jj changes, in the same order. jj keeps a
+/// revision's change id when it moves it onto a new base, so a clean
+/// rebase passes, and a revision the agent added does not. An approval
+/// names one exact tip, so only such a move may carry it
+/// (`07-publishing.md#proposed-work`).
+///
+/// Known limit: a finished revision that was rewritten in place keeps its
+/// change id too, so an edit made with `jj squash` into it at the same
+/// time as a base move would keep the approval.
+fn same_changes(
+    cx: &Context<'_>,
+    root: &Path,
+    old: (&str, &str),
+    new: (&str, &str),
+) -> Result<bool, Failure> {
+    let changes = |(base, tip): (&str, &str)| -> Result<Vec<String>, Failure> {
+        let out = crate::update::read(
+            cx,
+            root,
+            &[
+                "log",
+                "--no-graph",
+                "-r",
+                &format!("{base}..{tip}"),
+                "-T",
+                r#"change_id ++ "\n""#,
+            ],
+        )?;
+        Ok(out.lines().map(str::to_string).collect())
+    };
+    Ok(changes(old)? == changes(new)?)
 }
 
 /// A thread sent back by a failed check or a conflict proposes its new

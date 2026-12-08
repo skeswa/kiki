@@ -513,6 +513,39 @@ fn a_clean_rebase_after_approval_keeps_it_and_runs_the_checks_again() {
 }
 
 #[test]
+fn a_new_tip_that_comes_with_a_base_move_drops_the_approval() {
+    let f = family("[arrive.parent]\napproval = \"human\"\n");
+    let agent = f.w.home.live_agent(&f.auth, "claude-code");
+    f.w.home
+        .agent_hook(&agent, "UserPromptSubmit", json!({"prompt": "go"}))
+        .expect_ok();
+    f.as_auth(&["close", "helper"]).expect_ok();
+    assert_eq!(f.arrival()["state"], "waiting_approval");
+    f.w.kk(&["approve", "helper"]).expect_ok();
+    assert_eq!(f.arrival()["approved_tip"], json!(f.tip));
+
+    // The fold waits for the busy parent, which finishes new work. While
+    // the helper's update waits, its agent finishes one more revision.
+    std::fs::write(f.auth.workspace.join("auth.txt"), "auth\n").unwrap();
+    f.w.home
+        .jj(&f.auth.workspace, &["commit", "-m", "Add auth", "auth.txt"]);
+    f.w.kk(&["ls"]).expect_ok();
+    f.w.home.finish(&f.helper, "more.txt", "More work");
+    f.w.kk(&["sync", "helper"]).expect_ok();
+    let moved = f.w.home.commit(&f.helper.workspace, "@-");
+
+    // The owner approved only the first revision, so the new work waits
+    // for a new approval.
+    f.w.kk(&["status", "helper"]).expect_ok();
+    let arrival = f.arrival();
+    assert_eq!(arrival["tip"], json!(moved));
+    assert_eq!(arrival["approved_tip"], Value::Null);
+    assert_eq!(arrival["state"], "waiting_approval");
+    assert_eq!(f.row("helper")["lifecycle"], "proposed");
+    drop(agent);
+}
+
+#[test]
 fn a_fold_waits_for_the_parents_safe_moment_and_keeps_its_unfinished_bytes() {
     let f = family("");
     let agent = f.w.home.live_agent(&f.auth, "claude-code");
