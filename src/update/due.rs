@@ -22,6 +22,7 @@ use serde_json::Value;
 use super::moment::{self, Moment, Verdict};
 use crate::config::TrunkUpdates;
 use crate::failure::Failure;
+use crate::operations::locks::{CATCH_UP_WAIT, COMMAND_WAIT};
 use crate::operations::{self, Context, Within};
 use crate::store::Store;
 
@@ -49,12 +50,20 @@ pub fn run(
         return Ok(Due::Nothing);
     };
     if let Some(operation_id) = interrupted(store, thread_id)? {
+        // A cut-short trunk move keeps the trunk rule: it goes on at the
+        // end of a turn, not between batches. Its files are half moved, so
+        // finishing sooner would be defensible, but the owner chose when
+        // trunk changes may reach a busy agent (`05-cascade.md#trunk`).
+        // Pinning does not stop it: the thread was not pinned when it began.
+        if let Some(why) = trunk_waits(store, &thread, at)? {
+            return Ok(Due::Waits(why));
+        }
         return finish_interrupted(cx, store, &thread, &operation_id, at);
     }
-    let Some(to) = waiting(store, thread_id)? else {
+    let Some(shape) = waiting(store, thread_id)? else {
         return Ok(Due::Nothing);
     };
-    if let Some(why) = held_back(store, &thread, at)? {
+    if let Some(why) = held_back(store, &thread, &shape, at)? {
         return Ok(Due::Waits(why));
     }
     if let Verdict::Wait(why) = moment::check(cx, store, thread_id, at)? {
@@ -68,11 +77,26 @@ pub fn run(
             Verdict::Wait(why) => Some(why),
         })
     };
-    match super::run_checked(cx, store, thread_id, &to, Some(&recheck)) {
+    // Only `kk sync` waits for a busy thread lock. A hook or the watcher
+    // leaves the update waiting for the next chance
+    // (`docs/reference/book/13-architecture/harness-adapter.md#hooks-never-block`).
+    let wait = match at {
+        Some(Moment::Sync) => COMMAND_WAIT,
+        _ => CATCH_UP_WAIT,
+    };
+    let start = super::Start {
+        target: super::Target::Waiting,
+        recheck: Some(&recheck),
+        wait,
+    };
+    match super::run_checked(cx, store, thread_id, start) {
+        // Another caller ran it first, or catch-up dropped it.
+        Ok(answer) if answer["state"] == "nothing" => Ok(Due::Nothing),
         Ok(answer) => {
             moment::forget_quiet(store, thread_id)?;
             Ok(Due::Ran(answer))
         }
+        Err(failure) if failure.reason == "thread_lock_busy" => Ok(Due::Waits(failure.message)),
         Err(failure) if failure.code == 4 => Ok(Due::Waits(failure.message)),
         Err(failure) => Err(failure),
     }
@@ -149,6 +173,7 @@ fn read_thread(store: &Store, thread_id: &str) -> Result<Option<Thread>, Failure
 fn held_back(
     store: &Store,
     thread: &Thread,
+    shape: &str,
     at: Option<Moment>,
 ) -> Result<Option<String>, Failure> {
     if let Some(why) = &thread.diverged {
@@ -167,29 +192,59 @@ fn held_back(
     if let Some(state) = open {
         return Ok(Some(format!("{} has an update in {state}", thread.slug)));
     }
-    if thread.on_trunk {
+    // Only a root thread's move follows trunk. A Rewritten update of a
+    // root thread, as after a `jj rebase` by hand, is an ordinary one.
+    if thread.on_trunk && shape == "move" {
         // A pinned thread gets no trunk updates. Trunk changes rarely
         // concern the work, so a busy agent is not disturbed for them
         // between batches unless the owner asks (`05-cascade.md#trunk`).
         if thread.pinned {
             return Ok(Some(format!("{} is pinned", thread.slug)));
         }
-        if at == Some(Moment::Batch) && moment::settings(&thread.root).trunk == TrunkUpdates::Idle {
-            return Ok(Some(
-                "a trunk update waits for the end of the turn ([update] trunk = \"idle\")"
-                    .to_string(),
-            ));
+        if let Some(why) = batch_too_soon(thread, at) {
+            return Ok(Some(why));
         }
     }
     Ok(None)
 }
 
-/// The commit the thread's waiting update goes to.
+/// With `[update] trunk = "idle"`, a trunk update waits for the end of
+/// the turn rather than run between batches.
+fn batch_too_soon(thread: &Thread, at: Option<Moment>) -> Option<String> {
+    (at == Some(Moment::Batch) && moment::settings(&thread.root).trunk == TrunkUpdates::Idle)
+        .then(|| {
+            "a trunk update waits for the end of the turn ([update] trunk = \"idle\")".to_string()
+        })
+}
+
+/// Why a cut-short update of a root thread onto trunk waits at this
+/// moment, if it does.
+fn trunk_waits(store: &Store, thread: &Thread, at: Option<Moment>) -> Result<Option<String>, Failure> {
+    if !thread.on_trunk {
+        return Ok(None);
+    }
+    let shape: Option<String> = store
+        .reader()
+        .query_row(
+            "SELECT shape FROM base_updates WHERE thread_id = ?1 AND state = 'updating'",
+            [&thread.thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read the cut-short update"))?;
+    Ok(match shape.as_deref() {
+        Some("move") => batch_too_soon(thread, at),
+        _ => None,
+    })
+}
+
+/// The shape of the thread's waiting update, if one waits. Its target is
+/// read again under the thread lock ([`super::Target::Waiting`]).
 fn waiting(store: &Store, thread_id: &str) -> Result<Option<String>, Failure> {
     store
         .reader()
         .query_row(
-            "SELECT to_commit FROM base_updates WHERE thread_id = ?1 AND state = 'waiting'",
+            "SELECT shape FROM base_updates WHERE thread_id = ?1 AND state = 'waiting'",
             [thread_id],
             |row| row.get(0),
         )

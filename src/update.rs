@@ -468,11 +468,22 @@ fn note_text(
         }
         text
     };
-    let mut lines = vec![format!(
-        "[kiki note {id}] The base of this thread moved from {base} {} to {base} {}.",
-        chain::short(&plan.from_commit),
-        chain::short(&plan.to_commit)
-    )];
+    // A rewrite inside the thread's own chain leaves its base where it
+    // was, so the note says what did happen.
+    let first = if plan.from_commit == plan.to_commit {
+        format!(
+            "[kiki note {id}] jj rewrote revisions of this thread, and its files were \
+             brought up to date. Its base is still {base} {}.",
+            chain::short(&plan.to_commit)
+        )
+    } else {
+        format!(
+            "[kiki note {id}] The base of this thread moved from {base} {} to {base} {}.",
+            chain::short(&plan.from_commit),
+            chain::short(&plan.to_commit)
+        )
+    };
+    let mut lines = vec![first];
     if !changed.is_empty() {
         lines.push(format!("These files changed on disk: {}.", names(changed)));
         lines.push("Copies of them read earlier are out of date.".to_string());
@@ -748,55 +759,122 @@ pub(crate) fn fileset(path: &str) -> String {
 }
 
 /// Starts or restarts a base update of `thread` onto `to` (a revset), and
-/// runs it to the end. [`due`] calls it once a safe moment comes;
-/// `kk-test drive update` reaches it in tests with no moment checked.
+/// runs it to the end. `kk-test drive update` reaches it in tests with no
+/// moment checked, for a target that no waiting update names.
 ///
 /// The caller must not hold the thread's lock. The answer says what
 /// happened: `nothing` (the thread already sits on `to`), `done`, or
 /// `recovery`.
 pub fn run(cx: &Context<'_>, store: &mut Store, word: &str, to: &str) -> Result<Value, Failure> {
-    run_checked(cx, store, word, to, None)
+    run_checked(
+        cx,
+        store,
+        word,
+        Start {
+            target: Target::Revset(to),
+            recheck: None,
+            wait: COMMAND_WAIT,
+        },
+    )
 }
 
 /// A check that runs again once the thread's lock is held: a reason to
 /// wait, or `None` to go on.
 pub type Recheck<'r> = &'r dyn Fn(&Context<'_>, &mut Store) -> Result<Option<String>, Failure>;
 
-/// [`run`], with a check that the moment is still safe once the lock is
-/// held. Before the lock, a launch could have claimed the thread, or a
-/// prompt could have come in.
+/// Where an update goes.
+#[derive(Debug, Clone, Copy)]
+pub enum Target<'a> {
+    /// Wherever the thread's waiting update goes, read again under the
+    /// thread lock. [`due`] uses it.
+    Waiting,
+    /// This revset, for a test that names its own target.
+    Revset(&'a str),
+}
+
+/// How to start an update.
+pub struct Start<'r> {
+    pub target: Target<'r>,
+    /// A check that the moment is still safe once the lock is held.
+    /// Before the lock, a launch could have claimed the thread, or a
+    /// prompt could have come in.
+    pub recheck: Option<Recheck<'r>>,
+    /// How long to wait for a busy lock. A hook waits only briefly and
+    /// leaves the update waiting for the next chance
+    /// (`docs/reference/book/13-architecture/harness-adapter.md#hooks-never-block`).
+    pub wait: std::time::Duration,
+}
+
+/// [`run`], with the options in `start`.
+///
+/// Everything an update depends on is read again under the thread lock:
+/// the thread's base, and for [`Target::Waiting`], jj itself and the
+/// waiting row. So two callers that both saw the same waiting update run
+/// it once, and the second finds nothing left to do. If the parent went
+/// back to the old base in the meantime, catch-up drops the waiting row,
+/// and the update does not run
+/// (`docs/reference/book/05-cascade.md#waiting-updates-merge`).
 pub fn run_checked(
     cx: &Context<'_>,
     store: &mut Store,
     word: &str,
-    to: &str,
-    recheck: Option<Recheck<'_>>,
+    start: Start<'_>,
 ) -> Result<Value, Failure> {
-    let thread = find_thread(store, word)?;
-    let (to_commit, to_change) = commit_of(cx, &thread.root, to)?
-        .ok_or_else(|| Failure::new(2, "no_revision", format!("jj finds no revision {to}")))?;
-    // A thread in recovery waits for `kk repair`, even for its own base.
-    if to_commit == thread.synced_base && !in_recovery(store, &thread.thread_id)? {
-        return Ok(json!({ "thread": thread.slug, "state": "nothing" }));
-    }
-    let depth = operations::depth(store, &thread.thread_id)?;
+    let first = find_thread(store, word)?;
+    let depth = operations::depth(store, &first.thread_id)?;
     // A save that found the folder changed before the move began lets go
     // and starts over, a few times
     // (`docs/reference/book/05-cascade.md#locks`).
     for _ in 0..3 {
         let mut held = Held::new(&cx.locks);
-        match held.thread(&thread.thread_id, depth, COMMAND_WAIT) {
+        match held.thread(&first.thread_id, depth, start.wait) {
             Ok(()) => {}
             Err(Taken::Busy) => {
                 return Err(Failure::new(
                     6,
                     "thread_lock_busy",
-                    format!("another kk kept the lock of {} for too long", thread.slug),
+                    format!("another kk kept the lock of {} for too long", first.slug),
                 ));
             }
             Err(Taken::Failed(failure)) => return Err(failure),
         }
-        if let Some(recheck) = recheck
+        let nothing = || Ok(json!({ "thread": first.slug, "state": "nothing" }));
+        let (to_commit, to_change) = match start.target {
+            Target::Waiting => {
+                crate::catchup::look_again(cx, store, &first.repo_id)?;
+                let Some(to) = waiting_target(store, &first.thread_id)? else {
+                    return nothing();
+                };
+                commit_of(cx, &first.root, &to)?.ok_or_else(|| {
+                    Failure::new(4, "no_revision", format!("jj finds no revision {to}"))
+                })?
+            }
+            Target::Revset(revset) => {
+                let found = commit_of(cx, &first.root, revset)?.ok_or_else(|| {
+                    Failure::new(2, "no_revision", format!("jj finds no revision {revset}"))
+                })?;
+                let thread = find_thread(store, word)?;
+                // A thread in recovery waits for `kk repair`, even for its
+                // own base. A stale folder on its own base still needs one.
+                if found.0 == thread.synced_base
+                    && !in_recovery(store, &thread.thread_id)?
+                    && waiting_target(store, &thread.thread_id)?.as_deref() != Some(&found.0)
+                {
+                    return nothing();
+                }
+                found
+            }
+        };
+        let thread = find_thread(store, word)?;
+        if let Some(why) = &thread.diverged {
+            return Err(Failure::new(
+                4,
+                "diverged",
+                format!("{} is diverged ({why})", thread.slug),
+            )
+            .with_next(format!("kk repair {}", thread.slug)));
+        }
+        if let Some(recheck) = start.recheck
             && let Some(why) = recheck(cx, store)?
         {
             return Err(Failure::new(
@@ -812,10 +890,13 @@ pub fn run_checked(
             "move"
         };
         let operation_id = begin(cx, store, &thread, &to_commit, &to_change, shape)?;
+        // The repo lock guards only short jj runs, and this update is the
+        // caller's own work, so even a hook waits a few seconds for it.
+        let steps_wait = start.wait.max(STEPS_WAIT);
         let started = std::time::Instant::now();
         let outcome = loop {
             match operations::drive(cx, store, &operation_id, &mut held, Mode::Live)? {
-                Outcome::Busy if started.elapsed() < COMMAND_WAIT => {
+                Outcome::Busy if started.elapsed() < steps_wait => {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 outcome => break outcome,
@@ -860,10 +941,26 @@ pub fn run_checked(
         "update_waiting",
         format!(
             "the files of {} kept changing, so the update waits",
-            thread.slug
+            first.slug
         ),
     ))
 }
+
+/// The commit that the thread's waiting update goes to, if one waits.
+fn waiting_target(store: &Store, thread_id: &str) -> Result<Option<String>, Failure> {
+    store
+        .reader()
+        .query_row(
+            "SELECT to_commit FROM base_updates WHERE thread_id = ?1 AND state = 'waiting'",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read the waiting update"))
+}
+
+/// The least time an update waits for the repo lock between its steps.
+const STEPS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The words in a save's failure when the folder changed before the move.
 pub(crate) const CHANGED: &str = "changed since the save";
@@ -878,6 +975,7 @@ struct Thread {
     workspace: PathBuf,
     synced_base: String,
     base_change: String,
+    diverged: Option<String>,
 }
 
 fn in_recovery(store: &Store, thread_id: &str) -> Result<bool, Failure> {
@@ -896,7 +994,7 @@ fn find_thread(store: &Store, word: &str) -> Result<Thread, Failure> {
         .reader()
         .query_row(
             "SELECT t.thread_id, t.slug, t.repo_id, r.root_path, t.workspace_name,
-                    t.workspace_path, t.synced_base, t.base_change
+                    t.workspace_path, t.synced_base, t.base_change, t.diverged
              FROM threads t JOIN repos r USING (repo_id)
              WHERE (t.thread_id = ?1 OR t.slug = ?1)
                AND t.lifecycle IN ('active','proposed')
@@ -912,6 +1010,7 @@ fn find_thread(store: &Store, word: &str) -> Result<Thread, Failure> {
                     workspace: PathBuf::from(row.get::<_, String>(5)?),
                     synced_base: row.get(6)?,
                     base_change: row.get(7)?,
+                    diverged: row.get(8)?,
                 })
             },
         )

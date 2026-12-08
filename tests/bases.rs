@@ -418,3 +418,72 @@ fn detach_refuses_a_root_thread_an_agent_and_a_thread_in_an_update() {
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "busy");
 }
+
+#[test]
+fn a_detached_thread_gets_a_rewritten_update_when_its_old_parent_amends_a_shared_revision() {
+    let (home, repo, repo_id, auth) = setup();
+    let a1 = home.finish(&auth, "a1.txt", "A1");
+    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
+    home.finish(&tests, "u1.txt", "U1");
+    home.kk_in(&repo, &["detach", "tests"]).expect_ok();
+    let trunk = thread_row(&home, "tests")["synced_base"].clone();
+
+    // `auth` amends A1, which `tests` now owns too. jj rebuilds `tests`
+    // above it, so its folder is stale, though its base did not move
+    // (`03-threads.md#detaching`).
+    std::fs::write(auth.workspace.join("fix.txt"), "fix\n").unwrap();
+    home.jj(&auth.workspace, &["squash", "--into", &a1]);
+    home.kk_in(&repo, &["ls"]).expect_ok();
+    let updates = home.base_updates(&tests.id);
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    assert_eq!(updates[0]["shape"], "rewritten");
+    assert_eq!(updates[0]["to_commit"], trunk);
+    assert!(conditions(&status(&home, &repo, "tests")).contains(&"behind".to_string()));
+
+    let run = home.kk_in(&tests.workspace, &["sync"]);
+    run.expect_ok();
+    assert!(
+        run.stdout.contains("jj rewrote revisions of this thread")
+            && run.stdout.contains("These files changed on disk: fix.txt."),
+        "{}",
+        run.stdout
+    );
+    assert!(tests.workspace.join("fix.txt").is_file());
+    assert_eq!(home.base_updates(&tests.id)[0]["state"], "done");
+    assert!(!conditions(&status(&home, &repo, "tests")).contains(&"behind".to_string()));
+}
+
+#[test]
+fn a_finished_revision_rewritten_from_another_folder_is_brought_in_by_kk_sync() {
+    let (home, repo, repo_id, auth) = setup();
+    let a1 = home.finish(&auth, "a1.txt", "A1");
+    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
+    let u1 = home.finish(&tests, "u1.txt", "U1");
+    std::fs::write(tests.workspace.join("draft.txt"), "unfinished\n").unwrap();
+    home.kk_in(&repo, &["ls"]).expect_ok();
+    assert!(home.base_updates(&tests.id).is_empty());
+
+    // The owner squashes a file into U1 from the main folder. The base of
+    // `tests` stays A1, but its folder is now stale.
+    home.jj(&repo, &["new", &u1]);
+    std::fs::write(repo.join("owner.txt"), "owner\n").unwrap();
+    home.jj(&repo, &["squash", "--into", &u1]);
+    home.kk_in(&repo, &["ls"]).expect_ok();
+    assert_eq!(home.base_updates(&tests.id)[0]["shape"], "rewritten");
+
+    // `kk done` points to `kk sync`, and `kk sync` brings the files in.
+    let refused = home.kk_in(&tests.workspace, &["done", "-m", "Draft", "--json"]);
+    refused.expect_code(4);
+    assert_eq!(refused.json()["error"]["reason"], "stale");
+    home.kk_in(&tests.workspace, &["sync"]).expect_ok();
+    assert_eq!(
+        std::fs::read_to_string(tests.workspace.join("owner.txt")).unwrap(),
+        "owner\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tests.workspace.join("draft.txt")).unwrap(),
+        "unfinished\n"
+    );
+    home.kk_in(&tests.workspace, &["done", "-m", "Draft"])
+        .expect_ok();
+}

@@ -109,6 +109,10 @@ pub struct Chain {
     /// trunk (`docs/reference/book/05-cascade.md#trunk`).
     pub sits_on_trunk: bool,
     pub bookmark: Bookmark,
+    /// jj would call the thread's folder stale: jj rewrote its working
+    /// revision somewhere else, so the files on disk are older
+    /// ([`mark_stale`]).
+    pub stale: bool,
     /// The row's remembered tip and bookmark when this was read, so a
     /// save can tell if the row changed since.
     seen: (Option<String>, Option<String>, Option<String>),
@@ -199,6 +203,115 @@ pub fn read_thread(
         )
         .map_err(db("find a thread's repo"))?;
     Ok(read_repo(cx, conn, root, op, &repo_id)?.remove(thread_id))
+}
+
+/// Marks each chain whose folder jj would call [stale], so catch-up can
+/// give it a Rewritten update even when its base did not move.
+///
+/// A rewrite inside the thread's own chain leaves its base where it was.
+/// Say the owner squashes a fix into the thread's finished revision from
+/// the main folder: jj rebuilds the thread's `@` there, and the thread's
+/// folder still holds the old files. Comparing bases cannot see that
+/// (`03-threads.md#workspaces` says a stale folder "shows behind").
+///
+/// So kiki compares two commits, the way jj does. One is the commit the
+/// folder's files came from: the workspace's `@` at the operation in its
+/// checkout record ([`jj::checkout_operation`]). The other is `@` now. If
+/// they differ and so do their files, the folder is stale. Each answer is
+/// kept in `meta` under `files.<thread_id>`, so jj runs only when either
+/// commit changes. A folder kiki cannot read counts as not stale: nothing
+/// is queued, and nothing moves.
+///
+/// [stale]: https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy
+pub fn mark_stale(
+    cx: &Context<'_>,
+    store: &mut Store,
+    root: &Path,
+    op: &str,
+    repo_id: &str,
+    chains: &mut Chains,
+) -> Result<(), Failure> {
+    let folders: Vec<(String, String, String)> = {
+        let mut statement = store
+            .reader()
+            .prepare(&format!(
+                "SELECT thread_id, workspace_name, workspace_path FROM threads
+                 WHERE repo_id = ?1 AND lifecycle IN ({OPEN})"
+            ))
+            .map_err(db("list the thread folders"))?;
+        statement
+            .query_map([repo_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(db("list the thread folders"))?
+            .collect::<Result<_, _>>()
+            .map_err(db("list the thread folders"))?
+    };
+    let mut remember = Vec::new();
+    for (thread_id, name, path) in folders {
+        let Some(chain) = chains.get_mut(&thread_id) else {
+            continue;
+        };
+        let Some((head, _)) = chain.head.clone() else {
+            continue;
+        };
+        let Some(files_op) = jj::checkout_operation(Path::new(&path)) else {
+            continue;
+        };
+        if files_op == op {
+            continue;
+        }
+        let key = format!("files.{thread_id}");
+        let saved: Option<serde_json::Value> = crate::store::meta(store.reader(), &key)?
+            .and_then(|text| serde_json::from_str(&text).ok());
+        if let Some(saved) = &saved
+            && saved["op"] == json!(files_op)
+            && saved["head"] == json!(head)
+        {
+            chain.stale = saved["stale"] == json!(true);
+            continue;
+        }
+        let read = |at: &str, args: &[&str]| {
+            cx.outside
+                .jj
+                .read_at(root, at, args)
+                .map(|out| out.stdout_text().trim().to_string())
+        };
+        let Ok(files_commit) = read(
+            &files_op,
+            &[
+                "log",
+                "--no-graph",
+                "-r",
+                &format!("present({}@)", quote(&name)),
+                "-T",
+                "commit_id",
+            ],
+        ) else {
+            continue;
+        };
+        if files_commit.is_empty() {
+            continue;
+        }
+        let stale = files_commit != head
+            && read(
+                op,
+                &["diff", "--from", &files_commit, "--to", &head, "--name-only"],
+            )
+            .is_ok_and(|paths| !paths.is_empty());
+        chain.stale = stale;
+        remember.push((
+            key,
+            json!({ "op": files_op, "head": head, "stale": stale }).to_string(),
+        ));
+    }
+    if !remember.is_empty() {
+        store.write(|tx| {
+            for (key, value) in &remember {
+                crate::store::set_meta(tx, key, value)?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 fn known(conn: &Connection, repo_id: &str) -> Result<Vec<Known>, Failure> {
@@ -549,6 +662,7 @@ fn one_chain(thread: &Known, graph: &Graph, at: &str, set: &HashSet<String>) -> 
         sits_on,
         sits_on_trunk,
         bookmark,
+        stale: false,
         revisions,
         seen: (
             thread.tip_commit.clone(),

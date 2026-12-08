@@ -205,6 +205,35 @@ pub fn catch_up_only(
     Ok(report)
 }
 
+/// Reads one repo's jj again and saves what changed, with nothing else
+/// that catch-up does: no bookmark moves, no recovery, no updates.
+///
+/// An update calls it once it holds the thread lock, so it reads its
+/// target again there (`05-cascade.md#waiting-updates-merge`). When jj's
+/// heads have not moved, it costs one folder listing and runs no jj.
+pub fn look_again(cx: &Context<'_>, store: &mut Store, repo_id: &str) -> Result<(), Failure> {
+    let Some(repo) = repos(store)?
+        .into_iter()
+        .find(|repo| repo.repo_id == repo_id)
+    else {
+        return Ok(());
+    };
+    match look_at_repo(cx, store, &repo)? {
+        Look::Unchanged | Look::Saved(_) => Ok(()),
+        Look::Busy => Err(Failure::new(
+            4,
+            "repo_lock_busy",
+            "another kk holds the repo lock, so kiki could not read the target again",
+        )),
+        Look::Unreadable(problem) => Err(Failure::new(4, "repo_unreadable", problem)),
+        Look::GaveUp => Err(Failure::new(
+            4,
+            "repo_changing",
+            "jj kept changing while kiki read the target again",
+        )),
+    }
+}
+
 /// Every registered repo, oldest first.
 pub fn repos(store: &Store) -> Result<Vec<Repo>, Failure> {
     repos_with(store.reader())
@@ -367,7 +396,7 @@ fn look_at_repo(cx: &Context<'_>, store: &mut Store, repo: &Repo) -> Result<Look
                 return save_problem(cx, store, repo, &before, problem);
             }
         };
-        let chains = match crate::chain::read_repo(
+        let mut chains = match crate::chain::read_repo(
             cx,
             store.reader(),
             &repo.root_path,
@@ -382,6 +411,16 @@ fn look_at_repo(cx: &Context<'_>, store: &mut Store, repo: &Repo) -> Result<Look
                 return save_problem(cx, store, repo, &before, failure.message);
             }
         };
+        // A folder that kiki cannot check counts as not stale, so a
+        // failure here only leaves an update unqueued until the next look.
+        let _ = crate::chain::mark_stale(
+            cx,
+            store,
+            &repo.root_path,
+            &heads[0],
+            &repo.repo_id,
+            &mut chains,
+        );
         // While a bookmark move is due, the old heads stay saved. So the
         // next caller looks again, even if this one dies before the move or
         // may not make it.

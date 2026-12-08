@@ -114,9 +114,10 @@ pub(crate) fn record(
                 shape: "move",
                 to: target.clone(),
             })
-        } else if *on != synced_base {
-            // jj already rebuilt the child on a rewritten base, but its
-            // folder still holds the old files: the workspace is stale.
+        } else if *on != synced_base || child.stale {
+            // jj already rebuilt the child on a rewritten base, or rewrote
+            // a revision of its own chain, but its folder still holds the
+            // old files: the workspace is stale.
             Some(Due {
                 shape: "rewritten",
                 to: on.clone(),
@@ -173,8 +174,9 @@ fn follow_trunk(
                 to: trunk.to_string(),
             }),
             // jj rebuilt the thread somewhere else, as after a `jj rebase`
-            // by hand, so its folder is stale.
-            None if *on != synced_base => Some(Due {
+            // by hand, or rewrote one of its own revisions, so its folder
+            // is stale.
+            None if *on != synced_base || chain.stale => Some(Due {
                 shape: "rewritten",
                 to: on.clone(),
             }),

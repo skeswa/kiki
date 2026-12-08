@@ -126,6 +126,58 @@ fn dot_jj_repo(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((workspace, repo))
 }
 
+/// The jj operation at which a workspace's files were last written or
+/// saved, or `None` if kiki cannot read it.
+///
+/// jj keeps it in `.jj/working_copy/checkout`, a small file in the
+/// [Protocol Buffers] format, where field 2 holds the operation id. jj
+/// compares it with the repo to tell that a workspace is [stale]: like a
+/// bookmark left in an old copy of a book, it shows which version the
+/// folder's files came from. jj 0.46.0 has no command that reads it
+/// without saving the files first, so kiki reads the file, as
+/// [`op_heads_dir`] does.
+///
+/// [Protocol Buffers]: https://protobuf.dev/programming-guides/encoding/
+/// [stale]: https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy
+pub fn checkout_operation(workspace: &Path) -> Option<String> {
+    let bytes = std::fs::read(workspace.join(".jj").join("working_copy").join("checkout")).ok()?;
+    let mut at = 0;
+    let varint = |at: &mut usize| -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = *bytes.get(*at)?;
+            *at += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    };
+    while at < bytes.len() {
+        let key = varint(&mut at)?;
+        let (field, wire) = (key >> 3, key & 7);
+        match wire {
+            0 => {
+                varint(&mut at)?;
+            }
+            2 => {
+                let len = usize::try_from(varint(&mut at)?).ok()?;
+                let value = bytes.get(at..at.checked_add(len)?)?;
+                at += len;
+                if field == 2 {
+                    return (!value.is_empty())
+                        .then(|| value.iter().map(|byte| format!("{byte:02x}")).collect());
+                }
+            }
+            // Fixed-size fields: jj writes none, so the file is not one
+            // kiki knows.
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Where a folder sits in a jj repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
