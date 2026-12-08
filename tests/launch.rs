@@ -352,6 +352,7 @@ fn a_launcher_killed_after_its_claim_starts_no_harness_and_catch_up_ends_the_row
 #[test]
 fn a_missing_harness_ends_the_claimed_attempt_at_once() {
     let (home, thread) = setup();
+    home.trust_codex("default");
     std::fs::remove_file(home.layout().program("codex")).unwrap();
     home.write_db(|tx| {
         tx.execute("UPDATE threads SET harness = 'codex'", [])

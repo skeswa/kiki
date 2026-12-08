@@ -9,7 +9,7 @@ mod support;
 use std::path::Path;
 use std::time::Duration;
 
-use kiki::outside::harness::{HookKind, LaunchSpec, Permissions, WakeRoute};
+use kiki::outside::harness::{HookKind, LaunchSpec, Permissions, WakeRoute, hook_definition};
 use kiki::outside::processes::{Lookup, Signal, Signalled};
 use kiki::outside::rex::ServerSpec;
 use kiki::outside::{
@@ -529,11 +529,16 @@ fn the_scripted_harness_plays_codex_and_its_account_commands() {
             .into_iter()
             .map(|(key, value)| (key, value.to_string_lossy().into_owned())),
     );
-    let folder = adapter.account_folder(&spec.state_dir, "default").unwrap();
-    assert!(
-        call.set_env
-            .contains(&("CODEX_HOME".to_string(), folder.display().to_string()))
-    );
+    // `default` is your own `~/.codex`, so `CODEX_HOME` is unset.
+    assert!(adapter.account_folder(&spec.state_dir, "default").is_none());
+    assert!(call.remove_env.contains(&"CODEX_HOME".to_string()));
+    // The fake Codex runs the hooks only once the account trusts them.
+    std::fs::create_dir_all(home.layout().harness()).unwrap();
+    std::fs::write(
+        home.layout().harness().join("codex-trust.json"),
+        json!({"default": [hook_definition(&kk)]}).to_string(),
+    )
+    .unwrap();
     let mut harness = call.command();
     harness
         .stdin(std::process::Stdio::null())

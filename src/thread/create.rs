@@ -244,7 +244,7 @@ pub fn create(
             format!("{} is not installed", harness.as_str()),
         ));
     }
-    accounts::choose(
+    let account = accounts::choose(
         cx,
         store.reader(),
         &settings,
@@ -252,6 +252,8 @@ pub fn create(
         None,
         request.account.as_deref(),
     )?;
+    // Codex hooks need the account's trust first (D-0035).
+    super::trust::require(cx.outside, store.reader(), harness, &account)?;
     let server = rex_server::ensure(cx, store)?;
     let warnings = server.warnings.clone();
     drop(server);

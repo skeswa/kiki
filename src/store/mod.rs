@@ -25,6 +25,13 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;",
     // 2: every other table in the schema chapter.
     include_str!("schema_v2.sql"),
+    // 3: Codex hook trust and when each launch was claimed (D-0035), and
+    // `repair_findings`, the deep repair checks that `kk watch` saves
+    // (D-0037). Neither had shipped, so they share one step.
+    concat!(
+        include_str!("schema_v3_hook_trust.sql"),
+        include_str!("repair_findings.sql")
+    ),
 ];
 
 /// How long a command waits for another program's write to finish before it

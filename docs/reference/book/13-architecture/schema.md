@@ -471,12 +471,16 @@ CREATE TABLE hook_trust (
   harness         TEXT NOT NULL,
   account         TEXT NOT NULL,
   definition_hash TEXT NOT NULL,
-  trusted_at      INTEGER NOT NULL,
+  request_id      TEXT UNIQUE,
+  asked_at        INTEGER NOT NULL,
+  trusted_at      INTEGER,
   PRIMARY KEY (harness, account, definition_hash)
 ) STRICT;
 ```
 
-One row says that you [trusted kiki's hooks](harness-adapter.md#hook-trust) under this [account](../appendix-a-glossary.md#account), for the definition whose [hash](../appendix-a-glossary.md#ext-hash) is `definition_hash`. [`kk account trust`](../09-commands.md#kk-account) writes it when the trusted hook reports in. A launch of a [Codex](../appendix-a-glossary.md#codex) thread needs a row for its account and kiki's current hash. A row for an older hash stays, and counts for nothing. Like `account_limits`, it holds nothing about a login.
+One row says that you [trusted kiki's hooks](harness-adapter.md#hook-trust) under this [account](../appendix-a-glossary.md#account), for the definition whose [hash](../appendix-a-glossary.md#ext-hash) is `definition_hash`. [`kk account trust`](../09-commands.md#kk-account) writes the row when it starts, with `asked_at` and the `request_id` of that trust run. It fills `trusted_at` when the trusted hook reports in. A launch of a [Codex](../appendix-a-glossary.md#codex) thread needs a row with `trusted_at` for its account and kiki's current hash. A row for an older hash stays, and counts for nothing. Like `account_limits`, it holds nothing about a login.
+
+Migration 3 also adds `claimed_at` to `sessions`: when `kk launch` claimed the attempt and started the harness. A Codex run that is still `claimed` 10 seconds later never reported in, so its thread shows `blocked`.
 
 <a id="repair-findings-table"></a>
 
@@ -488,14 +492,17 @@ Added by migration 3 ([D-0037](https://github.com/skeswa/kiki/blob/main/journal/
 CREATE TABLE repair_findings (
   thread_id  TEXT NOT NULL REFERENCES threads,
   problem    TEXT NOT NULL CHECK (problem IN
-             ('terminal_missing','two_terminals','workspace_missing_in_jj')),
-  detail     TEXT NOT NULL CHECK (json_valid(detail)),
+             ('workspace_unknown','terminal_missing','two_terminals')),
+  detail     TEXT NOT NULL,
+  found_at   INTEGER NOT NULL,
   checked_at INTEGER NOT NULL,
   PRIMARY KEY (thread_id, problem)
 ) STRICT;
 ```
 
-The [watcher](op-log-watcher.md#the-watcher) runs the deep [repair](../03-threads.md#repair) checks, which ask [Rex](../appendix-a-glossary.md#rex) and [jj](../appendix-a-glossary.md#ext-jj). Each run replaces a thread's rows with what it found now, and deletes the rows of a problem that is gone. `checked_at` is the time of the check. [`kk ls`](../09-commands.md#kk-ls) and the [attention list](../appendix-a-glossary.md#attention-list) read only this table. [`kk repair`](../09-commands.md#kk-repair) runs the checks again before it acts.
+One row is a [repair](../03-threads.md#repair) problem that only [jj](../appendix-a-glossary.md#ext-jj) or [Rex](../appendix-a-glossary.md#rex) can show: jj lost the [workspace](../appendix-a-glossary.md#workspace), the terminal is missing, or there are two terminals. The [watcher](op-log-watcher.md#the-watcher) runs these deep checks when it starts, on its timer, and after a Rex event. It saves each problem it finds. `found_at` is when a check first found it, and `checked_at` is the time of the newest check that still found it. A later check that no longer finds the problem deletes the row. A check that could not run keeps the row and its old time.
+
+[`kk ls`](../09-commands.md#kk-ls) and the [attention list](../appendix-a-glossary.md#attention-list) read only this table and never ask jj or Rex themselves. With no watcher running, nothing new appears. [`kk repair`](../09-commands.md#kk-repair) runs the checks again before it acts.
 
 ## Rules the database enforces
 

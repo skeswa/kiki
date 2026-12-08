@@ -5,7 +5,8 @@
 //! `docs/reference/book/12-observability.md#notifications`.
 //!
 //! The watcher only makes kiki prompt. It holds no state of its own: what
-//! it writes in the `meta` table is only for `kk watch --status`. Killing
+//! it writes in the `meta` table is only for `kk watch --status`, and the
+//! repair checks it saves are only a report for `kk ls`. Killing
 //! it at any moment loses nothing but speed, because every command and
 //! hook catches up too (`docs/reference/book/02-invariants.md`).
 //!
@@ -17,7 +18,9 @@
 //!    repo's jj operation heads or in the database, a harness that ended,
 //!    or a Rex event. A timer also wakes it, never more than 30 seconds on.
 //! 4. Wait 250 ms for a burst of hints to end, then catch up once and send
-//!    notifications.
+//!    notifications. At the start, on the timer, and after a Rex event,
+//!    also run the deep repair checks and save what they find
+//!    ([`crate::thread::repair::findings`]).
 //!
 //! Every wait reads the [`crate::outside::Clock`], so tests move time
 //! instead of sleeping.
@@ -43,6 +46,7 @@ use crate::outside::{
     RexError,
 };
 use crate::store::{self, SCHEMA_VERSION, SavedEvent, Store};
+use crate::thread::repair::findings;
 use crate::thread::rex_server;
 
 /// How long the watcher waits for a burst of hints to end.
@@ -538,6 +542,19 @@ impl Watcher<'_> {
                         problem = Some(failure.message);
                     }
                 }
+                // The deep repair checks ask jj and Rex, so they run only
+                // at the start, on the timer, and after a Rex event, not
+                // after every hint. `kk ls` reads what they save (D-0037).
+                if woke
+                    .iter()
+                    .any(|hint| matches!(*hint, "start" | "timer" | "rex"))
+                    && let Err(failure) = findings::check_and_save(self.cx, &mut self.store)
+                {
+                    if let Some(reason) = ending(&failure) {
+                        return Ok(Some(reason));
+                    }
+                    problem.get_or_insert(failure.message);
+                }
                 match self.notify(&settings.notifications, &mut warnings) {
                     Ok(count) => notified = count,
                     Err(failure) => {
@@ -786,6 +803,9 @@ fn body(kind: &str) -> String {
         "landed" => "work landed and its thread was cleaned up",
         "children_stopped" => "no helper is running or proposed any more",
         "handed_off" => "kiki moved the thread to another account",
+        "subagent_assumed_ended" => {
+            "a subagent was silent for 30 minutes, so kiki took it for gone"
+        }
         _ => "see kk events",
     };
     format!("{kind}: {meaning}")

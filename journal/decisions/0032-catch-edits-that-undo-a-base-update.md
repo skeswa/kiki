@@ -1,7 +1,7 @@
 # D-0032: Catch edits that undo a base update, line by line
 
 - Recorded: 2026-12-08
-- Decided by: owner, 2026-12-08, in a review session with Claude on [issue #3](https://github.com/skeswa/kiki/issues/3). It refines the v1 build's provisional check.
+- Decided by: owner, 2026-12-08, in a review session with Claude on [issue #3](https://github.com/skeswa/kiki/issues/3). It refines the v1 build's provisional check. The agent wrote the line diff that carries it out, in `src/thread/undone.rs`.
 - Topic: Cascade
 - Supersedes: —
 - Superseded by: —
@@ -34,7 +34,13 @@ The base's change is not lost: it stays in the parent's revision. The risk is a 
 - **Require a flag, such as `--undo-base`.** Rejected: a second `kk done` already says "I mean it".
 - **Refuse until a person approves.** Rejected: it would stop [autonomous](../../docs/reference/book/appendix-a-glossary.md#autonomous) threads for a choice the agent can make.
 
-Cost: an agent may run `kk done` twice without reading the note. The soft event keeps that visible to the owner.
+Consequences:
+
+- An agent may run `kk done` twice without reading the note. The soft event keeps that visible to the owner.
+- `kk done` reads three versions of each changed file: before the update, after it, and at `@`.
+- A part where the update only removed lines is never flagged, because no added line can go missing there.
+- A file whose versions differ by more than 2,000 lines is not checked. This keeps the comparison small and quick.
+- Not designed yet: how the owner dismisses the attention line. Until then it leaves when the work lands and the thread closes.
 
 ## Links
 

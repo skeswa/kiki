@@ -15,8 +15,8 @@
 //! only moves the parent's unfinished part on top of the child's tip.
 //! That is a base update of the parent's unfinished part, from `p1` to
 //! `h2`. So a fold reuses the update's steps as they are: save, move,
-//! swap, and prove ([`crate::update`]). The swap is the provisional choice
-//! for issue #4, as for any update. Only its start and its end are
+//! swap, and prove ([`crate::update`]). It moves by swapping, as the owner
+//! chose for every update in D-0031. Only its start and its end are
 //! its own. It moves the parent's bookmark. It records the fold and the
 //! parent's note in one transaction. Then the child is cleaned up.
 //!
@@ -319,6 +319,7 @@ fn record(tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failu
     if changed == 0 {
         return Ok(());
     }
+    let how = update::record_how_files_moved(tx, op, now)?;
     tx.execute(
         "UPDATE threads SET lifecycle = 'arrived', arrived_how = 'folded', touched_at = ?1
          WHERE thread_id = ?2 AND lifecycle IN ('proposed','active')",
@@ -383,6 +384,8 @@ fn record(tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failu
             "into": parent_id,
             "parent_old_tip": plan.from_commit,
             "tip": plan.to_commit,
+            "mode": how["mode"],
+            "clone_ms": how["clone_ms"],
         }),
     )?;
     if !proven {

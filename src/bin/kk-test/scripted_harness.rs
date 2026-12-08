@@ -6,7 +6,14 @@
 //! programs, so this fake follows the book.
 //!
 //! It reads hooks the way the real harness does: Claude Code from the file
-//! given with `--settings`, Codex from `$CODEX_HOME/hooks.json`.
+//! given with `--settings`, Codex from `-c hooks=<TOML inline table>`.
+//!
+//! As Codex it runs those hooks only if its account trusts their exact
+//! text. The trusted texts live in `$HOME/fakes/harness/codex-trust.json`,
+//! as `{"<CODEX_HOME or default>": ["<text>", ...]}`. Typing `/hooks`
+//! trusts the hooks it was started with, as you would in Codex's own
+//! `/hooks` screen. Typing `/clear` starts a new conversation, which runs
+//! `SessionStart` with the source `clear`.
 //!
 //! Its steps come from the first file that exists in
 //! `$HOME/fakes/harness/scripts/`: `<KIKI_THREAD>.json`, then
@@ -262,6 +269,8 @@ struct Agent {
     wakes: Arc<Mutex<VecDeque<String>>>,
     background: HashMap<String, Child>,
     subagents: Vec<String>,
+    /// Codex's hooks from `-c hooks=...`, as given.
+    codex_hooks: Option<String>,
 }
 
 /// What a hook's answers mean for the agent.
@@ -274,6 +283,7 @@ struct HookResult {
 impl Agent {
     fn start(layout: &Layout, plays: Plays, args: &[&str]) -> Agent {
         let mut settings = None;
+        let mut codex_hooks = None;
         let mut permission_mode = None;
         let mut resume = None;
         let mut prompts = Vec::new();
@@ -293,15 +303,18 @@ impl Agent {
                 (Plays::Codex, "--approve-for-me") => {
                     permission_mode = Some("approve-for-me".into())
                 }
+                (Plays::Codex, "-c") => {
+                    if let Some(text) = rest.next().and_then(|pair| pair.strip_prefix("hooks=")) {
+                        codex_hooks = Some(text.to_string());
+                    }
+                }
                 (_, flag) if flag.starts_with("--") => {}
                 (_, prompt) => prompts.push(prompt.to_string()),
             }
         }
         let hooks = match plays {
             Plays::ClaudeCode => settings.map(|path| read_json(&path)).unwrap_or(Value::Null),
-            Plays::Codex => std::env::var_os("CODEX_HOME")
-                .map(|home| read_json(&Path::new(&home).join("hooks.json")))
-                .unwrap_or(Value::Null),
+            Plays::Codex => Value::Null,
         };
         let cwd = std::env::current_dir().unwrap_or_default();
         let resumed = resume.is_some();
@@ -309,7 +322,7 @@ impl Agent {
             let number = bump_counter(&layout.harness().join("sessions"));
             format!("00000000-0000-4000-8000-{number:012x}")
         });
-        let agent = Agent {
+        let mut agent = Agent {
             layout: layout.clone(),
             plays,
             session,
@@ -322,6 +335,7 @@ impl Agent {
             wakes: Arc::new(Mutex::new(VecDeque::new())),
             background: HashMap::new(),
             subagents: Vec::new(),
+            codex_hooks,
         };
         agent.log(json!({
             "kind": "start",
@@ -330,6 +344,9 @@ impl Agent {
             "env": std::env::vars().collect::<HashMap<_, _>>(),
             "resumed": resumed,
         }));
+        if plays == Plays::Codex {
+            agent.load_codex_hooks();
+        }
         agent
     }
 
@@ -513,11 +530,70 @@ impl Agent {
         Ok(())
     }
 
+    /// Codex runs its hooks only if its account trusts their exact text.
+    fn load_codex_hooks(&mut self) {
+        let Some(text) = &self.codex_hooks else {
+            return;
+        };
+        let trusted = read_json(&self.layout.harness().join("codex-trust.json"));
+        let key = account_key(Plays::Codex);
+        let is_trusted = trusted[&key]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|entry| entry == text.as_str()));
+        if !is_trusted {
+            self.log(json!({"kind": "hooks_untrusted", "account": key}));
+            return;
+        }
+        match toml::from_str::<toml::Table>(&format!("hooks = {text}")) {
+            Ok(table) => self.hooks = serde_json::to_value(&table).unwrap_or(Value::Null),
+            Err(error) => self.log(json!({"kind": "hooks_unreadable", "error": error.to_string()})),
+        }
+    }
+
+    /// Codex's `/hooks` (trust what it was started with) and `/clear` (a
+    /// new conversation). Returns true when `text` was one of them.
+    fn slash_command(&mut self, text: &str) -> bool {
+        match (self.plays, text.trim()) {
+            (Plays::Codex, "/hooks") => {
+                let Some(hooks) = self.codex_hooks.clone() else {
+                    return true;
+                };
+                let path = self.layout.harness().join("codex-trust.json");
+                let mut trusted = read_json(&path);
+                if !trusted.is_object() {
+                    trusted = json!({});
+                }
+                let key = account_key(Plays::Codex);
+                let mut list = trusted[&key].as_array().cloned().unwrap_or_default();
+                list.push(hooks.into());
+                trusted[&key] = list.into();
+                write_json(&path, &trusted);
+                self.log(json!({"kind": "hooks_trusted", "account": key}));
+                self.load_codex_hooks();
+                true
+            }
+            (Plays::Codex, "/clear") => {
+                self.hook(
+                    "SessionStart",
+                    json!({"source": "clear", "model": "scripted"}),
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Starts a turn: with `given` text, or with the next prompt or wake.
+    /// A slash command is done at once and starts no turn.
     fn take_turn(&mut self, given: Option<String>) -> Result<(), String> {
         let (text, woken) = match given {
             Some(text) => (text, false),
-            None => self.next_input().ok_or("no prompt arrived")?,
+            None => loop {
+                let (text, woken) = self.next_input().ok_or("no prompt arrived")?;
+                if woken || !self.slash_command(&text) {
+                    break (text, woken);
+                }
+            },
         };
         if woken {
             // A wake by `asyncRewake` starts a turn without a prompt event.

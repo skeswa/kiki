@@ -1,18 +1,27 @@
 //! The Codex adapter.
 //!
-//! Codex runs a hook only after you trust its exact definition. Until the
-//! probe decides how (issue #7), kiki uses the second choice in the book: a
-//! generated `CODEX_HOME` for each account, holding kiki's hooks and their
-//! trust. So even the account `default` is a folder that kiki makes. See
-//! `docs/reference/book/13-architecture/harness-adapter.md#hook-trust`.
+//! Codex runs a hook only after you trust its exact definition. Kiki gives
+//! its hooks on the command line, for one launch only (`-c hooks=...`), and
+//! you trust them once for each account with `kk account trust`. That is
+//! the first choice in
+//! `docs/reference/book/13-architecture/harness-adapter.md#hook-trust`, which
+//! the owner chose in D-0035 (issue #7). So the account `default` is your
+//! own `~/.codex`, with `CODEX_HOME` unset.
+//!
+//! The definition must be the same, byte for byte, in every thread, or each
+//! thread would need its own trust. So it names only the `kk` program and
+//! the event. `kk hook` learns the thread from `KIKI_THREAD`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde_json::Value;
+use sha1::{Digest, Sha1};
+
 use super::{
     Harness, HarnessKind, HookEvent, HookKind, HookOutput, HookReply, LaunchSpec, LoginStatus,
     Permissions, WakeRoute, block_output, context_output, event_name, field, hooks_file,
-    launch_environment, parse_common, without_overrides, write_json,
+    launch_environment, parse_common, without_overrides,
 };
 use crate::outside::{OutsideError, ProgramCall, run_program};
 
@@ -38,7 +47,10 @@ impl Codex {
     }
 
     fn base_call(&self, spec: &LaunchSpec) -> ProgramCall {
-        let call = ProgramCall::new(&self.program);
+        // The hooks come first, so they apply to `resume` as well.
+        let call = ProgramCall::new(&self.program)
+            .arg("-c")
+            .arg(format!("hooks={}", hook_definition(&spec.kk)));
         let call = match spec.permissions {
             // Its ordinary sandbox, which asks.
             Permissions::Ask => call,
@@ -63,32 +75,18 @@ impl Harness for Codex {
     }
 
     fn account_folder(&self, state_dir: &Path, account: &str) -> Option<PathBuf> {
-        // Provisional for issue #7: every account, `default` included, is a
-        // folder that kiki makes.
-        Some(state_dir.join("accounts/codex").join(account))
+        // `default` is your own `~/.codex` (D-0035). Only an extra account
+        // gets a folder that kiki makes, because it needs its own login.
+        (account != "default").then(|| state_dir.join("accounts/codex").join(account))
     }
 
-    fn settings(&self, spec: &LaunchSpec) -> Result<(), OutsideError> {
-        // The hooks do not depend on the thread: `kk hook` learns the thread
-        // from `KIKI_THREAD`. So one file per account is enough. Its exact
-        // name and shape are not verified against Codex yet.
-        //
-        // Codex trusts the exact definition you reviewed, so the file is
-        // written only when its bytes would change. Then one review covers
-        // every thread under this account, until `kk` moves.
-        let folder = self
-            .account_folder(&spec.state_dir, &spec.account)
-            .unwrap_or_else(|| spec.thread_dir());
-        let path = folder.join("hooks.json");
-        let hooks = hooks_file(&spec.kk, EVENTS, false);
-        let same = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|found| found == hooks);
-        if same {
-            return Ok(());
-        }
-        write_json(&path, &hooks)
+    fn settings(&self, _spec: &LaunchSpec) -> Result<(), OutsideError> {
+        // Nothing to write: the hooks go on the command line.
+        Ok(())
+    }
+
+    fn hook_trust_hash(&self, kk: &Path) -> Option<String> {
+        Some(definition_hash(kk))
     }
 
     fn launch(&self, spec: &LaunchSpec, prompt: Option<&str>) -> ProgramCall {
@@ -204,12 +202,12 @@ impl Harness for Codex {
     }
 
     fn shared_names(&self) -> (&'static [&'static str], &'static [&'static str]) {
-        // The book leaves this choice for the day a second Codex account
-        // comes (`harness-adapter.md#the-account-folder`). Provisional for
-        // issue #7: share your own instructions, prompts, and skills.
-        // `config.toml` stays the folder's own, because Codex may keep the
-        // hooks' trust there, and that must not reach `~/.codex`. The login,
-        // `auth.json`, is made by signing in here and is never a copy.
+        // Only an extra account has a folder. The book leaves this choice
+        // open (`harness-adapter.md#the-account-folder`); kiki shares your
+        // own instructions, prompts, and skills. `config.toml` stays the
+        // folder's own, because Codex may keep the hooks' trust there, and
+        // each account is trusted on its own. The login, `auth.json`, is
+        // made by signing in here and is never a copy.
         (&["AGENTS.md"], &["prompts", "skills"])
     }
 }
@@ -218,5 +216,41 @@ fn with_home(call: ProgramCall, folder: Option<&Path>) -> ProgramCall {
     match folder {
         Some(folder) => call.env("CODEX_HOME", folder.display().to_string()),
         None => call.remove("CODEX_HOME"),
+    }
+}
+
+/// Kiki's hooks as one [TOML](https://toml.io/en/v1.0.0#inline-table)
+/// inline table, the value of `-c hooks=...`. The same `kk` always gives the
+/// same bytes. Codex's exact key and shape are not tested yet (probe #11).
+pub fn hook_definition(kk: &Path) -> String {
+    toml_inline(&hooks_file(kk, EVENTS, false)["hooks"])
+}
+
+/// A short fingerprint of [`hook_definition`], which kiki stores when you
+/// trust the hooks. A new `kk` path or a changed hook list changes it, so
+/// you trust once more.
+pub fn definition_hash(kk: &Path) -> String {
+    Sha1::digest(hook_definition(kk).as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Writes a JSON value as a TOML value. The keys kiki uses are all plain
+/// words, so none needs quotes. A JSON string is also a valid TOML string.
+fn toml_inline(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let fields: Vec<String> = map
+                .iter()
+                .map(|(key, value)| format!("{key} = {}", toml_inline(value)))
+                .collect();
+            format!("{{ {} }}", fields.join(", "))
+        }
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(toml_inline).collect();
+            format!("[{}]", items.join(", "))
+        }
+        other => other.to_string(),
     }
 }

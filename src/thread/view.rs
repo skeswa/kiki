@@ -132,6 +132,10 @@ pub struct Agent {
     /// gave up and waits for a person. A live `blocked` agent with neither
     /// waits on a permission prompt.
     pub gave_up: bool,
+    /// For a Codex run that never reported in within
+    /// [`crate::thread::trust::REPORT_LIMIT_MS`]: the command that trusts
+    /// its hooks again. Such an agent shows `blocked`.
+    pub hooks_silent: Option<String>,
 }
 
 /// Reads the agent display state (`03-threads.md#agent-display`).
@@ -163,18 +167,34 @@ pub fn in_a_turn(conn: &Connection, thread_id: &str) -> Result<bool, Failure> {
 }
 
 pub fn agent(conn: &Connection, thread_id: &str) -> Result<Agent, Failure> {
-    /// A run's state, turn, end reason, and last hook time.
+    agent_at(conn, thread_id, None)
+}
+
+/// [`agent`], and at time `now`, if given, also a Codex run that never
+/// reported in (D-0035): a run still `claimed` [`REPORT_LIMIT_MS`] after
+/// its claim shows `blocked`, because its hooks most likely lost their
+/// trust. Its first hook clears it.
+///
+/// [`REPORT_LIMIT_MS`]: crate::thread::trust::REPORT_LIMIT_MS
+pub fn agent_at(conn: &Connection, thread_id: &str, now: Option<i64>) -> Result<Agent, Failure> {
+    /// A run's state, turn, end reason, last hook time, stop error, claim
+    /// time, account, and the thread's harness.
     type Run = (
         String,
         Option<String>,
         Option<String>,
         Option<i64>,
         Option<String>,
+        Option<i64>,
+        String,
+        String,
     );
     let newest: Option<Run> = conn
         .query_row(
-            "SELECT state, turn, end_reason, last_hook_at, stop_error FROM sessions
-             WHERE thread_id = ?1 ORDER BY attempt DESC LIMIT 1",
+            "SELECT s.state, s.turn, s.end_reason, s.last_hook_at, s.stop_error, s.claimed_at,
+                    s.account, t.harness
+             FROM sessions s JOIN threads t ON t.thread_id = s.thread_id
+             WHERE s.thread_id = ?1 ORDER BY s.attempt DESC LIMIT 1",
             [thread_id],
             |row| {
                 Ok((
@@ -183,22 +203,40 @@ pub fn agent(conn: &Connection, thread_id: &str) -> Result<Agent, Failure> {
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
                 ))
             },
         )
         .optional()
         .map_err(db("read a thread's agent"))?;
-    let Some((state, turn, end_reason, last_hook_at, stop_error)) = newest else {
+    let Some((state, turn, end_reason, last_hook_at, stop_error, claimed_at, account, harness)) =
+        newest
+    else {
         return Ok(Agent {
             display: "stopped",
             last_hook_at: None,
             live: false,
             limited: false,
             gave_up: false,
+            hooks_silent: None,
         });
     };
     let live = matches!(state.as_str(), "planned" | "claimed" | "running");
-    let display = if live {
+    let codex = crate::outside::harness::HarnessKind::parse(&harness)
+        .filter(|kind| *kind == crate::outside::harness::HarnessKind::Codex);
+    let hooks_silent = match (codex, now, claimed_at) {
+        (Some(kind), Some(now), Some(claimed_at))
+            if state == "claimed" && now - claimed_at >= crate::thread::trust::REPORT_LIMIT_MS =>
+        {
+            Some(crate::thread::trust::advice(kind, &account))
+        }
+        _ => None,
+    };
+    let display = if hooks_silent.is_some() {
+        "blocked"
+    } else if live {
         match turn.as_deref() {
             Some("idle") => "idle",
             Some("finished") => "finished",
@@ -216,9 +254,11 @@ pub fn agent(conn: &Connection, thread_id: &str) -> Result<Agent, Failure> {
         live,
         limited: display == "blocked" && stop_error.as_deref() == Some("rate_limit"),
         gave_up: live
+            && hooks_silent.is_none()
             && display == "blocked"
             && stop_error.is_some()
             && stop_error.as_deref() != Some("rate_limit"),
+        hooks_silent,
     })
 }
 
@@ -260,6 +300,8 @@ impl View {
             "arrived_how": row.arrived_how,
             "conditions": self.conditions,
             "agent": self.agent.display,
+            // Set when a Codex run never reported in: the command to run.
+            "agent_try": self.agent.hooks_silent,
             "last_hook": self.agent.last_hook_at.map(utc_text),
             "outcome": self.outcome,
             "harness": row.harness,
@@ -303,7 +345,7 @@ pub fn view(
     chain: Option<Chain>,
     row: Row,
 ) -> Result<View, Failure> {
-    let agent = agent(conn, &row.thread_id)?;
+    let agent = agent_at(conn, &row.thread_id, Some(cx.now()))?;
     let parent_name = match &row.parent_id {
         Some(parent) => conn
             .query_row(

@@ -346,6 +346,15 @@ enum Command {
         /// The attempt number from the session row.
         attempt: i64,
     },
+
+    /// What Rex runs in the terminal that `kk account trust` asks for:
+    /// becomes the harness with kiki's hooks. Hidden, because only kiki
+    /// asks for it.
+    #[command(hide = true)]
+    LaunchTrust {
+        /// The trust request's id.
+        request: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -386,6 +395,15 @@ enum AccountCommand {
         /// Words after `--` go to the harness's own command.
         #[arg(last = true)]
         args: Vec<String>,
+    },
+    /// Trust kiki's hooks once for one account. It opens the harness in a
+    /// Rex terminal, where you run `/hooks` and trust them.
+    Trust {
+        /// The account's name from `[harness.<name>] accounts`.
+        name: String,
+        /// Only `codex` needs this, and it is the default.
+        #[arg(long)]
+        harness: Option<String>,
     },
 }
 
@@ -469,11 +487,13 @@ pub fn run(outside: Outside) -> ExitCode {
             }
         }
     }
-    // Who is calling, from both signs. `kk launch` becomes a harness and
+    // Who is calling, from both signs. `kk launch` (and `kk launch-trust`)
+    // becomes a harness and
     // the watcher is nobody's agent, so neither asks.
     let runs_as_itself = matches!(
         cli.command,
         Some(Command::Launch { .. })
+            | Some(Command::LaunchTrust { .. })
             | Some(Command::Watch {
                 status: false,
                 stop: false
@@ -660,7 +680,14 @@ pub fn run(outside: Outside) -> ExitCode {
                 harness,
                 args,
             } => account::login(&outside, &name, harness.as_deref(), &args),
+            AccountCommand::Trust { name, harness } => {
+                account::trust(&outside, &name, harness.as_deref())
+            }
         },
+        // On success it has become the harness and never returns here.
+        Some(Command::LaunchTrust { request }) => {
+            Err(crate::thread::trust::launcher(&outside, &request))
+        }
         // On success it has become the harness and never returns here.
         Some(Command::Launch { thread, attempt }) => {
             Err(crate::thread::launch::launcher(&outside, &thread, attempt))
@@ -958,6 +985,17 @@ fn hook_steps(
                 raw: serde_json::Value::Null,
             };
             print(&harness.reply(&event, &crate::outside::harness::HookReply::Wake(text)));
+        }
+        return Ok(());
+    }
+    // A Codex that `kk account trust` opened belongs to no thread. Its
+    // `SessionStart` proves that Codex runs kiki's hooks (D-0035).
+    if let Some(request) = std::env::var(crate::thread::trust::TRUST_VARIABLE)
+        .ok()
+        .filter(|id| !id.is_empty())
+    {
+        if event == Some("SessionStart") {
+            crate::thread::trust::reported(&mut store, &request, cx.now())?;
         }
         return Ok(());
     }

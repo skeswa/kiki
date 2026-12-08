@@ -20,7 +20,7 @@ mod claude;
 mod codex;
 
 pub use claude::ClaudeCode;
-pub use codex::Codex;
+pub use codex::{Codex, definition_hash, hook_definition};
 
 /// Which harness a thread runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -214,6 +214,13 @@ pub trait Harness: Send + Sync {
 
     /// Writes the settings for this launch, under kiki's state folder only.
     fn settings(&self, spec: &LaunchSpec) -> Result<(), OutsideError>;
+
+    /// For a harness that runs only hooks you have trusted, a fingerprint of
+    /// kiki's hook definition when `kk` is the program `kk`. `None` when no
+    /// trust is needed.
+    fn hook_trust_hash(&self, _kk: &Path) -> Option<String> {
+        None
+    }
 
     /// The command that starts a new conversation, with an optional first
     /// prompt.

@@ -23,7 +23,8 @@
 //!
 //! Four more, found by asking jj and Rex, are in [`deep`]: the workspace
 //! is missing in jj, the terminal is missing, two terminals, and a folder
-//! both in place and in the trash.
+//! both in place and in the trash. The watcher runs the first three and
+//! saves what it finds for `kk ls` ([`findings`]).
 //!
 //! Before it applies a choice, repair looks again. If the problem it
 //! showed is gone or changed, it stops with exit code 4. A choice that
@@ -53,6 +54,7 @@ use crate::operations::{self, Context, Mode, OperationKind, OperationRow, Outcom
 use crate::store::{Event, Store, record_event};
 
 mod deep;
+pub mod findings;
 mod recovery;
 
 /// One problem, and what may be done about it.

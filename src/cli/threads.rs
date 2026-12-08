@@ -15,9 +15,10 @@ use crate::chain::Bookmark;
 use crate::config::{Config, Settings};
 use crate::failure::Failure;
 use crate::operations::Context;
-use crate::outside::clock::utc_text;
+use crate::outside::clock::{local_clock_text, utc_text};
 use crate::store::Store;
 use crate::thread::create::{self, Request, folder_name};
+use crate::thread::repair::findings::{self, Finding};
 use crate::thread::view::{self, View};
 use crate::thread::which::{self, Meant};
 
@@ -190,21 +191,53 @@ fn repo_listing(
         folder_name(&repo.root_path),
         trunk.as_deref().map_or("unknown", short),
     )];
-    lines.extend(tree_lines(cx, views, current));
+    // Saved by the watcher's deep repair checks. Reading them asks
+    // neither jj nor Rex (D-0037).
+    let findings = findings::saved(conn, &repo.repo_id)?;
+    let of = |thread_id: &str| -> Vec<&Finding> {
+        findings
+            .iter()
+            .filter(|finding| finding.thread_id == thread_id)
+            .collect()
+    };
+    lines.extend(tree_lines(cx, views, current, &of));
+    let threads: Vec<Value> = views
+        .iter()
+        .map(|view| {
+            let mut shape = view.shape();
+            shape["repair_problems"] = of(&view.row.thread_id)
+                .into_iter()
+                .map(|finding| {
+                    json!({
+                        "kind": finding.kind,
+                        "what": finding.what,
+                        "found_at": utc_text(finding.found_at),
+                        "checked_at": utc_text(finding.checked_at),
+                    })
+                })
+                .collect();
+            shape
+        })
+        .collect();
     let json = json!({
         "repo_id": repo.repo_id,
         "path": repo.root_path,
         "trunk": trunk,
         "live_agents": live,
         "live_agents_limit": limit,
-        "threads": views.iter().map(View::shape).collect::<Vec<_>>(),
+        "threads": threads,
     });
     Ok((json, lines))
 }
 
 /// The rows of the tree, each child under its parent, in the order the
 /// threads were made.
-fn tree_lines(cx: &Context<'_>, views: &[View], current: Option<&str>) -> Vec<String> {
+fn tree_lines<'f>(
+    cx: &Context<'_>,
+    views: &[View],
+    current: Option<&str>,
+    findings: &dyn Fn(&str) -> Vec<&'f Finding>,
+) -> Vec<String> {
     let rows = view::tree(views);
     let leads = view::tree_leads(&rows, false, ["├ ", "└ ", "│ ", "  "]);
     let labels: Vec<String> = rows
@@ -228,7 +261,15 @@ fn tree_lines(cx: &Context<'_>, views: &[View], current: Option<&str>) -> Vec<St
             };
             let pad = width - label.chars().count();
             let state = state_words(view);
-            let details = details(cx, view).join(", ");
+            let mut words = details(cx, view);
+            for finding in findings(&view.row.thread_id) {
+                words.push(format!(
+                    "{}, checked {}",
+                    finding.kind.replace('_', " "),
+                    local_clock_text(finding.checked_at)
+                ));
+            }
+            let details = words.join(", ");
             format!(
                 "{margin} {label}{}  {:<2}  {state:<12}{details}",
                 " ".repeat(pad),

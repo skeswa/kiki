@@ -124,6 +124,8 @@ Kiki also counts subagents, as [D-0034](https://github.com/skeswa/kiki/blob/main
 
 The mark goes away at the next [`Stop`](https://code.claude.com/docs/en/hooks#stop-input) that lists no background tasks and counts no subagent. A `Stop` with a running task keeps it, so the update waits. A `Stop` that leaves the list out counts as unknown. So does a task that you sent to the background by hand, which no batch lists. Whether `Stop` lists it, or lists kiki's own [waiting hook](13-architecture/harness-adapter.md#the-native-route), is not known.
 
+Kiki counts each [subagent](appendix-a-glossary.md#ext-subagent) from its `SubagentStart` [hook](appendix-a-glossary.md#ext-hook) to its `SubagentStop`. A lost `SubagentStop` would leave the count stuck, and the thread would never update again. So once the main [agent](appendix-a-glossary.md#ext-agent) is at `Stop`, a subagent with no hook carrying its `agent_id` for 30 minutes counts as gone. Kiki records a soft event, "assumed subagent `<id>` ended", and the update goes ahead. The `Stop` hook checks this, and so do catch-up and the [watcher](13-architecture/op-log-watcher.md#the-watcher) before they decide an update. A subagent that really works fires tool hooks with its `agent_id`. If kiki is wrong, the [swap and the proof](#proving-nothing-was-lost) still lose no edit; the worst case is a subagent that reads old code. No subagent outlives its [session](appendix-a-glossary.md#ext-session), so `SessionStart` (a resume, `/clear`, or a compaction) and `SessionEnd` clear the count.
+
 [Codex](appendix-a-glossary.md#codex) does not document such a list. At its `Stop`, kiki looks at [processes](appendix-a-glossary.md#ext-process) instead, with the rules in [Idle agents](#idle-agents).
 
 A command started with `npm test &` is on no list. [Proving](#proving-nothing-was-lost) says what kiki can and cannot catch.
@@ -301,11 +303,11 @@ Kiki stores the note in the same [transaction](appendix-a-glossary.md#ext-transa
 A note that waits goes out with the first hook that can carry text, whichever comes first. At `Stop`, adding text would [continue the turn](https://code.claude.com/docs/en/hooks#stop-decision-control). So kiki does it only in two cases (documented, not yet tested; see [Observations](15-build-sequencing.md#observations)):
 
 - **A conflict**, as [Conflicts](#conflicts) says.
-- **A lost note.** The note was waiting before this `Stop` and never reached the agent: no hook took it, or a hook took it and died before printing it. [Observation 3](15-build-sequencing.md#results-so-far) showed that without this, the agent ends its turn with an old answer.
+- **A lost note.** The note was waiting before this `Stop` and never reached the agent: no hook took it, or a [hook](appendix-a-glossary.md#ext-hook) took it and [crashed](#when-something-crashes) before printing it. [Observation 3](15-build-sequencing.md#results-so-far) showed that without this, the agent ends its turn with an old answer.
 
 A note made by an update at this same `Stop` is not lost. It waits for the next [prompt](appendix-a-glossary.md#ext-prompt).
 
-Kiki continues a turn for a lost note at most once for each `Stop`, as [D-0033](https://github.com/skeswa/kiki/blob/main/journal/decisions/0033-give-lost-notes-at-stop.md) decided. The `Stop` input's `stop_hook_active` field says that the turn was already continued. If the agent stops again and the note still shows as not seen, kiki stops trying. It marks the note undelivered and raises the loud event [`delivery_failed`](12-observability.md#attention-events).
+Kiki continues a turn for a lost note at most once for each `Stop`, as [D-0033](https://github.com/skeswa/kiki/blob/main/journal/decisions/0033-give-lost-notes-at-stop.md) decided. The `Stop` input's [`stop_hook_active`](https://code.claude.com/docs/en/hooks#stop-input) field says that the turn was already continued. Kiki reads the same field from [Codex](appendix-a-glossary.md#codex). At such a `Stop`, kiki gives no lost note. If kiki already continued the turn for a note and it still shows as not seen, kiki stops trying. It marks the note undelivered and raises the loud event [`delivery_failed`](12-observability.md#attention-events). Any other lost note waits for the next prompt. Like two people who each wait for the other to hang up, two hooks could otherwise pass the turn back and forth forever.
 
 Kiki counts a note as seen when a later hook from the same session shows that the agent went on. Until then it repeats the note at each chance, up to [`[deliver] attempts = 3`](11-configuration.md#notes-and-wakes) times. After that you get a notification, and [`kk status`](09-commands.md#kk-status) still shows the note. A new session, such as one after `/clear`, gets an unseen note again.
 
@@ -323,7 +325,15 @@ So [`kk done`](09-commands.md#kk-done) checks, line by line, as [D-0032](https:/
 
 Rule 2 keeps an honest edit of the same lines from being flagged. Comparing whole files is not enough: in the probe the file also held the agent's own line, so it matched neither base.
 
-The first `kk done` leaves a note that names the files, and refuses once with [code 4](09-commands.md#exit-codes) and the reason `undoes_update`. The agent may mean it, so a second `kk done` goes ahead. It records the soft event [`base_change_undone`](12-observability.md#attention-events), which stays in the [attention list](appendix-a-glossary.md#attention-list) until the work lands or you dismiss it.
+Example: the update turned `one` into `two`. An `@` that says `one` again undoes it. An `@` that says `three` does not, because the agent changed that place itself.
+
+Some limits:
+
+- A part where the update only removed lines is never flagged, since it added no line that could go missing.
+- A file that is missing counts as an empty file.
+- A file whose versions differ by more than 2,000 lines is not checked, so the check stays quick.
+
+The first `kk done` leaves a note that names the files, and refuses once with [code 4](09-commands.md#exit-codes) and the reason `undoes_update`. The agent may mean it, so a second `kk done` goes ahead. It records the soft event [`base_change_undone`](12-observability.md#attention-events), which stays in the [attention list](appendix-a-glossary.md#attention-list) while the thread is open. So it leaves when the work lands. You may also dismiss it, but how is not designed yet.
 
 ### When the end of a turn has two reasons
 

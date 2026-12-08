@@ -84,9 +84,13 @@ struct Found {
     /// about an update that a crash cut short.
     before: Vec<String>,
     /// At `Stop`: notes that waited before this hook, which the agent
-    /// should have had during the turn. A crash kept them back
-    /// (provisional answer to issue #5).
+    /// should have had during the turn. A crash kept them back. Kiki
+    /// continues the turn for them (D-0033).
     missed: Vec<String>,
+    /// At a `Stop` that ends a continued turn: notes that kiki already
+    /// continued a turn for, which still show as not seen. Kiki gives up
+    /// on them instead of continuing again (D-0033).
+    abandoned: Vec<String>,
 }
 
 /// What a hook prints, and the notes in it. The caller marks the notes as
@@ -217,7 +221,7 @@ pub fn record(
         before.insert(0, session_start_text(&live));
     }
     // What waited before this `Stop`, and before any update it runs.
-    let missed = match chance {
+    let missed: Vec<String> = match chance {
         Some(Chance::Stop) => note::waiting(store, &thread_id, &live.session_id, Chance::Stop)?
             .into_iter()
             // An ask to finish is decided afresh at each `Stop`
@@ -230,6 +234,24 @@ pub fn record(
             .map(|waiting| waiting.note_id)
             .collect(),
         _ => Vec::new(),
+    };
+    // At most one continuation for each `Stop` (D-0033). `stop_hook_active`
+    // says this turn was already continued. Then a missed note is not
+    // given here. One that kiki already continued a turn for is given up,
+    // loudly. Any other waits for the next prompt. Without this cap, two
+    // hooks could pass the turn back and forth like a ball, forever.
+    let (missed, abandoned) = match event.kind {
+        HookKind::Stopped {
+            continued: true, ..
+        } => {
+            let before = note::continued_for(store.reader(), &thread_id, &live.session_id)?;
+            let abandoned = missed
+                .into_iter()
+                .filter(|id| before.contains(id))
+                .collect();
+            (Vec::new(), abandoned)
+        }
+        _ => (missed, Vec::new()),
     };
     let output = match before.is_empty() {
         true => HookOutput::default(),
@@ -249,6 +271,7 @@ pub fn record(
             chance,
             before,
             missed,
+            abandoned,
         }),
     })
 }
@@ -346,7 +369,9 @@ fn safe_moment(
 /// | `Stop`                       | conflicts, an ask to finish, and notes a crash kept back |
 ///
 /// Text at `Stop` continues the turn, so an ordinary update note from this
-/// `Stop` waits for the next prompt. An ask to finish comes first and
+/// `Stop` waits for the next prompt. A note a crash kept back continues a
+/// turn at most once: at the `Stop` of a continued turn it is not given
+/// again (D-0033). An ask to finish comes first and
 /// leaves the update waiting ([`super::ask`]).
 ///
 /// A hook never fails because of this: on any error the agent goes on,
@@ -404,6 +429,18 @@ pub fn update_now(cx: &Context<'_>, store: &mut Store, recorded: Recorded) -> An
     {
         let _ = crate::arrive::fold_into(cx, store, &found.thread_id, Some(moment), false);
     }
+    // Give up on notes that a continued turn did not get across, before
+    // choosing what this hook gives, so none of them goes out again.
+    let _ = note::abandon(
+        store,
+        note::Target {
+            repo_id: &found.repo_id,
+            thread_id: &found.thread_id,
+            session_id: &found.session_id,
+        },
+        &found.abandoned,
+        cx.now(),
+    );
     // An update's note is stored with its result. A crash here leaves it
     // ungiven, and the next chance gives it.
     cx.stop("note.take:before");
@@ -711,6 +748,13 @@ fn save(
     if went_on(event) {
         note::mark_seen(tx, session, now)?;
     }
+    // A hook that carries a subagent's id shows that the subagent still
+    // works ([`super::subagents`]).
+    if let Some(agent_id) = &event.agent_id
+        && !matches!(event.kind, HookKind::SubagentStopped)
+    {
+        super::subagents::seen(tx, session, agent_id, now)?;
+    }
     // A hook of a new turn shows that a sent wake arrived
     // (`harness-adapter.md#knowing-that-it-arrived`).
     if !in_subagent {
@@ -737,12 +781,19 @@ fn save(
                  state = CASE WHEN state = 'claimed' THEN 'running' ELSE state END",
                 &[&event.session_id],
             )?;
+            // No subagent outlives its session, so the count starts again
+            // (D-0034).
+            let subagents =
+                super::subagents::clear(tx, &live.repo_id, &live.thread_id, session, now)?;
             // A new process has no background work yet. After `/clear` or a
-            // compaction the same process goes on, and so may its work.
+            // compaction the same process goes on, and so may its
+            // background tasks, but not its subagents.
             if matches!(source.as_deref(), None | Some("startup") | Some("resume")) {
                 set("background = 0, turn = COALESCE(turn, 'idle')", &[])?;
                 // An ask to the old process is over.
                 ask::close(tx, &live.thread_id)?;
+            } else {
+                set("background = MAX(background - ?2, 0)", &[&subagents])?;
             }
             check_account_folder(tx, harness, state_dir, live, folder_found, now)?;
         }
@@ -790,6 +841,9 @@ fn save(
         }
         HookKind::SubagentStopped => {
             subagent_event(tx, live, event, "subagent_stopped", now)?;
+            if let Some(agent_id) = &event.agent_id {
+                super::subagents::forget(tx, session, agent_id)?;
+            }
             set("background = MAX(background - 1, 0)", &[])?;
         }
         HookKind::Stopped {
@@ -804,11 +858,18 @@ fn save(
             }
             // Claude Code lists the background tasks at `Stop`, so the
             // count starts again from that list, plus subagents still
-            // running (issue #6). If the list also names subagents, they
-            // count twice, which only makes kiki wait longer. Codex gives
-            // no list, so the count becomes unknown.
+            // running. If the list also names subagents, they count twice,
+            // which only makes kiki wait longer. A subagent with no hook
+            // of its own for 30 minutes counts as gone now that the main
+            // agent is at `Stop` (D-0034). Codex gives no list, so the
+            // count becomes unknown.
             let background = match background_tasks {
-                Some(tasks) => Some(*tasks as i64 + live_subagents(tx, live)?),
+                Some(tasks) => {
+                    if !in_subagent {
+                        super::subagents::assume_ended(tx, &live.thread_id, session, now)?;
+                    }
+                    Some(*tasks as i64 + super::subagents::count(tx, &live.thread_id, session)?)
+                }
                 None => None,
             };
             set(
@@ -834,10 +895,12 @@ fn save(
             set("turn = 'blocked', stop_error = ?2", &[error])?;
             ask::close(tx, &live.thread_id)?;
             stopped_by_error(tx, live, error.as_deref(), &limit, now)?;
-            // An error ended the turn, so the parent hears of it, once. A
-            // handoff to another account goes on with the turn instead.
+            // An error ended the turn, so its outcome is `blocked`, and the
+            // parent hears of it, once (D-0036). A handoff to another
+            // account goes on with the turn instead.
             if live.turn.as_deref() != Some("blocked") && limit.handoff.is_none() {
-                note::children::turn_ended(tx, &live.thread_id, session, "blocked", now)?;
+                let outcome = ask::failed(tx, &live.thread_id, session, error.as_deref(), now)?;
+                note::children::turn_ended(tx, &live.thread_id, session, outcome, now)?;
             }
             if error.as_deref() == Some("rate_limit") {
                 // The hook gives no reset time, so the mark lasts
@@ -865,8 +928,13 @@ fn save(
             }
         }
         // The last hook is enough: catch-up reads it when the process is
-        // gone, and then counts the end as clean rather than a crash.
-        HookKind::SessionEnded { .. } => {}
+        // gone, and then counts the end as clean rather than a crash. No
+        // subagent outlives the session, so their count goes (D-0034).
+        HookKind::SessionEnded { .. } => {
+            let subagents =
+                super::subagents::clear(tx, &live.repo_id, &live.thread_id, session, now)?;
+            set("background = MAX(background - ?2, 0)", &[&subagents])?;
+        }
     }
     Ok(())
 }
@@ -1021,7 +1089,7 @@ fn continued_elsewhere(tx: &Transaction<'_>, live: &Live, now: i64) -> Result<()
 }
 
 /// Keeps a record of each subagent that starts or stops, so `Stop` can
-/// count the ones still running (issue #6). The schema has one number for
+/// count the ones still running ([`super::subagents`]). The schema has one number for
 /// background work, and these events keep the subagents' part of it apart.
 fn subagent_event(
     tx: &Transaction<'_>,
@@ -1043,22 +1111,6 @@ fn subagent_event(
         },
     )?;
     Ok(())
-}
-
-/// How many subagents of this run have started and not stopped.
-fn live_subagents(tx: &Transaction<'_>, live: &Live) -> Result<i64, Failure> {
-    tx.query_row(
-        "SELECT COUNT(*) FROM (
-           SELECT SUM(CASE kind WHEN 'subagent_started' THEN 1 ELSE -1 END) AS open
-           FROM events
-           WHERE thread_id = ?1 AND kind IN ('subagent_started','subagent_stopped')
-             AND json_extract(detail, '$.session_id') = ?2
-           GROUP BY json_extract(detail, '$.agent_id'))
-         WHERE open > 0",
-        params![live.thread_id, live.session_id],
-        |row| row.get(0),
-    )
-    .map_err(db("count running subagents"))
 }
 
 /// Records `wrong_account_folder` if the harness did not get its

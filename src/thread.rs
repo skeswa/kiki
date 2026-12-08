@@ -10,7 +10,7 @@
 //! restarting an agent ([`restart`]), repair ([`repair`]), asking an
 //! agent to finish its work at the end of a turn ([`ask`]), giving an
 //! agent a new message ([`prompt`]), and waiting for threads to reach a
-//! state ([`wait`]).
+//! state ([`wait`]), and trusting a harness's hooks ([`trust`]).
 
 pub mod accounts;
 pub mod approve;
@@ -29,7 +29,10 @@ pub mod repair;
 pub mod restart;
 pub mod rex_server;
 pub mod set;
+pub mod subagents;
 pub mod sync;
+pub mod trust;
+pub mod undone;
 pub mod unsaved;
 pub mod view;
 pub mod wait;

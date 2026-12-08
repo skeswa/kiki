@@ -83,13 +83,18 @@ impl Step for Save {
             };
         let (ws_at, _) = commit_of(cx, root, &plan.at())?.ok_or_else(no_workspace)?;
 
-        let mode = match cx
+        // The clone's time is measured on the wall clock, not kiki's clock:
+        // it says how slow the disk is, so a test clock would hide it. It
+        // goes in the update's event, to show whether cloning the whole
+        // folder stays fast enough (D-0031).
+        let started = std::time::Instant::now();
+        let (mode, clone_ms) = match cx
             .outside
             .files
             .clone_folder(&plan.workspace, &plan.files())
         {
-            Ok(()) => "swap",
-            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => "in_place",
+            Ok(()) => ("swap", Some(started.elapsed().as_millis() as u64)),
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => ("in_place", None),
             Err(error) => return Err(save_failed(&plan.files(), error)),
         };
         // `null` means every file is in `files/`.
@@ -122,6 +127,7 @@ impl Step for Save {
         }
         let saved = json!({
             "mode": mode,
+            "clone_ms": clone_ms,
             "fresh": fresh,
             "files_commit": files_commit,
             "ws_at": ws_at,

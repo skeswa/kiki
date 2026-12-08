@@ -274,14 +274,14 @@ fn account_ls_shows_logins_live_agents_folders_and_limit_marks() {
     assert_eq!(accounts[1]["live_agents"], 0);
     assert_eq!(accounts[1]["limit_seen"], "2026-12-01T00:00:00Z");
     assert_eq!(accounts[1]["limit_until"], "2026-12-01T05:00:00Z");
-    // Codex's `default` is a folder that kiki makes (issue #7). Nobody
-    // signed in there yet.
+    // Codex's `default` is your own `~/.codex` (D-0035). Its hooks are
+    // not trusted yet, and Claude Code has no such field.
     assert_eq!(harnesses[1]["harness"], "codex");
-    assert_eq!(
-        harnesses[1]["accounts"][0]["folder"],
-        json!(s.folder("codex", "default"))
-    );
-    assert_eq!(harnesses[1]["accounts"][0]["signed_in"], false);
+    let codex = &harnesses[1]["accounts"][0];
+    assert_eq!(codex["folder"], json!(s.home.path().join(".codex")));
+    assert_eq!(codex["signed_in"], true);
+    assert_eq!(codex["hooks_trusted"], false);
+    assert!(accounts[0].get("hooks_trusted").is_none());
 
     let run = s
         .home
@@ -308,7 +308,20 @@ fn account_ls_shows_logins_live_agents_folders_and_limit_marks() {
         "{text}"
     );
     assert_eq!(lines[4], "codex");
-    assert!(lines[5].contains("default  not signed in"), "{text}");
+    assert!(
+        lines[5].contains("default  signed in ")
+            && lines[5].contains(" ~/.codex ")
+            && lines[5].ends_with("  hooks not trusted"),
+        "{text}"
+    );
+
+    // Once trusted, the list says so.
+    s.home.trust_codex("default");
+    let out = s.home.kk(&["account", "ls", "--json"]).json();
+    assert_eq!(out["harnesses"][1]["accounts"][0]["hooks_trusted"], true);
+    let text = s.home.kk(&["account", "ls"]).stdout;
+    let line = text.lines().nth(5).unwrap();
+    assert!(line.ends_with("  hooks trusted"), "{text}");
 
     // Asking is all kiki does: the harness was asked, and no login was
     // read. An agent may not run it.
@@ -400,8 +413,8 @@ fn account_login_runs_the_harness_sign_in_in_your_terminal() {
 }
 
 #[test]
-fn codex_login_gets_the_words_after_the_dashes_and_its_generated_home() {
-    let s = setup("");
+fn codex_login_gets_the_words_after_the_dashes_and_uses_codex_own_folder_for_default() {
+    let s = setup("[harness.codex]\naccounts = [\"default\", \"work\"]\n");
     let mut terminal = s.home.kk_at_terminal(
         s.home.path(),
         &[
@@ -430,13 +443,32 @@ fn codex_login_gets_the_words_after_the_dashes_and_its_generated_home() {
         .find(|entry| entry["kind"] == "login")
         .unwrap();
     assert_eq!(login["args"], json!(["login", "--device-auth"]));
-    let home = s.folder("codex", "default");
+    // `default` is your own `~/.codex`: `CODEX_HOME` stays unset, and kiki
+    // makes no folder for it (D-0035).
+    assert_eq!(login["account"], "default");
+    assert!(!s.folder("codex", "default").exists());
+
+    // An extra account gets a folder that kiki makes, linked to yours.
+    let mut terminal = s.home.kk_at_terminal(
+        s.home.path(),
+        &["account", "login", "work", "--harness", "codex"],
+    );
+    terminal.wait_for("Paste the code");
+    terminal.type_line("");
+    terminal.finish().expect_ok();
+    let home = s.folder("codex", "work");
+    let login = s
+        .home
+        .harness_log()
+        .into_iter()
+        .filter(|entry| entry["kind"] == "login")
+        .nth(1)
+        .unwrap();
     assert_eq!(login["account"], json!(home));
     assert!(is_link_to(
         &home.join("AGENTS.md"),
         &s.home.path().join(".codex/AGENTS.md")
     ));
-    assert!(!s.home.path().join(".codex").exists());
 }
 
 #[test]
@@ -466,4 +498,192 @@ fn a_login_file_that_nobody_may_read_never_stops_kiki() {
     assert_eq!(meta.permissions().mode() & 0o777, 0o000);
     std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(std::fs::read_to_string(&login).unwrap(), "secret");
+}
+
+/// The fake Codex that `kk account trust` started, once it has started.
+fn trust_run(home: &Home) -> Value {
+    wait_for("the trust run's Codex to start", SOON, || {
+        home.harness_starts()
+            .into_iter()
+            .find(|entry| entry["env"].get("KIKI_TRUST").is_some())
+    })
+}
+
+#[test]
+fn a_codex_thread_needs_trusted_hooks_and_kk_account_trust_records_it() {
+    let s = setup("[harness.codex]\naccounts = [\"default\", \"work\"]\n");
+    s.signed_in_folder("codex", "work");
+
+    // Without trust, `kk new` refuses before it makes anything, and says
+    // what to run.
+    let run = s.home.kk_in(
+        &s.repo,
+        &[
+            "new",
+            "x",
+            "--harness",
+            "codex",
+            "--account",
+            "default",
+            "--json",
+        ],
+    );
+    run.expect_code(4);
+    let error = &run.json()["error"];
+    assert_eq!(error["reason"], "hooks_not_trusted");
+    assert!(
+        error
+            .to_string()
+            .contains("kk account trust default --harness codex"),
+        "{error}"
+    );
+    assert!(s.home.rows("SELECT * FROM threads").is_empty());
+    assert!(s.home.harness_starts().is_empty());
+
+    // `kk account trust` opens Codex in a Rex terminal with kiki's hooks.
+    // Codex does not run them yet.
+    let trusting = s
+        .home
+        .spawn_kk(s.home.path(), &["account", "trust", "default", "--json"]);
+    let started = trust_run(&s.home);
+    // `default` is your own `~/.codex`, and this Codex is no thread's.
+    assert!(started["env"].get("CODEX_HOME").is_none());
+    assert!(started["env"].get("KIKI_THREAD").is_none());
+    assert_eq!(started["args"][0], "-c");
+    assert!(
+        s.home
+            .harness_log()
+            .iter()
+            .any(|entry| entry["kind"] == "hooks_untrusted")
+    );
+
+    // You trust them with `/hooks`, then `/clear` starts a conversation,
+    // whose `SessionStart` hook reports in.
+    let session = started["session"].as_str().unwrap();
+    s.home.send_prompt(session, "/hooks");
+    s.home.send_prompt(session, "/clear");
+    let run = trusting.finish();
+    run.expect_ok();
+    assert_eq!(run.json()["hooks_trusted"], true);
+    assert!(run.stderr.contains("/hooks"), "{}", run.stderr);
+    // The trust terminal is closed once it has done its job.
+    assert!(
+        s.home
+            .rex_requests()
+            .iter()
+            .any(|request| request["method"] == "session.destroy")
+    );
+    let out = s.home.kk(&["account", "ls", "--json"]).json();
+    let codex = &out["harnesses"][1]["accounts"];
+    assert_eq!(codex[0]["hooks_trusted"], true);
+    // Each account trusts on its own.
+    assert_eq!(codex[1]["hooks_trusted"], false);
+
+    // Now a Codex thread starts, and its hooks run.
+    s.home
+        .kk_in(
+            &s.repo,
+            &[
+                "new",
+                "x",
+                "--harness",
+                "codex",
+                "--account",
+                "default",
+                "--json",
+            ],
+        )
+        .expect_ok();
+    let run = s.home.kk_in(
+        &s.repo,
+        &[
+            "new",
+            "y",
+            "--harness",
+            "codex",
+            "--account",
+            "work",
+            "--json",
+        ],
+    );
+    run.expect_code(4);
+    assert!(
+        run.stdout.contains("kk account trust work --harness codex"),
+        "{}",
+        run.stdout
+    );
+
+    // A kiki whose hooks differ, as after an upgrade, has another
+    // fingerprint, so the old trust no longer counts.
+    s.home.write_db(|tx| {
+        tx.execute("UPDATE hook_trust SET definition_hash = 'older-kk'", [])
+            .unwrap();
+    });
+    let run = s.home.kk_in(
+        &s.repo,
+        &[
+            "new",
+            "z",
+            "--harness",
+            "codex",
+            "--account",
+            "default",
+            "--json",
+        ],
+    );
+    run.expect_code(4);
+    assert_eq!(run.json()["error"]["reason"], "hooks_not_trusted");
+
+    // Claude Code needs no trust step.
+    s.home
+        .kk(&["account", "trust", "default", "--harness", "claude-code"])
+        .expect_code(2);
+}
+
+#[test]
+fn a_codex_run_that_never_reports_in_shows_blocked_after_10_seconds() {
+    let s = setup("");
+    let thread = s.thread("a");
+    s.home.write_db(|tx| {
+        tx.execute("UPDATE threads SET harness = 'codex'", [])
+            .unwrap();
+    });
+    s.home.trust_codex("default");
+    // Codex forgot the trust, as after you revoke it in `/hooks`: kiki
+    // still has its record, but the fake Codex runs no hook.
+    std::fs::remove_file(s.home.layout().harness().join("codex-trust.json")).unwrap();
+    s.home.drive(&["start", &thread.id]).expect_ok();
+    wait_for("Codex to start without hooks", SOON, || {
+        s.home
+            .harness_log()
+            .iter()
+            .any(|entry| entry["kind"] == "hooks_untrusted")
+            .then_some(())
+    });
+
+    let agent = |home: &Home| {
+        home.kk_in(&s.repo, &["ls", "--json"]).json()["repos"][0]["threads"][0].clone()
+    };
+    s.home.advance_clock(Duration::from_millis(9_999));
+    assert_eq!(agent(&s.home)["agent"], "working");
+
+    s.home.advance_clock(Duration::from_millis(1));
+    let row = agent(&s.home);
+    assert_eq!(row["agent"], "blocked", "{row}");
+    assert_eq!(row["agent_try"], "kk account trust default --harness codex");
+    let status = s.home.kk_in(&s.repo, &["status", "--json"]).json();
+    let item = status["attention"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "agent_blocked")
+        .cloned()
+        .unwrap_or_else(|| panic!("no blocked item in {status}"));
+    assert_eq!(item["why"], "hooks_not_trusted");
+    assert!(
+        item["detail"]
+            .as_str()
+            .unwrap()
+            .contains("kk account trust default --harness codex")
+    );
 }

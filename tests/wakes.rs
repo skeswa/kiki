@@ -42,6 +42,9 @@ fn world(harness: &str) -> World {
         .unwrap();
     });
     home.write_config("[update]\nquiet_period = \"0s\"\n");
+    if harness == "codex" {
+        home.trust_codex("default");
+    }
     World { home, repo, thread }
 }
 
@@ -192,7 +195,7 @@ fn claude_codes_waiting_stop_hook_wakes_the_agent_and_marks_it_working_first() {
 }
 
 #[test]
-fn codex_is_woken_by_codex_queue_under_its_accounts_folder() {
+fn codex_is_woken_by_codex_queue_under_its_account() {
     let w = world("codex");
     w.start(json!([
         {"do": "prompt", "text": "Write the page"},
@@ -216,9 +219,9 @@ fn codex_is_woken_by_codex_queue_under_its_accounts_folder() {
     let queued = w.logged("queue");
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0]["thread"], w.session()["harness_session_id"]);
-    // The call gets the account's folder, as the run it wakes does.
-    let folder = w.home.state_dir().join("accounts/codex/default");
-    assert_eq!(queued[0]["account"], folder.to_str().unwrap());
+    // The call gets the account's folder, as the run it wakes does. For
+    // `default` that is your own `~/.codex`, with `CODEX_HOME` unset.
+    assert_eq!(queued[0]["account"], "default");
     w.nothing_typed();
 }
 

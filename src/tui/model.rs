@@ -312,6 +312,12 @@ fn attention_line(item: &Item, now: i64) -> AttentionModel {
             "late edit",
             "kk trash restore",
         ),
+        ("agent_blocked", Some("hooks_not_trusted")) => (
+            "◐",
+            "hooks not trusted".to_string(),
+            "untrusted",
+            "kk account trust",
+        ),
         ("agent_blocked", Some("gave_up")) | ("delivery_failed", _) => (
             "◐",
             "could not continue".to_string(),
@@ -328,6 +334,14 @@ fn attention_line(item: &Item, now: i64) -> AttentionModel {
             "✗",
             about.map_or("conflict".to_string(), |file| format!("conflict in {file}")),
             "conflict",
+            "enter: show",
+        ),
+        ("base_change_undone", _) => (
+            "·",
+            about.map_or("base change undone".to_string(), |file| {
+                format!("base change undone in {file}")
+            }),
+            "undone",
             "enter: show",
         ),
         ("recovery", _) => ("!", "recovery".to_string(), "recovery", "f: repair"),
@@ -353,6 +367,25 @@ fn attention_line(item: &Item, now: i64) -> AttentionModel {
         ),
         ("folder_missing", _) => ("!", "folder missing".to_string(), "no folder", "f: repair"),
         ("bookmark_moved", _) => ("!", "bookmark moved".to_string(), "bookmark", "f: repair"),
+        // Saved by the watcher, so the words say how old the check is.
+        ("terminal_missing", _) => (
+            "!",
+            format!("terminal missing{}", checked(item, now)),
+            "no terminal",
+            "f: repair",
+        ),
+        ("two_terminals", _) => (
+            "!",
+            format!("two terminals{}", checked(item, now)),
+            "two terminals",
+            "f: repair",
+        ),
+        ("workspace_unknown", _) => (
+            "!",
+            format!("jj lost its workspace{}", checked(item, now)),
+            "no workspace",
+            "f: repair",
+        ),
         ("reopen_left_edits", _) => (
             "!",
             "reopen left edits".to_string(),
@@ -372,6 +405,13 @@ fn attention_line(item: &Item, now: i64) -> AttentionModel {
         age: item.since.map(|at| age(now - at)).unwrap_or_default(),
         help,
     }
+}
+
+/// `, checked 6m ago` for a problem the watcher's checks saved.
+fn checked(item: &Item, now: i64) -> String {
+    item.checked_at
+        .map(|at| format!(", checked {} ago", age(now - at)))
+        .unwrap_or_default()
 }
 
 /// A short age for a narrow column: `40s`, `6m`, `3h`, or `2d`.

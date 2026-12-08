@@ -900,6 +900,11 @@ const KEYS: &[Key] = &[
         Default::Text("soft"),
     ),
     global(
+        "notifications.base_change_undone",
+        Kind::Level,
+        Default::Text("soft"),
+    ),
+    global(
         "paths.state_dir",
         Kind::Path { empty: false },
         Default::Text("~/.local/share/kiki"),

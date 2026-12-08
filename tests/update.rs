@@ -238,6 +238,20 @@ fn a_move_keeps_every_kind_of_edit_byte_for_byte() {
     let recovery = w.recovery();
     assert_folder(&folder(&recovery.join("files")), &w.before);
     let saved: Value = read_json(&recovery.join("saved.json"));
+    // The update's event says it swapped, and how long the clone took. The
+    // time is real, so only its type is checked.
+    let done: Value = serde_json::from_str(
+        w.home.events_of("update_done")[0]["detail"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(done["mode"], "swap");
+    assert!(done["clone_ms"].is_u64(), "{done}");
+    assert!(w.home.events_of("updates_in_place").is_empty());
+    let listed = w.home.kk_in(&w.repo, &["repo", "ls", "--json"]);
+    listed.expect_ok();
+    assert_eq!(listed.json()["repos"][0]["updates_in_place"], json!(false));
     assert_eq!(saved["mode"], "swap");
     assert_eq!(saved["unsaved"], json!(["big.bin"]));
     assert_eq!(
@@ -334,6 +348,48 @@ fn without_cloning_kiki_copies_what_jj_does_not_save_and_moves_in_place() {
     assert_eq!(copied[".env"], w.before[".env"]);
     assert_eq!(copied["big.bin"], w.before["big.bin"]);
     assert!(!recovery.join("move").exists());
+
+    // Moving in place is less safe, so the first time is loud (D-0031),
+    // and `kk repo ls` keeps saying so. Nothing was cloned.
+    let loud = w.home.events_of("updates_in_place");
+    assert_eq!(loud.len(), 1, "{loud:?}");
+    assert_eq!(loud[0]["level"], "loud");
+    let done: Value = serde_json::from_str(
+        w.home.events_of("update_done")[0]["detail"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(done["mode"], "in_place");
+    assert_eq!(done["clone_ms"], Value::Null);
+    let listed = w.home.kk_in(&w.repo, &["repo", "ls", "--json"]);
+    listed.expect_ok();
+    assert_eq!(listed.json()["repos"][0]["updates_in_place"], json!(true));
+    let text = w.home.kk_in(&w.repo, &["repo", "ls"]);
+    assert!(
+        text.stdout.contains("move files in place"),
+        "{}",
+        text.stdout
+    );
+
+    // A second update that moves in place adds no second loud event.
+    w.home.jj(
+        &w.repo,
+        &[
+            "--ignore-working-copy",
+            "new",
+            "--no-edit",
+            &w.target,
+            "-m",
+            "A3",
+        ],
+    );
+    let (a3, _) = ids(&w.home, &w.repo, "description(substring:A3)");
+    let again = w.home.drive(&["update", "tests", &a3]);
+    again.expect_ok();
+    assert_eq!(again.json()["state"], "done", "{}", again.stdout);
+    assert_eq!(w.home.events_of("update_done").len(), 2);
+    assert_eq!(w.home.events_of("updates_in_place").len(), 1);
 }
 
 #[test]

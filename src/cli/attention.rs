@@ -30,8 +30,9 @@ pub(crate) struct Item {
     pub thread_id: Option<String>,
     /// Kiki's longer words for it, such as what `kk repair` says.
     pub detail: Option<String>,
-    /// For `agent_blocked`: `permission_prompt`, or `gave_up` when the
-    /// turn ended with an error.
+    /// For `agent_blocked`: `permission_prompt`, `gave_up` when the turn
+    /// ended with an error, or `hooks_not_trusted` when a Codex run never
+    /// reported in.
     pub why: Option<&'static str>,
     /// A few words that make a line specific: the first conflicted file,
     /// `3 stopped` after a Rex restart, or `14 GB free` on a low disk.
@@ -39,6 +40,9 @@ pub(crate) struct Item {
     /// When the cause began, in milliseconds, from its newest event.
     /// `None` when no event records it.
     pub since: Option<i64>,
+    /// For a problem the watcher's deep repair checks saved: when the
+    /// newest check that still found it ran.
+    pub checked_at: Option<i64>,
 }
 
 impl Item {
@@ -51,6 +55,7 @@ impl Item {
             why: None,
             about: None,
             since: None,
+            checked_at: None,
         }
     }
 
@@ -63,6 +68,7 @@ impl Item {
             "why": self.why,
             "about": self.about,
             "since": self.since.map(utc_text),
+            "checked_at": self.checked_at.map(utc_text),
         })
     }
 }
@@ -70,7 +76,8 @@ impl Item {
 /// What waits for a person in one repo, newest first.
 ///
 /// `views` are the repo's open threads. Most problems come from
-/// `kk repair`'s list, so the two never disagree. The rest are states
+/// `kk repair`'s list, so the two never disagree. The problems that only
+/// jj or Rex can show come from the watcher's saved checks instead. The rest are states
 /// that repair does not fix: a blocked or crashed agent, a conflict, a
 /// failed check, and work that waits for approval.
 pub(crate) fn attention(
@@ -97,6 +104,7 @@ pub(crate) fn attention(
             why: None,
             about: None,
             since: None,
+            checked_at: None,
         };
         item.since = newest(conn, problem.kind, problem.thread_id.as_deref())?.map(|(at, _)| at);
         if problem.kind == "rex_restarted" {
@@ -104,6 +112,20 @@ pub(crate) fn attention(
             item.about = Some(format!("{stopped} stopped"));
         }
         items.push(item);
+    }
+    // What the watcher's deep repair checks found and saved, with the
+    // time of the check. Reading them asks neither jj nor Rex (D-0037).
+    for finding in crate::thread::repair::findings::saved(conn, &repo.repo_id)? {
+        let view = views
+            .iter()
+            .find(|view| view.row.thread_id == finding.thread_id);
+        items.push(Item {
+            detail: Some(finding.what),
+            since: Some(finding.found_at),
+            checked_at: Some(finding.checked_at),
+            thread_id: Some(finding.thread_id),
+            ..Item::new(finding.kind, view)
+        });
     }
     if let Some(low) = crate::cleanup::trash::disk_low_now(conn)? {
         let mut item = Item::new("trash_disk_low", None);
@@ -142,6 +164,16 @@ fn thread_items(conn: &Connection, view: &View, items: &mut Vec<Item>) -> Result
     if agent.display == "blocked" {
         if !agent.live {
             items.push(item("agent_crashed", since("agent_crashed")?));
+        } else if let Some(advice) = &agent.hooks_silent {
+            // No event marks it: the run's claim is when it began.
+            items.push(Item {
+                why: Some("hooks_not_trusted"),
+                detail: Some(format!(
+                    "the agent did not report in within {} seconds, so Codex may no longer trust kiki's hooks; run {advice}",
+                    crate::thread::trust::REPORT_LIMIT_MS / 1000
+                )),
+                ..item("agent_blocked", None)
+            });
         } else if agent.limited {
             items.push(item("usage_limit", since("usage_limit")?));
         } else {
@@ -180,6 +212,26 @@ fn thread_items(conn: &Connection, view: &View, items: &mut Vec<Item>) -> Result
         items.push(Item {
             detail: view.row.diverged.clone(),
             ..item("diverged", since("diverged")?)
+        });
+    }
+    // The agent undid part of a base update on purpose
+    // (`docs/reference/book/03-threads.md#finishing-work`). Only an open
+    // thread is in `views`, so the line leaves when the work lands and
+    // the thread closes.
+    if let Some((at, detail)) = newest(conn, "base_change_undone", Some(id))? {
+        let files: Vec<&str> = detail["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        items.push(Item {
+            detail: Some(format!(
+                "base change undone on purpose in {}",
+                files.join(", ")
+            )),
+            about: files.first().map(|file| file.to_string()),
+            ..item("base_change_undone", Some(at))
         });
     }
     if let Some(arrival) = crate::arrive::open_of(conn, id)? {

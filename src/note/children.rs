@@ -29,12 +29,13 @@ use crate::store::{Event, new_id, record_event};
 /// message is cut, and the note says so.
 const MESSAGE_LIMIT: usize = 4000;
 
-/// A child's slug and maker, its parent, its finished tip, and its last
-/// message.
+/// A child's slug and maker, its parent, its finished tip, its last
+/// message, and why its turn was `blocked`.
 type ChildRow = (
     String,
     Option<String>,
     String,
+    Option<String>,
     Option<String>,
     Option<String>,
 );
@@ -53,7 +54,8 @@ pub fn turn_ended(
     let found: Option<ChildRow> = tx
         .query_row(
             "SELECT t.slug, t.created_by, p.thread_id, t.tip_commit,
-                    json_extract(t.result, '$.last_message')
+                    json_extract(t.result, '$.last_message'),
+                    json_extract(t.result, '$.why')
              FROM threads t JOIN threads p ON p.thread_id = t.parent_id
              WHERE t.thread_id = ?1 AND p.lifecycle IN ('active','proposed')",
             [child_id],
@@ -64,12 +66,13 @@ pub fn turn_ended(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
         .optional()
         .map_err(db("read the child"))?;
-    let Some((slug, created_by, parent_id, tip, last_message)) = found else {
+    let Some((slug, created_by, parent_id, tip, last_message, why)) = found else {
         return Ok(());
     };
     let note_id = new_id();
@@ -88,8 +91,14 @@ pub fn turn_ended(
         }
         Some(text) => format!("Its last message:\n{text}"),
     };
+    // A `blocked` turn says why. When the agent gave up, its last message
+    // is the reason, and the note already carries it.
+    let why = match why.filter(|why| outcome == "blocked" && Some(why) != last_message.as_ref()) {
+        Some(why) => format!(" Why: {why}."),
+        None => String::new(),
+    };
     let text = format!(
-        "[kiki note {note_id}] Your child {slug} ended its turn: {outcome}. {finished} {message}"
+        "[kiki note {note_id}] Your child {slug} ended its turn: {outcome}.{why} {finished} {message}"
     );
     // One note for each turn that ends: the session and the time name it.
     crate::note::store_with_id(

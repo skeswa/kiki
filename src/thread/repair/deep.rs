@@ -12,8 +12,10 @@
 //! |                                   | stays in the trash as its own entry       |
 //!
 //! Asking jj and Rex costs a program run and a socket call for each repo,
-//! so only `kk repair` itself looks for the first three. The attention
-//! list in `kk ls` does not.
+//! so only `kk repair` and the watcher, `kk watch`, look for the first
+//! three. The watcher saves what it finds with the time of the check
+//! ([`super::findings`]). `kk ls` and the attention list read those saved
+//! results and never ask jj or Rex themselves (D-0037).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -39,6 +41,35 @@ pub fn problems(
     repos: &[Repo],
     thread: Option<&str>,
 ) -> Result<Vec<Problem>, Failure> {
+    Ok(check(cx, store, repos, thread)?.problems)
+}
+
+/// What one round of deep checks found, and which checks it finished.
+pub struct Checked {
+    pub problems: Vec<Problem>,
+    /// Each thread and check that ran to the end: `workspace` or
+    /// `terminal`. A check that could not run, say because Rex did not
+    /// answer, is not here, so its earlier result is kept.
+    pub done: Vec<(String, &'static str)>,
+}
+
+/// The problem kinds that each check looks for.
+pub fn kinds_of(check: &str) -> &'static [&'static str] {
+    match check {
+        "workspace" => &["workspace_unknown"],
+        "terminal" => &["terminal_missing", "two_terminals"],
+        _ => &[],
+    }
+}
+
+/// Runs the deep checks and says which ones finished.
+pub fn check(
+    cx: &Context<'_>,
+    store: &Store,
+    repos: &[Repo],
+    thread: Option<&str>,
+) -> Result<Checked, Failure> {
+    let mut done = Vec::new();
     let mut found = Vec::new();
     let conn = store.reader();
     let mut open = Vec::new();
@@ -65,12 +96,16 @@ pub fn problems(
                 if row.workspace.is_dir() && !names.contains(&row.workspace_name) {
                     found.push(workspace_unknown(row));
                 }
+                done.push((row.thread_id.clone(), "workspace"));
             }
         }
         open.extend(idle);
     }
-    terminals(cx, store, &open, &mut found)?;
-    Ok(found)
+    terminals(cx, store, &open, &mut found, &mut done)?;
+    Ok(Checked {
+        problems: found,
+        done,
+    })
 }
 
 /// The names of the workspaces jj knows, read at its one operation head.
@@ -118,11 +153,14 @@ fn terminals(
     store: &Store,
     open: &[view::Row],
     found: &mut Vec<Problem>,
+    done: &mut Vec<(String, &'static str)>,
 ) -> Result<(), Failure> {
-    let with_terminal: Vec<&view::Row> = open
-        .iter()
-        .filter(|row| row.rex_session.is_some())
-        .collect();
+    let (with_terminal, without): (Vec<&view::Row>, Vec<&view::Row>) =
+        open.iter().partition(|row| row.rex_session.is_some());
+    // A thread with no terminal has no terminal problem to find.
+    for row in without {
+        done.push((row.thread_id.clone(), "terminal"));
+    }
     if with_terminal.is_empty() || rex_server::bad_now(store.reader())?.is_some() {
         return Ok(());
     }
@@ -157,12 +195,14 @@ fn terminals(
                 }],
                 advice: Vec::new(),
             });
+            done.push((row.thread_id.clone(), "terminal"));
             continue;
         }
         let Ok(reply) = connection.call("session.list_blocks", json!({ "session_id": session }))
         else {
             continue;
         };
+        done.push((row.thread_id.clone(), "terminal"));
         let blocks: Vec<String> = reply["blocks"]
             .as_array()
             .map(|list| {

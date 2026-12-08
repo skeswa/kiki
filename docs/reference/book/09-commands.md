@@ -253,7 +253,7 @@ A hung agent shows `working`, because its [process](appendix-a-glossary.md#ext-p
 
 [Catch-up](appendix-a-glossary.md#catch-up) reads [jj](appendix-a-glossary.md#ext-jj) and [Rex](appendix-a-glossary.md#rex) first, so a thread whose agent crashed shows `◐ blocked` even if a window is still open. After Rex or the Mac restarts, agents show `· stopped`.
 
-`kk ls` also shows the [repair](03-threads.md#repair) problems that the [watcher](appendix-a-glossary.md#watcher)'s deep checks saved: a missing or doubled terminal, or a workspace that jj no longer knows. It shows when each was checked, as in `terminal missing, checked 2 min ago`. It does not run those checks itself. [`kk repair`](#kk-repair) runs them again before it fixes anything.
+`kk ls` also shows the [repair](03-threads.md#repair) problems that the [watcher](appendix-a-glossary.md#watcher)'s deep checks [saved](13-architecture/schema.md#tables): a missing or doubled terminal, or a [workspace](appendix-a-glossary.md#workspace) that jj no longer knows. It shows when each was checked, as in `terminal missing, checked 14:02`. It does not run those checks itself. [`kk repair`](#kk-repair) runs them again before it fixes anything. With `--json`, each thread has `repair_problems`, a list with `kind`, `what`, `found_at`, and `checked_at`.
 
 ```json
 {
@@ -775,6 +775,7 @@ Kiki runs these itself. They are not shown in help, and their flags may change.
 - `kk hook <event>` is what a [harness](appendix-a-glossary.md#harness) runs at its [hooks](appendix-a-glossary.md#ext-hook). It [never blocks](13-architecture/harness-adapter.md#hooks-never-block) a tool. It refuses only a prompt that [arrives](appendix-a-glossary.md#arrive) while kiki is moving files for too long.
 - `kk hook wait` is the background hook that can start a turn in an idle [Claude Code](appendix-a-glossary.md#claude-code) session.
 - `kk launch <thread> <attempt>` runs in the [agent terminal](appendix-a-glossary.md#agent-terminal) and becomes the harness. It also [points the harness at the thread's account](13-architecture/harness-adapter.md#launching-under-an-account). Only the first claim of an attempt starts an [agent](appendix-a-glossary.md#ext-agent); see [Launching an agent once](13-architecture/terminal-runtime.md#launching-an-agent-once). It refuses with code 4 a Codex thread whose account has no [hook trust](13-architecture/harness-adapter.md#hook-trust).
+- `kk launch-trust <request>` runs in the Rex terminal that [`kk account trust`](#kk-account) opens. It becomes Codex under that account, with kiki's hooks loaded, so that you can trust them.
 
 ## Commands after v1
 

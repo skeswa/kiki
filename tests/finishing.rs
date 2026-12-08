@@ -349,6 +349,111 @@ fn codex_reading_the_ask_as_a_new_prompt_does_not_loop() {
     assert_eq!(w.status(&tests)["outcome"], "blocked");
 }
 
+/// The parent's newest note about its child's turn.
+fn child_result(w: &World) -> String {
+    let rows = w.home.rows(&format!(
+        "SELECT text FROM notes WHERE thread_id = '{}' AND kind = 'child_result'
+         ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        w.auth.id
+    ));
+    rows[0]["text"].as_str().unwrap().to_string()
+}
+
+/// The `why` that kiki stored with the thread's outcome.
+fn stored_why(w: &World, thread: &Thread) -> Value {
+    w.home.rows(&format!(
+        "SELECT json_extract(result, '$.why') AS why FROM threads WHERE thread_id = '{}'",
+        thread.id
+    ))[0]["why"]
+        .clone()
+}
+
+#[test]
+fn a_turn_that_a_harness_error_ends_is_blocked_with_the_error_as_why() {
+    let w = world();
+    let tests = w.helper();
+    let agent = w.home.live_agent(&tests, "claude-code");
+    assert_eq!(context(&prompt(&w.home, &agent)), None);
+    assert_eq!(context(&stop(&w.home, &agent, false)), None);
+    assert_eq!(w.status(&tests)["outcome"], "done");
+
+    // The next turn ends in an error from the model service. Each turn's
+    // result is named by its time, so the clock moves on.
+    w.home.advance_clock(Duration::from_secs(1));
+    assert_eq!(context(&prompt(&w.home, &agent)), None);
+    w.home
+        .agent_hook(&agent, "StopFailure", json!({"error": "server_error"}))
+        .expect_ok();
+    assert_eq!(w.status(&tests)["outcome"], "blocked");
+    assert_eq!(
+        stored_why(&w, &tests),
+        "the turn ended with an error: server_error"
+    );
+    // The parent hears why, and not the last turn's message.
+    let note = child_result(&w);
+    assert!(
+        note.contains("ended its turn: blocked. Why: the turn ended with an error: server_error."),
+        "{note}"
+    );
+    assert!(!note.contains("stopping here"), "{note}");
+
+    // The outcome stays until a turn ends again, even after the next
+    // prompt clears the agent's sign.
+    assert_eq!(context(&prompt(&w.home, &agent)), None);
+    let shown = w.status(&tests);
+    assert_eq!(shown["agent"], "working");
+    assert_eq!(shown["outcome"], "blocked");
+    assert_eq!(context(&stop(&w.home, &agent, false)), None);
+    assert_eq!(w.status(&tests)["outcome"], "done");
+    assert_eq!(stored_why(&w, &tests), Value::Null);
+}
+
+#[test]
+fn a_turn_that_ends_at_a_usage_limit_with_no_handoff_is_blocked() {
+    let w = world();
+    let tests = w.helper();
+    let agent = w.home.live_agent(&tests, "claude-code");
+    assert_eq!(context(&prompt(&w.home, &agent)), None);
+    w.home
+        .agent_hook(&agent, "StopFailure", json!({"error": "rate_limit"}))
+        .expect_ok();
+    assert_eq!(w.status(&tests)["outcome"], "blocked");
+    assert_eq!(stored_why(&w, &tests), "the turn ended at a usage limit");
+    let note = child_result(&w);
+    assert!(
+        note.contains("blocked. Why: the turn ended at a usage limit."),
+        "{note}"
+    );
+}
+
+#[test]
+fn a_conflict_wins_over_a_harness_error() {
+    let w = world();
+    let tests = w.child();
+    let agent = w.home.live_agent(&tests, "claude-code");
+    assert_eq!(context(&prompt(&w.home, &agent)), None);
+    w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET conflicted = 1 WHERE thread_id = ?1",
+            [&tests.id],
+        )
+        .unwrap();
+    });
+    w.home
+        .agent_hook(&agent, "StopFailure", json!({"error": "server_error"}))
+        .expect_ok();
+    // The agent is still `blocked`, but the stored outcome is `conflicted`.
+    assert!(child_result(&w).contains("ended its turn: conflicted."));
+    assert_eq!(
+        w.home.rows(&format!(
+            "SELECT json_extract(result, '$.outcome') AS outcome FROM threads
+             WHERE thread_id = '{}'",
+            tests.id
+        ))[0]["outcome"],
+        "conflicted"
+    );
+}
+
 #[test]
 fn an_update_that_leaves_a_conflict_at_stop_stores_the_outcome_conflicted() {
     let w = world();

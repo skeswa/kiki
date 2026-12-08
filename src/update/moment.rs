@@ -129,6 +129,7 @@ pub fn check(
     let Some((workspace, root)) = thread_folders(store, thread_id)? else {
         return Ok(Verdict::Wait("the thread is not open".to_string()));
     };
+    assume_subagents_ended(cx, store, thread_id)?;
     let runs = runs(store, thread_id)?;
     if runs
         .iter()
@@ -202,6 +203,7 @@ pub fn wake_check(
     let Some((workspace, root)) = thread_folders(store, thread_id)? else {
         return Ok(Verdict::Wait("the thread is not open".to_string()));
     };
+    assume_subagents_ended(cx, store, thread_id)?;
     let runs = runs(store, thread_id)?;
     let Some(run) = runs.iter().find(|run| run.state == "running") else {
         return Ok(Verdict::Wait("no harness runs".to_string()));
@@ -223,6 +225,38 @@ pub fn wake_check(
         Some(why) => Ok(Verdict::Wait(why)),
         None => Ok(Verdict::Safe("idle")),
     }
+}
+
+/// Takes for gone the subagents that have been silent for 30 minutes, when
+/// the thread's main agent is at `Stop`, and takes them off the session's
+/// count of background work (D-0034). The `Stop` hook does the same when
+/// it comes, and this catches the deadline later: catch-up and the
+/// watcher, which runs at least every 30 seconds, get here before they
+/// decide an update.
+fn assume_subagents_ended(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+) -> Result<(), Failure> {
+    let runs = runs(store, thread_id)?;
+    let Some(run) = runs.iter().find(|run| run.state == "running") else {
+        return Ok(());
+    };
+    if run.last_hook.as_deref() != Some("Stop") || !run.background.is_some_and(|count| count > 0) {
+        return Ok(());
+    }
+    let now = cx.now();
+    store.write(|tx| {
+        let gone = crate::thread::subagents::assume_ended(tx, thread_id, &run.session_id, now)?;
+        if gone > 0 {
+            tx.execute(
+                "UPDATE sessions SET background = MAX(background - ?2, 0) WHERE session_id = ?1",
+                params![run.session_id, gone],
+            )
+            .map_err(db("take gone subagents off the count"))?;
+        }
+        Ok(())
+    })
 }
 
 /// The `[update]` settings for a repo. A value with a mistake falls back

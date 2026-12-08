@@ -1,5 +1,5 @@
 //! Two file-system tricks that macOS offers and that a base update uses to
-//! move files without writing over any (provisional choice for issue #4):
+//! move files without writing over any ("move by swapping", D-0031):
 //!
 //! - [`Files::clone_folder`] copies a whole folder in one call with
 //!   [`clonefile`]. On [APFS], Apple's disk format, the copy shares the

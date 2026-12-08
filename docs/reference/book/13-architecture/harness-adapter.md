@@ -337,12 +337,12 @@ When a child's turn ends, kiki stores its `last_assistant_message`, its [finishe
 
 [D-0036](https://github.com/skeswa/kiki/blob/main/journal/decisions/0036-say-when-a-turn-is-blocked.md) sets the rule:
 
-- `conflicted` if the thread is [conflicted](../appendix-a-glossary.md#conflicted). It wins over `blocked`.
-- `blocked` if kiki [asked the agent to finish](../03-threads.md#finishing-work) at an earlier `Stop`, and it stopped again with unfinished files. The reason is its last message.
-- `blocked` if an error ended the turn (`StopFailure`), or a [usage limit](#at-a-usage-limit) ended it and kiki did not hand it off. The reason is the error.
+- `conflicted` if the thread is [conflicted](../appendix-a-glossary.md#conflicted): its chain has a [conflict](../appendix-a-glossary.md#ext-conflict). It wins over `blocked`.
+- `blocked` if kiki [asked the agent to finish](../03-threads.md#finishing-work) at an earlier `Stop`, and it stopped again with [unfinished](../appendix-a-glossary.md#unfinished) files. The reason is its last message.
+- `blocked` if an error ended the turn (`StopFailure`), or a [usage limit](#at-a-usage-limit) ended it and kiki did not hand it off. The reason is the error, because that turn left no last message.
 - `done` otherwise.
 
-There is no command for an agent to say that it gives up.
+Kiki stores the reason with the outcome, and the parent's note carries it. There is no command for an agent to say that it gives up.
 
 ## Blocked agents
 

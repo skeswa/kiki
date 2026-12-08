@@ -50,7 +50,7 @@ An [attention event](appendix-a-glossary.md#attention-event) is something you ma
 - Some states are only listed, such as a `stale` thread. They raise no event.
 - [At a usage limit](13-architecture/harness-adapter.md#at-a-usage-limit) says when `usage_limit` and `handed_off` are raised. While a thread waits at a limit, [Claude Code](appendix-a-glossary.md#claude-code) continues by itself after the reset.
 
-The [attention list](10-interface/spec.md#attention-list) shows an event until its cause is gone. Good news, such as `landed`, never enters that list. `base_change_undone` is the one exception that you can dismiss before its cause is gone. How you dismiss it is not designed yet.
+The [attention list](10-interface/spec.md#attention-list) shows an event until its cause is gone. Good news, such as `landed`, never enters that list. `base_change_undone` stays in the list while its thread is open, so it leaves when the work lands. It is the one event that you may also dismiss before then. How you dismiss it is not designed yet.
 
 ## Notifications
 
