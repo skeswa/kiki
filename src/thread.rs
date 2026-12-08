@@ -7,9 +7,11 @@
 //! creating a root thread ([`create`]), working out how a thread stands
 //! ([`view`]), which thread a command means ([`which`]), closing
 //! ([`close`]), ending terminals ([`ending`]), reopening ([`reopen`]),
-//! restarting an agent ([`restart`]), and repair ([`repair`]).
+//! restarting an agent ([`restart`]), repair ([`repair`]), and asking an
+//! agent to finish its work at the end of a turn ([`ask`]).
 
 pub mod accounts;
+pub mod ask;
 pub mod close;
 pub mod create;
 pub mod detach;

@@ -201,6 +201,10 @@ pub struct View {
     pub chain: Option<Chain>,
     pub conditions: Vec<&'static str>,
     pub outcome: Option<&'static str>,
+    /// Kiki asked the agent to finish its work, and the agent may be doing
+    /// so now. The thread does not show `unfinished` until the ask ends or
+    /// `[done] ask_timeout` passes (`03-threads.md#finishing-work`).
+    pub asking: bool,
     pub finished_tip: String,
     pub finished_revisions: usize,
     pub unfinished_files: usize,
@@ -311,8 +315,11 @@ pub fn view(
     };
     let unfinished_files = saved_unfinished + row.unsaved.len();
 
+    let asking = agent.live
+        && super::ask::asking(&row.result, cx.now(), settings.done.ask_timeout)
+        && unfinished_files > 0;
     let mut conditions = Vec::new();
-    if unfinished_files > 0 {
+    if unfinished_files > 0 && !asking {
         conditions.push("unfinished");
     }
     match update.as_ref().map(|(state, _)| state.as_str()) {
@@ -344,9 +351,19 @@ pub fn view(
         conditions.push("stale");
     }
 
+    // The `Stop` hook stores the outcome ([`super::ask::ended`]). Rows from
+    // before it did fall back to what the thread shows now.
     let turn_ended = row.result.get("last_message").is_some();
+    let stored = match row.result.get("outcome").and_then(Value::as_str) {
+        Some("done") => Some("done"),
+        Some("blocked") => Some("blocked"),
+        Some("conflicted") => Some("conflicted"),
+        _ => None,
+    };
     let outcome = if agent.live && agent.display == "blocked" {
         Some("blocked")
+    } else if stored.is_some() {
+        stored
     } else if turn_ended && conflicted {
         Some("conflicted")
     } else if turn_ended {
@@ -362,6 +379,7 @@ pub fn view(
         chain,
         conditions,
         outcome,
+        asking,
         finished_tip,
         finished_revisions,
         unfinished_files,

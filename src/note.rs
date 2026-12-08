@@ -220,7 +220,10 @@ pub fn take(
             let Some(attempts) = attempts else {
                 continue;
             };
-            if attempts >= i64::from(limit) {
+            // An ask to finish has its own limit, `[done] ask_attempts`,
+            // which the `Stop` hook checks before it asks
+            // ([`crate::thread::ask`]).
+            if attempts >= i64::from(limit) && note.kind != crate::thread::ask::KIND {
                 tx.execute(
                     "UPDATE notes SET gave_up_at = ?2 WHERE note_id = ?1",
                     params![note.note_id, now],

@@ -15,7 +15,9 @@
 //! never enters a half-moved folder ([`prompt_may_enter`]).
 //!
 //! Last, a hook that can carry text gives the thread's waiting notes, and
-//! a later hook of the same session marks them seen ([`crate::note`]).
+//! a later hook of the same session marks them seen ([`crate::note`]). At
+//! `Stop`, it may also ask the agent to finish its work, and it stores the
+//! turn's outcome ([`super::ask`]).
 //!
 //! Every write is one short transaction. A hook that fails here ends with
 //! code 0 anyway, and the next hook catches up
@@ -26,6 +28,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
 
+use super::ask;
 use crate::config;
 use crate::failure::Failure;
 use crate::note::{self, Chance};
@@ -198,6 +201,9 @@ pub fn record(
     let missed = match chance {
         Some(Chance::Stop) => note::waiting(store, &thread_id, &live.session_id, Chance::Stop)?
             .into_iter()
+            // An ask to finish is decided afresh at each `Stop`
+            // ([`super::ask`]), so it is never carried over here.
+            .filter(|waiting| waiting.kind != super::ask::KIND)
             .filter(|waiting| {
                 waiting.ungiven()
                     || matches!(waiting.kind.as_str(), "update" | "conflict" | "recovery")
@@ -315,10 +321,11 @@ fn safe_moment(
 /// | ---------------------------- | ------------------------------------------- |
 /// | Session start, prompt        | every waiting note                          |
 /// | `PostToolBatch`, `PostToolUse` | every waiting note, with this batch's own |
-/// | `Stop`                       | conflicts, and notes a crash kept back      |
+/// | `Stop`                       | conflicts, an ask to finish, and notes a crash kept back |
 ///
 /// Text at `Stop` continues the turn, so an ordinary update note from this
-/// `Stop` waits for the next prompt.
+/// `Stop` waits for the next prompt. An ask to finish comes first and
+/// leaves the update waiting ([`super::ask`]).
 ///
 /// A hook never fails because of this: on any error the agent goes on,
 /// and the next hook or the watcher tries again.
@@ -334,16 +341,39 @@ pub fn update_now(cx: &Context<'_>, store: &mut Store, recorded: Recorded) -> An
             ..Answer::default()
         };
     };
-    if let Some(moment) = moment {
-        let _ = due::run(cx, store, &found.thread_id, Some(moment));
+    let turn = ask::Turn {
+        thread_id: &found.thread_id,
+        repo_id: &found.repo_id,
+        session_id: &found.session_id,
+        workspace: &found.workspace,
+    };
+    // At the main agent's `Stop`, kiki may ask it to finish its work. Then
+    // the turn goes on, so the update waits for the `Stop` that ends it
+    // (`docs/reference/book/05-cascade.md#notes`).
+    let ends_turn = found.chance == Some(Chance::Stop);
+    let decision = match ends_turn {
+        true => ask::at_stop(cx, store, turn).unwrap_or_default(),
+        false => ask::Decision::default(),
+    };
+    let mut conflicted = false;
+    if let Some(moment) = moment
+        && !decision.asks()
+        && let Ok(due::Due::Ran(update)) = due::run(cx, store, &found.thread_id, Some(moment))
+    {
+        conflicted = update["conflicts"]
+            .as_array()
+            .is_some_and(|conflicts| !conflicts.is_empty());
     }
     // An update's note is stored with its result. A crash here leaves it
     // ungiven, and the next chance gives it.
     cx.stop("note.take:before");
     let notes = match found.chance {
-        Some(chance) => give(cx, store, &found, chance).unwrap_or_default(),
+        Some(chance) => give(cx, store, &found, chance, decision.ask.as_ref()).unwrap_or_default(),
         None => note::Given::default(),
     };
+    if ends_turn && !decision.asks() {
+        let _ = ask::ended(cx, store, turn, &decision, conflicted, !notes.is_empty());
+    }
     cx.stop("note.give:before");
     let harness = cx.outside.harness(found.harness);
     let mut texts = found.before.clone();
@@ -363,21 +393,26 @@ pub fn update_now(cx: &Context<'_>, store: &mut Store, recorded: Recorded) -> An
     }
 }
 
-/// Takes the notes this hook may give.
+/// Takes the notes this hook may give. `ask` is the note that asks the
+/// agent to finish, at a `Stop` that asks. An ask goes at no other time:
+/// at a later prompt or batch it would only confuse.
 fn give(
     cx: &Context<'_>,
     store: &mut Store,
     found: &Found,
     chance: Chance,
+    ask: Option<&note::Waiting>,
 ) -> Result<note::Given, Failure> {
     let waiting = note::waiting(store, &found.thread_id, &found.session_id, chance)?;
-    let chosen: Vec<note::Waiting> = waiting
+    let mut chosen: Vec<note::Waiting> = waiting
         .into_iter()
+        .filter(|waiting| waiting.kind != ask::KIND)
         .filter(|waiting| match chance {
             Chance::Stop => waiting.kind == "conflict" || found.missed.contains(&waiting.note_id),
             _ => true,
         })
         .collect();
+    chosen.extend(ask.cloned());
     if chosen.is_empty() {
         return Ok(note::Given::default());
     }
@@ -621,6 +656,8 @@ fn save(
             // compaction the same process goes on, and so may its work.
             if matches!(source.as_deref(), None | Some("startup") | Some("resume")) {
                 set("background = 0, turn = COALESCE(turn, 'idle')", &[])?;
+                // An ask to the old process is over.
+                ask::close(tx, &live.thread_id)?;
             }
             check_account_folder(tx, harness, state_dir, live, folder_found, now)?;
         }
@@ -629,6 +666,9 @@ fn save(
                 "turn = 'working', stop_error = NULL, prompt_waiting = NULL",
                 &[],
             )?;
+            if !in_subagent {
+                ask::new_prompt(tx, &live.thread_id, session)?;
+            }
         }
         HookKind::ToolBatchEnded { background_calls } => {
             if in_subagent {
@@ -705,6 +745,7 @@ fn save(
         }
         HookKind::StopFailed { error } => {
             set("turn = 'blocked', stop_error = ?2", &[error])?;
+            ask::close(tx, &live.thread_id)?;
             stopped_by_error(tx, live, error.as_deref(), &limit, now)?;
             if error.as_deref() == Some("rate_limit") {
                 // The hook gives no reset time, so the mark lasts
@@ -833,8 +874,8 @@ fn blocked(tx: &Transaction<'_>, live: &Live, why: &str, now: i64) -> Result<(),
 
 /// Records, once for each session, that a turn was continued by someone
 /// other than kiki. Kiki continues a turn only after it records the
-/// `turn_continued` event, which no code writes yet; the finishing work
-/// that asks agents at `Stop` will.
+/// `turn_continued` event ([`note::take`]), as when it gives a conflict
+/// note or asks the agent to finish.
 fn continued_elsewhere(tx: &Transaction<'_>, live: &Live, now: i64) -> Result<(), Failure> {
     let known: bool = tx
         .query_row(

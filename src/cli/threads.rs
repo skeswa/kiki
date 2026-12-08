@@ -197,7 +197,12 @@ fn details(cx: &Context<'_>, view: &View) -> Vec<String> {
     if view.finished_revisions > 0 {
         words.push(format!("{} finished", view.finished_revisions));
     }
-    if view.unfinished_files > 0 {
+    if view.asking {
+        words.push(format!(
+            "asked to finish {}",
+            plural(view.unfinished_files, "file", "files")
+        ));
+    } else if view.unfinished_files > 0 {
         words.push(format!(
             "{} unfinished",
             plural(view.unfinished_files, "file", "files")

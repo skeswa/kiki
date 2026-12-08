@@ -224,7 +224,7 @@ fn words(view: &View, agent_word: &str) -> (String, bool) {
     if view.has("updating") {
         return ("updating".to_string(), false);
     }
-    if view.unfinished_files > 0 {
+    if view.unfinished_files > 0 && !view.asking {
         return (
             format!(
                 "unfinished, {}",
