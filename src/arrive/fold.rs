@@ -442,7 +442,23 @@ fn record(tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failu
             conflicts.join(", ")
         ));
     }
-    crate::note::store_with_id(tx, &note_id, parent_id, "folded", arrival_id, &text, now)?;
+    if conflicts.is_empty() {
+        crate::note::store_with_id(tx, &note_id, parent_id, "folded", arrival_id, &text, now)?;
+    } else {
+        // A fold that leaves conflicts is told as after any update with
+        // conflicts: an autonomous parent's turn goes on at `Stop`, or an
+        // idle one is woken (`05-cascade.md#conflicts`).
+        crate::note::store_with_id(
+            tx,
+            &note_id,
+            parent_id,
+            "conflict",
+            &format!("fold:{arrival_id}"),
+            &text,
+            now,
+        )?;
+        crate::note::wake::conflict_in(tx, &note_id, now)?;
+    }
     // If this was the last helper on its way, the parent is woken with the
     // news (reason 2 in `harness-adapter.md#starting-a-turn`).
     crate::note::children::settle(tx, parent_id, now)?;

@@ -823,6 +823,30 @@ fn keeping_a_thread_with_children_that_must_move_is_refused_for_now() {
 }
 
 #[test]
+fn a_fold_that_leaves_conflicts_wakes_an_idle_autonomous_parent() {
+    let f = family("");
+    // The parent's unfinished work writes the helper's file too.
+    std::fs::write(f.auth.workspace.join("helper.txt"), "mine\n").unwrap();
+    let _agent = f.w.home.live_agent(&f.auth, "claude-code");
+    f.w.kk(&["close", "helper"]).expect_ok();
+    assert_eq!(f.row("auth")["tip_commit"], json!(f.tip));
+
+    let notes = f.notes(&f.auth, "conflict");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let text = notes[0]["text"].as_str().unwrap();
+    assert!(text.contains("has conflicts in: helper.txt"), "{text}");
+    let wakes = f.w.home.rows(&format!(
+        "SELECT * FROM wakes WHERE thread_id = '{}'",
+        f.auth.id
+    ));
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert_eq!(json!(wakes[0]["wake_id"]), notes[0]["wake_id"]);
+    let conflicted = f.w.home.events_of("conflicted");
+    assert_eq!(conflicted.len(), 1);
+    assert_eq!(conflicted[0]["level"], "loud");
+}
+
+#[test]
 fn keeping_a_proposed_thread_is_refused_naming_cancel() {
     let f = family("[arrive.parent]\napproval = \"human\"\n");
     f.as_auth(&["close", "helper"]).expect_ok();

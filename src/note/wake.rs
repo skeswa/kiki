@@ -1206,7 +1206,15 @@ fn event(
 /// note waits for the next prompt; the `conflicted` event tells the owner.
 pub fn for_conflict(cx: &Context<'_>, store: &mut Store, note_id: &str) -> Result<(), Failure> {
     let now = cx.now();
-    store.write(|tx| {
+    store.write(|tx| conflict_in(tx, note_id, now))
+}
+
+/// [`for_conflict`], inside the caller's transaction, such as the one that
+/// records a fold whose parent's unfinished work now has conflicts
+/// (`07-publishing.md#folding-into-a-parent`: the parent is told as after
+/// any update).
+pub fn conflict_in(tx: &Transaction<'_>, note_id: &str, now: i64) -> Result<(), Failure> {
+    {
         let found: Option<(String, String, i64, Option<String>)> = tx
             .query_row(
                 "SELECT n.thread_id, t.mode, n.attempts, n.wake_id FROM notes n
@@ -1236,7 +1244,7 @@ pub fn for_conflict(cx: &Context<'_>, store: &mut Store, note_id: &str) -> Resul
             join(tx, &thread_id, note_id, now)?;
         }
         Ok(())
-    })
+    }
 }
 
 /// At a usage limit, the account to hand the thread to, if
