@@ -13,6 +13,9 @@
 //! | a trash entry has a late edit    | `restore-beside` the workspace, or `leave` |
 //! | the chain is diverged            | the jj commands to straighten it           |
 //! | the Rex server restarted         | `kk restart --all`                         |
+//! | two harness processes run        | `end-<attempt>` one of them, owner only    |
+//! | a harness outlived its server    | `end` it, owner only                       |
+//! | the Rex server is not usable     | advice: check it, or start a new one       |
 //!
 //! Before it applies a choice, repair looks again. If the problem it
 //! showed is gone or changed, it stops with exit code 4. A choice that
@@ -57,7 +60,7 @@ pub struct Problem {
 
 #[derive(Debug, Clone)]
 pub struct Choice {
-    pub name: &'static str,
+    pub name: String,
     pub text: String,
     /// Only the owner may take it, because it may discard something.
     pub owner_only: bool,
@@ -110,6 +113,7 @@ impl Problem {
 
 /// Every problem in `repos`, or only those of one thread.
 pub fn problems(
+    cx: &Context<'_>,
     store: &Store,
     repos: &[Repo],
     thread: Option<&str>,
@@ -149,13 +153,13 @@ pub fn problems(
             continue;
         }
         let mut choices = vec![Choice {
-            name: "retry",
+            name: "retry".to_string(),
             text: "try its next step again".to_string(),
             owner_only: false,
         }];
         if can_undo(store, &operation_id, &kind)? {
             choices.push(Choice {
-                name: "undo",
+                name: "undo".to_string(),
                 text: "undo the steps it took".to_string(),
                 owner_only: true,
             });
@@ -198,12 +202,12 @@ pub fn problems(
                 ),
                 choices: vec![
                     Choice {
-                        name: "adopt",
+                        name: "adopt".to_string(),
                         text: "make it an active thread; kk restart starts its agent".to_string(),
                         owner_only: false,
                     },
                     Choice {
-                        name: "clean-up",
+                        name: "clean-up".to_string(),
                         text: "move its folder to the trash and close it".to_string(),
                         owner_only: true,
                     },
@@ -228,12 +232,12 @@ pub fn problems(
                         ),
                         choices: vec![
                             Choice {
-                                name: "adopt",
+                                name: "adopt".to_string(),
                                 text: "make it an active thread with this folder".to_string(),
                                 owner_only: false,
                             },
                             Choice {
-                                name: "leave",
+                                name: "leave".to_string(),
                                 text: "leave the folder, and stop listing it".to_string(),
                                 owner_only: false,
                             },
@@ -246,20 +250,20 @@ pub fn problems(
                 let mut choices = Vec::new();
                 if held_entry_for(store, row)?.is_some() {
                     choices.push(Choice {
-                        name: "restore",
+                        name: "restore".to_string(),
                         text: "move it back from the trash".to_string(),
                         owner_only: false,
                     });
                 }
                 choices.push(Choice {
-                    name: "recreate",
+                    name: "recreate".to_string(),
                     text: "make it again at the last working revision; edits jj had not \
                            saved cannot come back"
                         .to_string(),
                     owner_only: true,
                 });
                 choices.push(Choice {
-                    name: "close",
+                    name: "close".to_string(),
                     text: "close the thread; its revisions stay in jj".to_string(),
                     owner_only: true,
                 });
@@ -322,7 +326,7 @@ pub fn problems(
             ),
             choices: vec![
                 Choice {
-                    name: "restore-beside",
+                    name: "restore-beside".to_string(),
                     text: format!(
                         "move it back beside the workspace, to {}",
                         beside(&entry).display()
@@ -330,12 +334,42 @@ pub fn problems(
                     owner_only: false,
                 },
                 Choice {
-                    name: "leave",
+                    name: "leave".to_string(),
                     text: "leave it in the trash until kk trash empty".to_string(),
                     owner_only: false,
                 },
             ],
             advice: Vec::new(),
+        });
+    }
+
+    // Harness processes: two for one thread, or one that outlived its Rex
+    // server. Only the owner may end one.
+    harness_problems(cx, store, &threads, &mut found)?;
+
+    // A Rex server that kiki will not use. It belongs to no thread, and
+    // only you can check it, so the problem gives advice, not choices.
+    if thread.is_none()
+        && let Some(bad) = super::rex_server::bad_now(conn)?
+    {
+        found.push(Problem {
+            key: format!("rex_server_bad:{}", bad.seq),
+            kind: "rex_server_bad",
+            thread_id: None,
+            thread_name: None,
+            what: format!("kiki's Rex server is not usable: {}", bad.problem),
+            choices: Vec::new(),
+            advice: vec![
+                format!(
+                    "check the program at {}; a server started by hand is not kiki's",
+                    super::rex_server::spec(&cx.state_dir).socket.display()
+                ),
+                "try again: any command that needs a terminal, such as kk switch, checks it again"
+                    .to_string(),
+                "start a new one: end that program yourself; the next kk new or kk restart \
+                 starts kiki's own"
+                    .to_string(),
+            ],
         });
     }
 
@@ -370,7 +404,7 @@ pub fn problems(
 #[derive(Debug, Clone)]
 pub struct Applied {
     pub problem: Problem,
-    pub choice: &'static str,
+    pub choice: String,
     pub message: String,
 }
 
@@ -395,7 +429,7 @@ pub fn apply(
         ));
     }
     // Look again, just before acting.
-    let found = problems(store, repos, Some(thread_id))?;
+    let found = problems(cx, store, repos, Some(thread_id))?;
     let Some((problem, picked)) = found.iter().find_map(|problem| {
         problem
             .choices
@@ -418,7 +452,7 @@ pub fn apply(
         ));
     }
     let actor = super::create::caller_name();
-    let message = match (problem.kind, picked.name) {
+    let message = match (problem.kind, picked.name.as_str()) {
         ("operation_stuck", "retry" | "undo") => {
             let operation_id = problem.key.trim_start_matches("stuck:").to_string();
             resume(
@@ -469,6 +503,10 @@ pub fn apply(
             recreate(cx, store, thread_id, &problem.key, &actor)?;
             "its folder is made again at the last working revision".to_string()
         }
+        ("two_harnesses" | "agent_outlived_server", name) if name.starts_with("end") => {
+            let session_id = session_for(&problem, name)?;
+            end_one(cx, store, thread_id, &session_id, &problem.key, &actor)?
+        }
         ("trash_late_edit", "restore-beside") => {
             let entry_id = problem.key.trim_start_matches("late_edit:");
             let entry = trash::find(store.reader(), entry_id)?;
@@ -485,7 +523,7 @@ pub fn apply(
     };
     Ok(Applied {
         problem,
-        choice: picked.name,
+        choice: picked.name.clone(),
         message,
     })
 }
@@ -1115,6 +1153,199 @@ fn can_undo(store: &Store, operation_id: &str, kind: &str) -> Result<bool, Failu
         )
         .map_err(db("read the operation's events"))?;
     Ok(!passed && !undoing)
+}
+
+/// Adds a problem for each thread with two live harness processes, and
+/// for each harness that outlived the Rex server it was started in.
+///
+/// A harness counts while its process is not known to be gone, so one
+/// kiki cannot read still shows. Each choice ends one run: `end-<attempt>`
+/// for two harnesses, or `end` for one that outlived its server.
+fn harness_problems(
+    cx: &Context<'_>,
+    store: &Store,
+    threads: &[view::Row],
+    found: &mut Vec<Problem>,
+) -> Result<(), Failure> {
+    let conn = store.reader();
+    let server: Option<String> = conn
+        .query_row(
+            "SELECT instance_id FROM rex_server WHERE state = 'running'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read the Rex server"))?
+        .flatten();
+    for row in threads {
+        let runs = live_harnesses(cx, store, &row.thread_id)?;
+        if runs.len() > 1 {
+            let claimed = runs.iter().map(|run| run.attempt).max().unwrap_or(0);
+            found.push(Problem {
+                key: format!(
+                    "two_harnesses:{}:{}",
+                    row.thread_id,
+                    runs.iter()
+                        .map(|run| run.session_id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                kind: "two_harnesses",
+                thread_id: Some(row.thread_id.clone()),
+                thread_name: Some(row.slug.clone()),
+                what: format!("{} harness processes run for this thread", runs.len()),
+                choices: runs
+                    .iter()
+                    .map(|run| Choice {
+                        name: format!("end-{}", run.attempt),
+                        text: format!(
+                            "end process {} of attempt {}{}",
+                            run.pid,
+                            run.attempt,
+                            if run.attempt == claimed {
+                                ", the newest claim"
+                            } else {
+                                ""
+                            }
+                        ),
+                        owner_only: true,
+                    })
+                    .collect(),
+                advice: Vec::new(),
+            });
+        }
+        for run in &runs {
+            let Some(instance) = &run.rex_instance else {
+                continue;
+            };
+            if server.as_ref() == Some(instance) {
+                continue;
+            }
+            found.push(Problem {
+                key: format!("outlived:{}", run.session_id),
+                kind: "agent_outlived_server",
+                thread_id: Some(row.thread_id.clone()),
+                thread_name: Some(row.slug.clone()),
+                what: format!(
+                    "harness process {} still runs, but the Rex server it started in is gone",
+                    run.pid
+                ),
+                choices: vec![Choice {
+                    name: "end".to_string(),
+                    text: format!("end process {}", run.pid),
+                    owner_only: true,
+                }],
+                advice: Vec::new(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// One live harness run of a thread.
+struct LiveHarness {
+    session_id: String,
+    attempt: i64,
+    pid: i32,
+    rex_instance: Option<String>,
+}
+
+/// The thread's harness runs that may still be going: a live row whose
+/// process is not known to be gone, or an ended row whose process surely
+/// still runs.
+fn live_harnesses(
+    cx: &Context<'_>,
+    store: &Store,
+    thread_id: &str,
+) -> Result<Vec<LiveHarness>, Failure> {
+    let conn = store.reader();
+    let mut statement = conn
+        .prepare(
+            "SELECT session_id, attempt, pid, start_time, rex_instance, state FROM sessions
+             WHERE thread_id = ?1 AND pid IS NOT NULL ORDER BY attempt",
+        )
+        .map_err(db("list the harnesses"))?;
+    let rows: Vec<(LiveHarness, Option<i64>, String)> = statement
+        .query_map([thread_id], |row| {
+            Ok((
+                LiveHarness {
+                    session_id: row.get(0)?,
+                    attempt: row.get(1)?,
+                    pid: row.get::<_, i64>(2)? as i32,
+                    rex_instance: row.get(4)?,
+                },
+                row.get(3)?,
+                row.get(5)?,
+            ))
+        })
+        .map_err(db("list the harnesses"))?
+        .collect::<Result<_, _>>()
+        .map_err(db("list the harnesses"))?;
+    Ok(rows
+        .into_iter()
+        .filter(|(run, start_time, state)| {
+            start_time.is_some_and(|start_time| {
+                let liveness = cx.outside.processes.liveness(crate::outside::ProcessId {
+                    pid: run.pid,
+                    start_time,
+                });
+                if matches!(state.as_str(), "claimed" | "running") {
+                    liveness != crate::outside::Liveness::Gone
+                } else {
+                    liveness == crate::outside::Liveness::Running
+                }
+            })
+        })
+        .map(|(run, _, _)| run)
+        .collect())
+}
+
+/// The session row that choice `name` of a harness problem ends.
+fn session_for(problem: &Problem, name: &str) -> Result<String, Failure> {
+    let sessions: Vec<&str> = match problem.kind {
+        "agent_outlived_server" => vec![problem.key.trim_start_matches("outlived:")],
+        _ => problem
+            .key
+            .rsplit(':')
+            .next()
+            .unwrap_or_default()
+            .split(',')
+            .collect(),
+    };
+    let index = problem
+        .choices
+        .iter()
+        .position(|choice| choice.name == name);
+    match (problem.kind, index) {
+        ("agent_outlived_server", Some(_)) => Ok(sessions[0].to_string()),
+        (_, Some(at)) if at < sessions.len() => Ok(sessions[at].to_string()),
+        _ => Err(Failure::new(
+            4,
+            "changed",
+            "the harness changed; look again",
+        )),
+    }
+}
+
+/// Ends one harness run, for a harness problem.
+fn end_one(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    session_id: &str,
+    key: &str,
+    actor: &str,
+) -> Result<String, Failure> {
+    let depth = operations::depth(store, thread_id)?;
+    let mut held = Held::new(&cx.locks);
+    close::lock_thread(&mut held, thread_id, depth)?;
+    let ended = super::ending::end_harness(cx, thread_id, session_id, "kk repair")?;
+    let now = cx.now();
+    store.write(|tx| repair_event(tx, thread_id, key, "end", actor, now))?;
+    Ok(match ended.forced {
+        Some(signal) => format!("the harness was ended with {signal}"),
+        None => "the harness was ended".to_string(),
+    })
 }
 
 fn running(store: &Store, thread_id: &str) -> Result<bool, Failure> {

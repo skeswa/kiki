@@ -216,6 +216,9 @@ impl Tui<'_> {
             }
             Focus::Attention => {
                 let line = self.attention().get(self.attention_at).copied()?;
+                if line.thread_id.is_empty() {
+                    return None;
+                }
                 Some((line.thread_id.clone(), line.thread.clone()))
             }
         }

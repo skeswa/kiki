@@ -83,6 +83,37 @@ pub fn end_terminals(
     end_reason: &str,
     why: &str,
 ) -> Result<Ended, Failure> {
+    end(cx, thread_id, which, end_reason, why, None)
+}
+
+/// Ends one harness run of a thread, by its session row, and its agent
+/// terminal, and leaves the thread's other runs alone. `kk repair` does
+/// this when a thread has two harnesses, or when one outlived its Rex
+/// server. Its row ends with `end_reason` `ended`.
+pub fn end_harness(
+    cx: &Context<'_>,
+    thread_id: &str,
+    session_id: &str,
+    why: &str,
+) -> Result<Ended, Failure> {
+    end(
+        cx,
+        thread_id,
+        Which::AgentOnly,
+        "ended",
+        why,
+        Some(session_id),
+    )
+}
+
+fn end(
+    cx: &Context<'_>,
+    thread_id: &str,
+    which: Which,
+    end_reason: &str,
+    why: &str,
+    only: Option<&str>,
+) -> Result<Ended, Failure> {
     let mut store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
     let now = cx.now();
     let (repo_id, workspace, rex_session): (String, PathBuf, Option<String>) = store
@@ -102,8 +133,11 @@ pub fn end_terminals(
         .map_err(db("read the thread"))?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
 
-    // 1. Cancel a planned attempt.
+    // 1. Cancel a planned attempt. Ending one run leaves attempts alone.
     store.write(|tx| {
+        if only.is_some() {
+            return Ok(0);
+        }
         tx.execute(
             "UPDATE sessions SET state = 'failed', end_reason = 'failed', ended_at = ?1
              WHERE thread_id = ?2 AND state = 'planned'",
@@ -113,7 +147,10 @@ pub fn end_terminals(
     })?;
 
     // 2. List first.
-    let runs = live_runs(&store, thread_id)?;
+    let runs: Vec<_> = live_runs(cx, &store, thread_id)?
+        .into_iter()
+        .filter(|(session, _, _)| only.is_none_or(|only| only == session))
+        .collect();
     let mut listed: HashSet<ProcessId> = HashSet::new();
     for (_, process, _) in &runs {
         listed.insert(*process);
@@ -271,19 +308,27 @@ pub fn end_terminals(
     })
 }
 
-/// The thread's live harness runs: session row, process, and terminal.
+/// The thread's harness runs that may still be going: session row,
+/// process, and terminal.
+///
+/// A row marked `claimed` or `running` counts. So does an ended or failed
+/// row whose recorded process still runs, comparing its number and start
+/// time: kiki was wrong that it ended, so a second harness may run for the
+/// thread (`docs/reference/book/03-threads.md#repair`).
 pub fn live_runs(
+    cx: &Context<'_>,
     store: &Store,
     thread_id: &str,
 ) -> Result<Vec<(String, ProcessId, Option<String>)>, Failure> {
     let conn = store.reader();
     let mut statement = conn
         .prepare(
-            "SELECT session_id, pid, start_time, rex_block FROM sessions
-             WHERE thread_id = ?1 AND state IN ('claimed','running')",
+            "SELECT session_id, pid, start_time, rex_block, state FROM sessions
+             WHERE thread_id = ?1 AND pid IS NOT NULL AND start_time IS NOT NULL
+             ORDER BY attempt",
         )
         .map_err(db("list the thread's harnesses"))?;
-    statement
+    let rows: Vec<(String, ProcessId, Option<String>, String)> = statement
         .query_map([thread_id], |row| {
             Ok((
                 row.get(0)?,
@@ -292,11 +337,20 @@ pub fn live_runs(
                     start_time: row.get(2)?,
                 },
                 row.get(3)?,
+                row.get(4)?,
             ))
         })
         .map_err(db("list the thread's harnesses"))?
         .collect::<Result<_, _>>()
-        .map_err(db("list the thread's harnesses"))
+        .map_err(db("list the thread's harnesses"))?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, process, _, state)| {
+            matches!(state.as_str(), "claimed" | "running")
+                || cx.outside.processes.liveness(*process) == Liveness::Running
+        })
+        .map(|(session, process, block, _)| (session, process, block))
+        .collect())
 }
 
 /// Whether `path` is `folder` or inside it.

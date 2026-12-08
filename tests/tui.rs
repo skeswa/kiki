@@ -57,8 +57,11 @@ fn set(home: &Home, thread: &str, change: &str) {
 
 /// The line of `screen` that names `thread`.
 fn line_of<'a>(screen: &'a str, thread: &str) -> &'a str {
+    // The tree comes first. A thread may also have a line in the attention
+    // list below it, such as a row-only test thread with no folder.
     screen
         .lines()
+        .take_while(|line| !line.starts_with("─ needs you"))
         .find(|line| line.contains(&format!(" {thread} ")) || line.ends_with(thread))
         .unwrap_or_else(|| panic!("no line for {thread} in:\n{screen}"))
 }
@@ -335,6 +338,8 @@ fn z_shows_closed_threads_as_kk_ls_all_does() {
     home.add_thread(&repo, &repo_id, "kept");
     let gone = home.add_thread(&repo, &repo_id, "gone");
     set(&home, &gone.id, "lifecycle = 'closed'");
+    // A closed thread's folder is in the trash, not in its old place.
+    std::fs::remove_dir_all(&gone.workspace).unwrap();
 
     let shown = home.kk_on_screen(&repo, "size 90 20\nsnap\nkey z\nsnap\nkey z\nsnap\nkey q\n");
     shown.run.expect_ok();
@@ -589,6 +594,8 @@ fn enter_on_a_closed_thread_names_kk_reopen() {
     let (home, repo, repo_id) = setup();
     let gone = home.add_thread(&repo, &repo_id, "gone");
     set(&home, &gone.id, "lifecycle = 'closed'");
+    // A closed thread's folder is in the trash, not in its old place.
+    std::fs::remove_dir_all(&gone.workspace).unwrap();
     let shown = home.kk_on_screen(&repo, "size 100 24\nkey z\nkey enter\nsnap\nkey q\n");
     shown.run.expect_ok();
     assert!(
@@ -625,6 +632,8 @@ fn s_n_and_tab_act_like_kk_restart_kk_new_base_and_the_attention_list() {
     let (home, repo, repo_id) = setup();
     home.kk_in(&repo, &["new", "login"]).expect_ok();
     home.add_thread_row(&repo_id, "stuck", "failed");
+    // A failed create whose folder went to the trash.
+    std::fs::remove_dir(home.path().join("stuck-folder")).unwrap();
     let starts = home.harness_starts().len();
 
     let shown = home.kk_on_screen(
@@ -678,6 +687,7 @@ fn f_shows_the_repair_choices_on_a_card_and_a_number_takes_one() {
     // A thread whose folder is gone: `kk repair` offers to make it again
     // or to close it.
     home.add_thread_row(&repo_id, "lost", "active");
+    std::fs::remove_dir(home.path().join("lost-folder")).unwrap();
     let listed = home.kk_in(&repo, &["repair"]);
     listed.expect_ok();
 

@@ -176,7 +176,7 @@ pub(crate) fn repair(
         Some(word) => Some(which::one(&store, Some(word), &cwd, "kk repair")?),
         None => None,
     };
-    let found = repair::problems(&store, &repos, thread_id.as_deref())?;
+    let found = repair::problems(&cx, &store, &repos, thread_id.as_deref())?;
     let listing = |found: &[repair::Problem]| -> String {
         if found.is_empty() {
             "no problems found".to_string()
@@ -203,7 +203,7 @@ pub(crate) fn repair(
         None => {
             let names: Vec<&str> = found
                 .iter()
-                .flat_map(|problem| problem.choices.iter().map(|choice| choice.name))
+                .flat_map(|problem| problem.choices.iter().map(|choice| choice.name.as_str()))
                 .collect();
             if names.is_empty() {
                 return Ok(Output {

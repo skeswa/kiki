@@ -122,7 +122,7 @@ impl Model {
                 .filter(|view| view.row.lifecycle != "closed")
                 .cloned()
                 .collect();
-            let attention = commands::attention(conn, repo, &open)?
+            let attention = commands::attention(cx, store, repo, &open)?
                 .iter()
                 .filter_map(|item| attention_line(item, &open))
                 .collect();
@@ -288,7 +288,9 @@ fn details(cx: &Context<'_>, view: &View, agent_word: &str) -> Vec<String> {
 /// An attention item from `kk status`, in the TUI's words
 /// (`docs/reference/book/10-interface/spec.md#attention-list`).
 fn attention_line(item: &serde_json::Value, views: &[View]) -> Option<AttentionModel> {
-    let thread_id = item["thread_id"].as_str()?;
+    // An item that belongs to no thread, such as a bad Rex server or a low
+    // disk, has an empty id, and no key acts on it.
+    let thread_id = item["thread_id"].as_str().unwrap_or_default();
     let crashed = views
         .iter()
         .any(|view| view.row.thread_id == thread_id && !view.agent.live);
@@ -296,13 +298,21 @@ fn attention_line(item: &serde_json::Value, views: &[View]) -> Option<AttentionM
         "failed" => ("!", "creating it failed", "f: repair"),
         "agent_blocked" if crashed => ("◐", "agent crashed", "s: restart"),
         "agent_blocked" => ("◐", "agent blocked", "enter: show"),
+        "usage_limit" => ("◐", "usage limit", "enter: show"),
         "diverged" => ("!", "diverged", "f: repair"),
         "operation_stuck" => ("!", "stuck operation", "f: repair"),
-        _ => ("!", "needs you", "enter: show"),
+        "two_harnesses" => ("!", "two harnesses", "f: repair"),
+        "agent_outlived_server" => ("!", "agent outlived Rex", "f: repair"),
+        "folder_missing" => ("!", "folder missing", "f: repair"),
+        "rex_server_bad" => ("!", "Rex server not answering", "kk repair"),
+        "rex_restarted" => ("!", "Rex restarted", "f: repair"),
+        "trash_late_edit" => ("!", "late edit in trash", "kk trash ls"),
+        "trash_disk_low" => ("!", "trash disk nearly full", "kk trash empty"),
+        _ => ("!", "needs you", "f: repair"),
     };
     Some(AttentionModel {
         thread_id: thread_id.to_string(),
-        thread: item["thread"].as_str()?.to_string(),
+        thread: item["thread"].as_str().unwrap_or("kiki").to_string(),
         glyph,
         words: words.to_string(),
         help,

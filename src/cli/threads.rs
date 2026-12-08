@@ -15,6 +15,7 @@ use crate::config::{Config, Settings};
 use crate::failure::Failure;
 use crate::operations::Context;
 use crate::outside::clock::utc_text;
+use crate::store::Store;
 use crate::thread::create::{self, Request, folder_name};
 use crate::thread::view::{self, View};
 use crate::thread::which::{self, Meant};
@@ -226,7 +227,7 @@ pub(crate) fn status(
     let conn = store.reader();
     let thread_id = match which::resolve(&store, thread, &cwd)? {
         Meant::Thread(id) => id,
-        Meant::Repo(repo) => return repo_status(&cx, conn, &repo),
+        Meant::Repo(repo) => return repo_status(&cx, &store, &repo),
         Meant::Nothing => {
             return Err(Failure::new(
                 2,
@@ -268,7 +269,7 @@ pub(crate) fn status(
     shape["messages_waiting"] = json!(messages_waiting);
     shape["last_message"] = json!(last_message);
     shape["arrival"] = Value::Null;
-    shape["problems"] = json!(problems(&view));
+    shape["problems"] = json!(problems(&cx, &store, &repo, &row.thread_id)?);
     shape["events"] = json!(events);
 
     let mut states = vec![row.lifecycle.clone()];
@@ -336,29 +337,27 @@ pub(crate) fn status(
             event["time"].as_str().unwrap_or_default()
         ));
     }
-    let _ = repo;
     Ok(Output {
         json: shape,
         text: lines.join("\n"),
     })
 }
 
-/// What `kk repair` would list for this thread, as far as this build
-/// knows: a failed create, and a chain that cannot be read.
-fn problems(view: &View) -> Vec<Value> {
-    let mut found = Vec::new();
-    if view.row.lifecycle == "failed" {
-        found.push(json!({ "kind": "failed", "detail": "creating the thread did not finish", "choices": [] }));
-    }
-    if let Some(reason) = view
-        .row
-        .diverged
-        .clone()
-        .or_else(|| view.chain.as_ref().and_then(|chain| chain.diverged.clone()))
-    {
-        found.push(json!({ "kind": "diverged", "detail": reason, "choices": [] }));
-    }
-    found
+/// What `kk repair` would list for this thread
+/// (`docs/reference/book/09-commands.md#kk-status`), in the shape that
+/// `kk repair --json` prints.
+fn problems(
+    cx: &Context<'_>,
+    store: &Store,
+    repo: &Repo,
+    thread_id: &str,
+) -> Result<Vec<Value>, Failure> {
+    Ok(
+        crate::thread::repair::problems(cx, store, std::slice::from_ref(repo), Some(thread_id))?
+            .iter()
+            .map(crate::thread::repair::Problem::shape)
+            .collect(),
+    )
 }
 
 /// The thread's events that a person may need to see: each loud one, and
@@ -389,11 +388,12 @@ fn notable_events(conn: &Connection, thread_id: &str) -> Result<Vec<Value>, Fail
 
 /// `kk status` with no current thread: the repo's line from `kk ls`, the
 /// watcher, and the attention list.
-fn repo_status(cx: &Context<'_>, conn: &Connection, repo: &Repo) -> Result<Output, Failure> {
+fn repo_status(cx: &Context<'_>, store: &Store, repo: &Repo) -> Result<Output, Failure> {
+    let conn = store.reader();
     let settings = Config::load()?.settings(Some(&repo.root_path));
     let views = views(cx, conn, &settings, repo, false)?;
     let (repo_json, lines) = repo_listing(cx, conn, &settings, repo, &views, None)?;
-    let attention = attention(conn, repo, &views)?;
+    let attention = attention(cx, store, repo, &views)?;
 
     let watcher = crate::watch::status(cx, conn)?;
     let mut text = vec![
@@ -409,7 +409,7 @@ fn repo_status(cx: &Context<'_>, conn: &Connection, repo: &Repo) -> Result<Outpu
     for item in &attention {
         text.push(format!(
             "  attention {}  {}",
-            item["thread"].as_str().unwrap_or_default(),
+            item["thread"].as_str().unwrap_or("kiki"),
             item["kind"].as_str().unwrap_or_default()
         ));
     }
@@ -424,9 +424,16 @@ fn repo_status(cx: &Context<'_>, conn: &Connection, repo: &Repo) -> Result<Outpu
 }
 
 /// What waits for a person in one repo, as `kk status` lists it and the
-/// TUI's attention list shows it.
+/// TUI's attention list shows it: each cause of an attention event that is
+/// still there (`docs/reference/book/12-observability.md#attention-events`).
+///
+/// Most come from `kk repair`'s list, so the two never disagree. A blocked
+/// agent and a usage limit are not repair problems, so they are added here.
+/// An item that belongs to no thread, such as a bad Rex server, has a null
+/// `thread`.
 pub(crate) fn attention(
-    conn: &Connection,
+    cx: &Context<'_>,
+    store: &Store,
     repo: &Repo,
     views: &[View],
 ) -> Result<Vec<Value>, Failure> {
@@ -434,6 +441,8 @@ pub(crate) fn attention(
     for view in views {
         let why = if view.row.lifecycle == "failed" {
             Some("failed")
+        } else if view.agent.display == "blocked" && view.agent.limited {
+            Some("usage_limit")
         } else if view.agent.display == "blocked" {
             Some("agent_blocked")
         } else if view.has("diverged") {
@@ -447,26 +456,26 @@ pub(crate) fn attention(
             );
         }
     }
-    let mut statement = conn
-        .prepare(
-            "SELECT o.thread_id, t.slug, o.error FROM operations o
-             JOIN threads t ON t.thread_id = o.thread_id
-             WHERE o.repo_id = ?1 AND o.state = 'stuck'",
-        )
-        .map_err(db("read stuck operations"))?;
-    let stuck = statement
-        .query_map([&repo.repo_id], |row| {
-            Ok(json!({
-                "thread_id": row.get::<_, String>(0)?,
-                "thread": row.get::<_, String>(1)?,
-                "kind": "operation_stuck",
-                "detail": row.get::<_, Option<String>>(2)?,
-            }))
-        })
-        .map_err(db("read stuck operations"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(db("read stuck operations"))?;
-    attention.extend(stuck);
+    for problem in crate::thread::repair::problems(cx, store, std::slice::from_ref(repo), None)? {
+        // A failed create and a diverged chain are listed above already.
+        if matches!(problem.kind, "creation_failed" | "diverged") {
+            continue;
+        }
+        attention.push(json!({
+            "thread": problem.thread_name,
+            "thread_id": problem.thread_id,
+            "kind": problem.kind,
+            "detail": problem.what,
+        }));
+    }
+    if let Some(low) = crate::cleanup::trash::disk_low_now(store.reader())? {
+        attention.push(json!({
+            "thread": null,
+            "thread_id": null,
+            "kind": "trash_disk_low",
+            "detail": low,
+        }));
+    }
     Ok(attention)
 }
 

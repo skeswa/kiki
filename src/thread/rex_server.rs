@@ -137,6 +137,13 @@ pub fn ensure(cx: &Context<'_>, store: &mut Store) -> Result<Server, Failure> {
                 && let Some(process) = row.process()
                 && cx.outside.processes.liveness(process) != Liveness::Gone
             {
+                report_bad(
+                    cx,
+                    store,
+                    Some(process.pid),
+                    row.instance_id.as_deref().unwrap_or_default(),
+                    "it still runs but does not answer",
+                )?;
                 return Err(Failure::outside(
                     "rex_not_answering",
                     format!(
@@ -149,6 +156,13 @@ pub fn ensure(cx: &Context<'_>, store: &mut Store) -> Result<Server, Failure> {
             if matches!(error, RexError::TimedOut { .. }) {
                 // Something holds the socket open but says nothing. It is
                 // not ours to remove.
+                report_bad(
+                    cx,
+                    store,
+                    None,
+                    "",
+                    "a program holds the socket but does not answer",
+                )?;
                 return Err(Failure::outside(
                     "rex_not_answering",
                     format!(
@@ -346,7 +360,7 @@ fn adopt(
         _ => Vec::new(),
     };
     let new = store.write(|tx| {
-        record_running(
+        let new = record_running(
             tx,
             &Running {
                 instance_id: &instance_id,
@@ -358,7 +372,24 @@ fn adopt(
             },
             &gone,
             now,
-        )
+        )?;
+        // A server that passes the check clears an earlier problem, so
+        // kk repair and the attention list stop showing it.
+        if bad_now(tx)?.is_some() {
+            record_event(
+                tx,
+                &Event {
+                    at: now,
+                    repo_id: None,
+                    thread_id: None,
+                    actor: "kiki",
+                    kind: "rex_server_good",
+                    level: "silent",
+                    detail: json!({"instance_id": instance_id, "pid": pid}),
+                },
+            )?;
+        }
+        Ok(new)
     })?;
 
     let mut warnings = Vec::new();
@@ -527,6 +558,38 @@ pub(crate) fn server_gone(
     Ok(true)
 }
 
+/// The newest `rex_server_bad` event, if no server passed the check since.
+#[derive(Debug, Clone)]
+pub struct Bad {
+    pub seq: i64,
+    pub problem: String,
+}
+
+/// The Rex server problem that still stands, for `kk repair` and the
+/// attention list. A later `rex_server_started` or `rex_server_good`
+/// event clears it.
+pub fn bad_now(conn: &Connection) -> Result<Option<Bad>, Failure> {
+    let newest: Option<(i64, String, String)> = conn
+        .query_row(
+            "SELECT seq, kind, detail FROM events
+             WHERE kind IN ('rex_server_bad','rex_server_started','rex_server_good')
+             ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(db("read the Rex server's events"))?;
+    Ok(newest
+        .filter(|(_, kind, _)| kind == "rex_server_bad")
+        .map(|(seq, _, detail)| Bad {
+            seq,
+            problem: serde_json::from_str::<Value>(&detail)
+                .ok()
+                .and_then(|detail| detail["problem"].as_str().map(str::to_string))
+                .unwrap_or_default(),
+        }))
+}
+
 /// Records `rex_server_bad`, once for each problem with one process, so
 /// every command that finds the same server does not add another event.
 fn report_bad(
@@ -539,16 +602,21 @@ fn report_bad(
     let detail = json!({"pid": pid, "instance_id": instance_id, "problem": problem});
     let now = cx.now();
     store.write(|tx| {
-        let last: Option<String> = tx
+        // Only a problem still standing counts as the same one; after a
+        // good check, the same problem is news again.
+        let last: Option<(String, String)> = tx
             .query_row(
-                "SELECT detail FROM events WHERE kind = 'rex_server_bad' ORDER BY seq DESC LIMIT 1",
+                "SELECT kind, detail FROM events
+                 WHERE kind IN ('rex_server_bad','rex_server_started','rex_server_good')
+                 ORDER BY seq DESC LIMIT 1",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(db("read the last Rex problem"))?;
         let same = last
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(|(kind, _)| kind == "rex_server_bad")
+            .and_then(|(_, text)| serde_json::from_str::<Value>(&text).ok())
             .is_some_and(|last| last == detail);
         if !same {
             record_event(

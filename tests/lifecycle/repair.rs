@@ -183,3 +183,96 @@ fn a_failed_creation_that_left_edits_can_be_cleaned_up_by_the_owner() {
     let moved = std::path::PathBuf::from(w.trash().last().unwrap()["trash_path"].as_str().unwrap());
     assert_eq!(read(&moved.join("src/new.txt")), "an edit\n");
 }
+
+#[test]
+fn two_harnesses_are_both_shown_and_only_the_owner_may_end_one() {
+    let w = world();
+    w.new_thread("login");
+    let thread_id = w.id("login");
+    // A second harness for one thread needs kiki to be wrong that the
+    // first one ended, which a test cannot cause on demand. So the first
+    // run's row is marked ended by hand, and a second run is launched.
+    w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE sessions SET state = 'ended' WHERE thread_id = ?1",
+            [&thread_id],
+        )
+        .unwrap()
+    });
+    w.home.drive(&["start", &thread_id, "restart"]).expect_ok();
+    wait_for("the second harness to report in", SOON, || {
+        w.home
+            .rows(&format!(
+                "SELECT 1 FROM sessions WHERE thread_id = '{thread_id}'
+                 AND attempt = 2 AND state = 'running'"
+            ))
+            .first()
+            .cloned()
+    });
+    let pids: Vec<i64> = w
+        .home
+        .rows(&format!(
+            "SELECT pid FROM sessions WHERE thread_id = '{thread_id}' ORDER BY attempt"
+        ))
+        .iter()
+        .map(|run| run["pid"].as_i64().unwrap())
+        .collect();
+    assert_eq!(pids.len(), 2);
+    assert!(pids.iter().all(|pid| super::support::process_exists(*pid)));
+
+    // A restart refuses and points to repair.
+    let restart = w.kk(&["restart", "login", "--json"]);
+    restart.expect_code(4);
+    assert_eq!(restart.json()["error"]["reason"], "two_harnesses");
+
+    // Repair shows both, and the status lists it for attention.
+    let listed = w.kk(&["repair", "--json"]);
+    listed.expect_ok();
+    let problem = listed.json()["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| problem["kind"] == "two_harnesses")
+        .cloned()
+        .expect("a two_harnesses problem");
+    let names: Vec<&str> = problem["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|choice| choice["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["end-1", "end-2"]);
+    let status = w.kk(&["status", "login", "--json"]);
+    status.expect_ok();
+    assert_eq!(status.json()["problems"][0]["kind"], "two_harnesses");
+
+    // An agent may not end one.
+    let other = w.home.add_thread(&w.repo, &w.repo_id, "other");
+    w.home
+        .kk_env(
+            &w.repo,
+            &["repair", "login", "--choose", "end-1"],
+            &[("KIKI_THREAD", &other.id)],
+        )
+        .expect_code(3);
+    assert!(pids.iter().all(|pid| super::support::process_exists(*pid)));
+
+    // The owner ends the first; the second keeps running.
+    let ended = w.kk(&["repair", "login", "--choose", "end-1", "--json"]);
+    ended.expect_ok();
+    wait_for("the first harness to end", SOON, || {
+        (!super::support::process_exists(pids[0])).then_some(())
+    });
+    assert!(super::support::process_exists(pids[1]));
+    assert_eq!(w.live_sessions("login")[0]["attempt"], 2);
+    let left = w.kk(&["repair", "--json"]);
+    assert!(
+        !left.json()["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| problem["kind"] == "two_harnesses"),
+        "{}",
+        left.stdout
+    );
+}

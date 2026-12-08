@@ -328,7 +328,7 @@ impl Step for EndTerminals {
         _before: &Value,
     ) -> Result<Option<Value>, Failure> {
         let store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
-        let live = ending::live_runs(&store, &op.thread_id)?;
+        let live = ending::live_runs(cx, &store, &op.thread_id)?;
         Ok(live.is_empty().then(|| json!({ "sessions": [] })))
     }
 

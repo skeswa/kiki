@@ -239,13 +239,17 @@ impl Home {
     }
 
     /// Adds only a thread row for `repo_id`, in state `lifecycle`, and
-    /// returns its id. It makes no jj workspace, so use it where only the
-    /// row matters, such as counting open threads. [`Home::add_thread`]
-    /// makes a whole thread.
+    /// returns its id. It makes an empty folder but no jj workspace, so use
+    /// it where only the row matters, such as counting open threads. The
+    /// folder is `<home>/<slug>-folder`. [`Home::add_thread`] makes a whole
+    /// thread.
     pub fn add_thread_row(&self, repo_id: &str, slug: &str, lifecycle: &str) -> String {
         let thread_id = kiki::store::new_id();
         let now = self.now_ms();
         let folder = self.path().join(format!("{slug}-folder"));
+        // A real thread has its folder. Without one, kk repair and the
+        // attention list would report it missing.
+        std::fs::create_dir_all(&folder).unwrap();
         self.write_db(|tx| {
             tx.execute(
                 "INSERT INTO threads (thread_id, repo_id, slug, lifecycle, mode, permissions,

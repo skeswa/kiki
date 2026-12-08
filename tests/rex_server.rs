@@ -163,7 +163,7 @@ fn a_server_that_kiki_did_not_start_is_neither_used_nor_stopped() {
         .arg("--restore=true")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    let mut other = command.spawn().unwrap();
+    let mut other = support::Stray(command.spawn().unwrap());
     wait_for("the other server's socket", SOON, || {
         socket(&home).exists().then_some(())
     });
@@ -173,12 +173,31 @@ fn a_server_that_kiki_did_not_start_is_neither_used_nor_stopped() {
         run.expect_code(5);
         assert!(run.stderr.contains("kiki's arguments"), "{}", run.stderr);
     }
-    assert!(other.try_wait().unwrap().is_none(), "kiki stopped it");
+    assert!(other.0.try_wait().unwrap().is_none(), "kiki stopped it");
     assert_eq!(kinds(&home, "rex_server_bad").len(), 1);
     assert!(home.rows("SELECT * FROM rex_server").is_empty());
     assert_eq!(home.rex_starts().len(), 1);
-    let _ = other.kill();
-    let _ = other.wait();
+
+    // kk repair lists the problem, which belongs to no thread, with what
+    // to do.
+    let repair = home.kk(&["repair", "--json"]);
+    repair.expect_ok();
+    let problem = &repair.json()["problems"][0];
+    assert_eq!(problem["kind"], "rex_server_bad", "{problem}");
+    assert_eq!(problem["thread"], Value::Null);
+    assert!(
+        problem["what"]
+            .as_str()
+            .unwrap()
+            .contains("kiki's arguments")
+    );
+    assert_eq!(problem["advice"].as_array().unwrap().len(), 3);
+
+    // You end that program; the next start is kiki's own, and the problem
+    // is gone.
+    drop(other);
+    home.drive(&["server"]).expect_ok();
+    assert_eq!(home.kk(&["repair", "--json"]).json()["problems"], json!([]));
 }
 
 #[test]
@@ -194,6 +213,14 @@ fn a_recorded_server_that_stops_answering_is_not_replaced() {
     assert_eq!(
         home.rows("SELECT state FROM rex_server")[0]["state"],
         "running"
+    );
+    let problems = home.kk(&["repair", "--json"]).json()["problems"].clone();
+    assert_eq!(problems[0]["kind"], "rex_server_bad", "{problems}");
+    assert!(
+        problems[0]["what"]
+            .as_str()
+            .unwrap()
+            .contains("does not answer")
     );
 }
 

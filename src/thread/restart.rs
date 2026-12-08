@@ -82,7 +82,7 @@ pub fn restart(
             ));
         }
     }
-    check(store, &thread_id, over_limit)?;
+    check(cx, store, &thread_id, over_limit)?;
     one(cx, store, &thread_id, account)
 }
 
@@ -126,7 +126,7 @@ pub fn restart_all(
     };
     let mut all = All::default();
     for (thread_id, name) in candidates {
-        match check(store, &thread_id, over_limit) {
+        match check(cx, store, &thread_id, over_limit) {
             Ok(()) => {}
             Err(failure) if failure.reason == "agent_cap" => {
                 all.left.push(name);
@@ -146,7 +146,12 @@ pub fn restart_all(
 }
 
 /// The refusals of `docs/reference/book/09-commands.md#kk-restart`.
-fn check(store: &Store, thread_id: &str, over_limit: bool) -> Result<(), Failure> {
+fn check(
+    cx: &Context<'_>,
+    store: &Store,
+    thread_id: &str,
+    over_limit: bool,
+) -> Result<(), Failure> {
     let row = view::row(store.reader(), thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
     if !matches!(row.lifecycle.as_str(), "active" | "proposed" | "arrived") {
@@ -171,7 +176,7 @@ fn check(store: &Store, thread_id: &str, over_limit: bool) -> Result<(), Failure
             ),
         ));
     }
-    if ending::live_runs(store, thread_id)?.len() > 1 {
+    if ending::live_runs(cx, store, thread_id)?.len() > 1 {
         return Err(Failure::new(
             4,
             "two_harnesses",
@@ -410,7 +415,7 @@ impl Step for EndOldAgent {
         _before: &Value,
     ) -> Result<Option<Value>, Failure> {
         let store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
-        let live = ending::live_runs(&store, &op.thread_id)?;
+        let live = ending::live_runs(cx, &store, &op.thread_id)?;
         Ok(live.is_empty().then(|| json!({ "sessions": [] })))
     }
 
