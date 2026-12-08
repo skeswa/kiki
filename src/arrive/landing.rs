@@ -293,21 +293,27 @@ struct Candidate {
     tip_commit: Option<String>,
     landing_seen: Option<String>,
     bookmark: Option<String>,
+    /// Whether the saved row says the chain is diverged.
+    diverged: bool,
 }
 
 /// The threads of a repo that landing detection should look at, before
-/// knowing whether they have finished work: open or kept, not diverged,
-/// not yet checked against `trunk`, with no update or other action under
+/// knowing whether they have finished work: open or kept, not yet checked against `trunk`, with no update or other action under
 /// way, and whose parent, if any, landed already. A parent that closed
 /// without landing never brought its work to trunk, so the child's work,
 /// which sits on it, cannot have landed alone; if both landed in one
 /// squash, the parent is tested first and found. A thread with
 /// nothing tested yet starts from its base, so one that sits on trunk's
 /// newest commit has nothing to test.
+///
+/// A diverged thread is skipped by [`look`], which reads the chain jj has
+/// now. The saved `diverged` column is not used here: it is saved after
+/// this look, so it can still say "diverged" for a chain that is straight
+/// again.
 const CANDIDATES: &str = "SELECT t.thread_id, t.lifecycle, t.synced_base, t.tip_commit,
-       t.landing_seen, t.bookmark
+       t.landing_seen, t.bookmark, t.diverged IS NOT NULL
      FROM threads t LEFT JOIN threads p ON p.thread_id = t.parent_id
-     WHERE t.repo_id = ?1 AND t.diverged IS NULL
+     WHERE t.repo_id = ?1
        AND (t.lifecycle IN ('active','proposed')
             OR (t.lifecycle = 'closed' AND t.arrived_how IS NULL
                 AND t.tip_commit IS NOT NULL))
@@ -332,6 +338,7 @@ fn candidates(conn: &Connection, repo_id: &str, trunk: &str) -> Result<Vec<Candi
                 tip_commit: row.get(3)?,
                 landing_seen: row.get(4)?,
                 bookmark: row.get(5)?,
+                diverged: row.get(6)?,
             })
         })
         .map_err(db("list the threads to test for a landing"))?
@@ -386,7 +393,10 @@ pub fn pending_any(
         return Ok(false);
     };
     for found in candidates(conn, repo_id, trunk)? {
+        // A thread saved as diverged waits until jj's heads move, as
+        // only a change in jj can make its chain straight again.
         if found.tip_commit.is_none()
+            || found.diverged
             || !is_id(&found.synced_base)
             || !testing.covers(&found.thread_id)
         {
@@ -421,11 +431,11 @@ pub(crate) fn waiting_for_test(
     };
     Ok(candidates(conn, repo_id, trunk)?
         .into_iter()
-        .filter(|found| {
-            found.tip_commit.is_some()
-                || chains
-                    .get(&found.thread_id)
-                    .is_some_and(|chain| chain.tip.is_some())
+        .filter(|found| match chains.get(&found.thread_id) {
+            Some(chain) => {
+                chain.diverged.is_none() && (found.tip_commit.is_some() || chain.tip.is_some())
+            }
+            None => !found.diverged && found.tip_commit.is_some(),
         })
         .map(|found| found.thread_id)
         .collect())
@@ -1222,7 +1232,7 @@ fn in_an_action(store: &Store, thread_id: &str) -> Result<bool, Failure> {
             continue;
         };
         let names_it = op.thread_id == thread_id
-            || operations::kind(&op.kind)
+            || operations::kind_of(&op)
                 .is_some_and(|kind| kind.threads(&op).iter().any(|id| id == thread_id));
         if names_it {
             return Ok(true);

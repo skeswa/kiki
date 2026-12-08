@@ -357,6 +357,54 @@ impl Home {
         made
     }
 
+    /// Lands one commit on trunk from a second clone of `origin`, as a
+    /// teammate would, with Git alone. This Mac's jj has never seen the
+    /// commit. Then the owner runs `jj git fetch` in `repo`, and the
+    /// commit comes in for real. Returns the commit.
+    pub fn land_from_another_clone(
+        &self,
+        repo: &Path,
+        message: &str,
+        files: &[(&str, &str)],
+    ) -> String {
+        let name = repo.file_name().unwrap().to_str().unwrap();
+        let origin = self.path().join(format!("{name}-origin.git"));
+        let other = self.path().join(format!("{name}-teammate"));
+        let git = |dir: &Path, args: &[&str]| {
+            let out = self
+                .command("/usr/bin/git")
+                .current_dir(dir)
+                .args(["-c", "user.name=Teammate", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        if !other.exists() {
+            git(
+                self.path(),
+                &[
+                    "clone",
+                    "-q",
+                    origin.to_str().unwrap(),
+                    other.to_str().unwrap(),
+                ],
+            );
+        } else {
+            git(&other, &["pull", "-q", "--ff-only"]);
+        }
+        for (path, text) in files {
+            std::fs::write(other.join(path), text).unwrap();
+        }
+        git(&other, &["add", "-A"]);
+        git(&other, &["commit", "-q", "-m", message]);
+        git(&other, &["push", "-q", "origin", "HEAD:main"]);
+        let commit = git(&other, &["rev-parse", "HEAD"]).trim().to_string();
+        self.jj(repo, &["git", "fetch"]);
+        commit
+    }
+
     /// The thread's rows in `base_updates`, oldest first, with only the
     /// columns that say where it goes and how far it got.
     pub fn base_updates(&self, thread_id: &str) -> Vec<Value> {

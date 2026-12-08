@@ -973,6 +973,102 @@ fn when_gh_is_offline_the_lookup_waits_for_the_next_time_trunk_moves() {
     assert_eq!(lookups(&w), 2);
 }
 
+/// A teammate's squash that comes in by a real `jj git fetch`, from a
+/// second clone, is noticed like one made on this Mac.
+#[test]
+fn a_squash_fetched_from_another_clone_lands_the_thread() {
+    let (w, _a1, a2) = two_revisions();
+    let s1 = w.home.land_from_another_clone(
+        &w.repo,
+        "Add auth (#12)",
+        &[("a.txt", "A1\n"), ("b.txt", "A2\n")],
+    );
+    assert_eq!(trunk(&w), s1);
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a2, &s1, "merge");
+    w.assert_no_test_commit();
+}
+
+/// A diverged thread has no one chain of work to test, so detection
+/// skips it. Once the chain is straight again, the next command tests
+/// it and notices the landing.
+#[test]
+fn a_diverged_thread_is_not_tested_until_its_chain_is_straight() {
+    let w = world();
+    let a1 = w.home.finish(&w.auth, "a.txt", "A1");
+    // A revision off trunk, then a finished merge of it into the thread.
+    w.home.jj(&w.repo, &["new", "main", "-m", "Side work"]);
+    std::fs::write(w.repo.join("side.txt"), "side\n").unwrap();
+    w.home.jj(&w.repo, &["new"]);
+    let side = w.home.commit(&w.repo, "@-");
+    w.home
+        .jj(&w.auth.workspace, &["new", &a1, &side, "-m", "Merge side"]);
+    std::fs::write(w.auth.workspace.join("m.txt"), "m\n").unwrap();
+    w.home.jj(&w.auth.workspace, &["new"]);
+    let merge = w.home.commit(&w.auth.workspace, "@-");
+    let [s1]: [String; 1] = w
+        .land(&[("Add a (#3)", &[("a.txt", Some("A1\n"))])])
+        .try_into()
+        .unwrap();
+
+    w.kk(&["ls"]).expect_ok();
+    let row = w.row("auth");
+    assert!(row["diverged"].is_string(), "{row:#}");
+    assert_eq!(row["lifecycle"], "active");
+    assert!(w.landing_tests().is_empty());
+
+    // Straight again: the merge is gone, and A1 is the tip.
+    w.home.jj(&w.auth.workspace, &["new", &a1]);
+    w.home.jj(&w.auth.workspace, &["abandon", &merge]);
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a1, &s1, "merge");
+}
+
+/// `gh` signed out, then missing: each time the lookup warns and waits
+/// for trunk to move, like no network does. kiki never guesses a landing.
+#[test]
+fn when_gh_is_signed_out_or_missing_the_lookup_waits() {
+    let (w, _a1, a2) = with_bookmark(true);
+    let s1 = reviewed_squash(&w);
+    merged_prs(&w, &[(&a2, &s1)]);
+    let signed_out = w.home.layout().gh().join("signed-out");
+    std::fs::write(&signed_out, "").unwrap();
+
+    let run = w.kk(&["ls"]);
+    run.expect_ok();
+    assert!(
+        run.stderr
+            .contains("could not ask GitHub whether auth was merged"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(w.row("auth")["lifecycle"], "active");
+    assert_eq!(lookups(&w), 1);
+
+    // Trunk moves while `gh` is not installed at all.
+    std::fs::remove_file(&signed_out).unwrap();
+    let gh = w.home.layout().program("gh");
+    std::fs::remove_file(&gh).unwrap();
+    w.land(&[("Fix the docs", &[("README.md", Some("new docs\n"))])]);
+    let run = w.kk(&["ls"]);
+    run.expect_ok();
+    assert!(
+        run.stderr
+            .contains("could not ask GitHub whether auth was merged"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(w.row("auth")["lifecycle"], "active");
+    assert_eq!(lookups(&w), 1);
+
+    // `gh` is back, and trunk moves again: the lookup finds the merge.
+    std::os::unix::fs::symlink(support::KK_TEST, &gh).unwrap();
+    w.land(&[("Fix the docs again", &[("README.md", Some("newer docs\n"))])]);
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a2, &s1, "github");
+    assert_eq!(lookups(&w), 2);
+}
+
 /// Runs `kk ls` with a stop point, and checks that it killed itself there.
 fn killed_at(w: &World, point: &str) {
     w.home.stop_at(point);

@@ -404,6 +404,44 @@ fn a_check_that_never_ends_is_stopped_at_its_timeout_with_the_repo_lock_free() {
     assert!(text.contains("ran longer than its limit of 60s"), "{text}");
 }
 
+/// The gates restart when the tip changes, while the check at the old tip
+/// may still run in its own workspace. The check at the new tip gets a
+/// workspace of its own: jj would refuse a second workspace with the same
+/// name. The check here waits for a file the test writes, so both run at
+/// once on every machine, however slow.
+#[test]
+fn a_check_at_a_new_tip_runs_beside_the_check_at_the_old_tip() {
+    let f = family("[arrive.parent]\nchecks = [\"while [ ! -f ../go ]; do sleep 0.02; done\"]\n");
+    f.as_auth(&["close", "helper"]).expect_ok();
+    wait_for("the first check to run", SOON, || {
+        (!f.w
+            .home
+            .rows("SELECT 1 FROM arrival_checks WHERE state = 'running'")
+            .is_empty())
+        .then_some(())
+    });
+    let newer =
+        f.w.home
+            .finish(&f.helper, "more.txt", "Add more to the helper");
+    let running = wait_for("both checks to run", SOON, || {
+        f.w.kk(&["status", "helper"]).expect_ok();
+        let rows = f
+            .w
+            .home
+            .rows("SELECT tip, workspace FROM arrival_checks WHERE state = 'running' ORDER BY tip");
+        (rows.len() == 2).then_some(rows)
+    });
+    assert_ne!(running[0]["workspace"], running[1]["workspace"]);
+    std::fs::write(f.w.home.state_dir().join("checks/go"), "").unwrap();
+    let arrival = f.until_arrival("ready");
+    assert_eq!(arrival["tip"], json!(newer));
+    let failed =
+        f.w.home
+            .rows("SELECT * FROM arrival_checks WHERE state = 'failed'");
+    assert!(failed.is_empty(), "{failed:#?}");
+    f.checks_settle();
+}
+
 #[test]
 fn a_check_whose_process_is_gone_runs_again_and_after_3_tries_counts_as_a_failure() {
     let f = family("[arrive.parent]\nchecks = [\"true\"]\n");
