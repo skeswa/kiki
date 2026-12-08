@@ -15,8 +15,12 @@
 //!    throwaway merge of a finished revision into it. Like holding a
 //!    stencil over a finished drawing, no difference and no conflict means
 //!    the commit already holds the work.
-//! 3. The GitHub lookup is not built yet (build step 4 of Stage 4 in
-//!    `15-build-sequencing.md`).
+//! 3. **GitHub lookup.** Only for a thread whose bookmark was pushed, kiki
+//!    asks `gh` once for its merged pull requests ([`github_lookup`]). One
+//!    counts if its head commit is exactly a finished revision and its merge
+//!    commit is in the fetched trunk. This is the one network call that is
+//!    on by default (`02-invariants.md#nothing-leaves-the-machine-unless-you-turn-it-on`).
+//!    It only reads, and `[github] lookup = false` turns it off.
 //! 4. **You say so**, with `kk landed` ([`landed`]).
 //!
 //! Each finished revision is tried, newest first, so a thread whose `r2`
@@ -276,6 +280,7 @@ struct Candidate {
     synced_base: String,
     tip_commit: Option<String>,
     landing_seen: Option<String>,
+    bookmark: Option<String>,
 }
 
 /// The threads of a repo that landing detection should look at, before
@@ -285,7 +290,7 @@ struct Candidate {
 /// nothing tested yet starts from its base, so one that sits on trunk's
 /// newest commit has nothing to test.
 const CANDIDATES: &str = "SELECT t.thread_id, t.lifecycle, t.synced_base, t.tip_commit,
-       t.landing_seen
+       t.landing_seen, t.bookmark
      FROM threads t LEFT JOIN threads p ON p.thread_id = t.parent_id
      WHERE t.repo_id = ?1 AND t.diverged IS NULL
        AND (t.lifecycle IN ('active','proposed')
@@ -312,6 +317,7 @@ fn candidates(conn: &Connection, repo_id: &str, trunk: &str) -> Result<Vec<Candi
                 synced_base: row.get(2)?,
                 tip_commit: row.get(3)?,
                 landing_seen: row.get(4)?,
+                bookmark: row.get(5)?,
             })
         })
         .map_err(db("list the threads to test for a landing"))?
@@ -443,6 +449,7 @@ pub(crate) fn look(
     let Some(trunk) = trunk else {
         return Ok(looked);
     };
+    let lookup = lookup_allowed(&repo.root_path);
     // Each thread is tested once for each state of its row. A landing
     // changes the row: a child is due once its parent has landed, and a
     // thread with newer work is tested again from the landed commit. A few
@@ -469,7 +476,10 @@ pub(crate) fn look(
             if chain.is_some_and(|chain| chain.diverged.is_some()) {
                 continue;
             }
-            match test_thread(cx, store, repo, head, trunk, &candidate, chain) {
+            let tested = test_thread(
+                cx, store, repo, head, trunk, &candidate, chain, lookup, warnings,
+            );
+            match tested {
                 Ok(Tested::Landed | Tested::Clean { merged: true }) => looked.read_again = true,
                 Ok(Tested::TipMoved) => looked.after_save = true,
                 Ok(Tested::Clean { merged: false } | Tested::Later) => {}
@@ -484,6 +494,8 @@ pub(crate) fn look(
 }
 
 /// Tests one thread against the new trunk commits, and saves the answer.
+/// `lookup` says whether the settings allow the GitHub lookup.
+#[allow(clippy::too_many_arguments)]
 fn test_thread(
     cx: &Context<'_>,
     store: &mut Store,
@@ -492,6 +504,8 @@ fn test_thread(
     trunk: &str,
     candidate: &Candidate,
     chain: Option<&Chain>,
+    lookup: bool,
+    warnings: &mut Vec<String>,
 ) -> Result<Tested, Failure> {
     let root = &repo.root_path;
     let base = &candidate.synced_base;
@@ -605,16 +619,103 @@ fn test_thread(
                 None => return Ok(Tested::Later),
             }
         }
-        // Remember the progress, so a crash does not test it again.
-        if tested && !mark(store, &mut seen, &commit.commit)? {
+        // Remember the progress, so a crash does not test it again. Trunk's
+        // own commit is marked only after the lookup below, so a crash
+        // before the lookup does not skip it.
+        if tested && commit.commit != trunk && !mark(store, &mut seen, &commit.commit)? {
             return Ok(Tested::Later);
         }
     }
+
+    // 3. GitHub lookup, once for each time trunk moves. If `gh` fails, the
+    // thread is still marked as tested, so the lookup waits for the next
+    // time trunk moves (`07-publishing.md#noticing-a-landing`).
+    if lookup && let Some(bookmark) = candidate.bookmark.as_deref() {
+        match github_lookup(cx, root, head, bookmark, &revisions) {
+            Ok(Some((revision, commit))) => {
+                return save_landing(
+                    cx,
+                    store,
+                    candidate,
+                    seen.as_deref(),
+                    chain,
+                    revision,
+                    &commit,
+                    "github",
+                );
+            }
+            Ok(None) => {}
+            Err(failure) => warnings.push(format!(
+                "could not ask GitHub whether {bookmark} was merged; trying again when trunk \
+                 moves: {}",
+                failure.message
+            )),
+        }
+    }
+
     Ok(if mark(store, &mut seen, trunk)? {
         Tested::Clean { merged }
     } else {
         Tested::Later
     })
+}
+
+/// Whether the settings allow the GitHub lookup for the repo at `root`.
+/// A settings file with a mistake that stops commands turns it off, since
+/// the owner may have meant to turn it off.
+fn lookup_allowed(root: &Path) -> bool {
+    crate::config::Config::load()
+        .map(|config| config.settings(Some(root)).github.lookup)
+        .unwrap_or(false)
+}
+
+/// The GitHub lookup for one thread: step 3 of landing detection.
+///
+/// It runs only if the thread's bookmark was pushed, which means jj knows
+/// a copy of it on a remote, such as `auth@origin`. Then `gh` is asked
+/// once for the merged pull requests from the branch of that name. One
+/// counts only if its head commit is exactly one of the finished
+/// `revisions` and its merge commit is in trunk, as jj fetched it. So a
+/// pull request from an older copy of the branch, or a merge that this Mac
+/// has not fetched, lands nothing.
+///
+/// Returns the newest revision that landed this way, and the trunk commit
+/// that holds it. It only reads, from jj and from GitHub.
+fn github_lookup<'r>(
+    cx: &Context<'_>,
+    root: &Path,
+    head: &str,
+    bookmark: &str,
+    revisions: &'r [Revision],
+) -> Result<Option<(&'r Revision, String)>, Failure> {
+    let pushed = crate::update::commits_at(
+        cx,
+        root,
+        Some(head),
+        &format!("remote_bookmarks(exact:{})", quote(bookmark)),
+    )?;
+    if pushed.is_empty() {
+        return Ok(None);
+    }
+    let merged = cx
+        .outside
+        .github
+        .merged_prs(root, bookmark)
+        .map_err(|error| error.into_failure("gh_lookup"))?;
+    for revision in revisions {
+        for pr in &merged {
+            if pr.head_oid.as_deref() != Some(revision.commit.as_str()) {
+                continue;
+            }
+            let Some(commit) = pr.merge_commit.as_deref() else {
+                continue;
+            };
+            if in_trunk(cx, root, head, commit)? {
+                return Ok(Some((revision, commit.to_string())));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Whether a trunk commit that changed none of a revision's files may be
@@ -967,7 +1068,7 @@ struct Landing<'a> {
     revision_change: &'a str,
     /// The trunk commit that holds it.
     commit: &'a str,
-    /// `ancestor`, `merge`, or `owner`.
+    /// `ancestor`, `merge`, `github`, or `owner`.
     by: &'a str,
     /// The thread has work above the revision.
     newer: bool,

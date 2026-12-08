@@ -12,6 +12,7 @@
 mod support;
 
 mod arrive;
+mod autoclean;
 mod close;
 mod crash;
 mod reopen;

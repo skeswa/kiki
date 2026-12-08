@@ -15,6 +15,7 @@
 //! | `kk-test drive due <thread>` | `update::due::run`: the watcher's step for one thread |
 //! | `kk-test drive due-all` | `update::due::run_all`: the watcher's update step |
 //! | `kk-test drive wakes` | `note::wake::run_all`: the watcher's wake step |
+//! | `kk-test drive cleanups` | `cleanup::automatic::run_all`: the watcher's cleanup step |
 //!
 //! Each prints one JSON object, or a failure with `kk`'s exit codes.
 //! Move a test to the real command once it exists, and remove its line.
@@ -24,7 +25,7 @@
 //! check, so a test of one update's steps, such as a crash test, can aim
 //! it exactly. `due` runs the watcher's step once, without a watcher loop
 //! to wait for. Tests of when an update starts use the real commands.
-//! `due-all` and `wakes` are the watcher's steps too, one pass each, so a
+//! `due-all`, `wakes`, and `cleanups` are the watcher's steps too, one pass each, so a
 //! test moves the fake clock between passes and sees each one.
 
 use std::io::Write;
@@ -49,10 +50,11 @@ pub fn main(outside: Outside, args: &[String]) -> ExitCode {
         ["due", thread] => due(&outside, thread),
         ["due-all"] => steps(&outside, kiki::update::due::run_all),
         ["wakes"] => steps(&outside, kiki::note::wake::run_all),
+        ["cleanups"] => steps(&outside, kiki::cleanup::automatic::run_all),
         _ => {
             eprintln!(
                 "kk-test drive: use `server`, `start <thread> [reason [account]]`, \
-                 `update <thread> <revset>`, `due <thread>`, `due-all`, or `wakes`"
+                 `update <thread> <revset>`, `due <thread>`, `due-all`, `wakes`, or `cleanups`"
             );
             return ExitCode::from(2);
         }

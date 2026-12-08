@@ -204,6 +204,14 @@ pub fn catch_up_only(
                 .warnings
                 .push(format!("could not send wakes: {}", failure.message)),
         }
+        // Cleanup comes last, so a child that an update just moved off a
+        // landed thread no longer holds that thread back.
+        match crate::cleanup::automatic::run_all(cx, store) {
+            Ok(warnings) => report.warnings.extend(warnings),
+            Err(failure) => report
+                .warnings
+                .push(format!("could not clean up: {}", failure.message)),
+        }
     }
 
     // The trash: keep and report entries that changed after they were

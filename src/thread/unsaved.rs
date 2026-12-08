@@ -12,8 +12,8 @@
 //!
 //! Close, a fold, and automatic cleanup must refuse while one exists, and
 //! name it. No flag overrides that. Each calls [`guard`] before it moves
-//! anything. `kk close` does. A fold and automatic cleanup are not built
-//! yet; when each is, it must call [`guard`] too (issue #29).
+//! anything: `kk close`, a fold ([`crate::arrive::fold`]), and automatic
+//! cleanup ([`crate::cleanup::automatic`]).
 
 use std::os::fd::RawFd;
 use std::path::Path;
