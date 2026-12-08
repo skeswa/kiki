@@ -1035,7 +1035,13 @@ fn a_folded_helpers_cleanup_waits_until_its_agent_ends_its_turn() {
             }),
         )
         .expect_ok();
-    f.w.kk(&["close", "helper"]).expect_ok();
+    // The stand-in harness ignores the polite request to end. Kiki waits
+    // on its own clock, then ends it by force; the test moves that clock,
+    // so the test takes no real time waiting.
+    let close = f.w.home.spawn_kk(&f.w.repo, &["close", "helper"]);
+    let until = f.w.home.waiting_until(close.id(), "end_wait");
+    f.w.home.set_clock(until);
+    close.finish().expect_ok();
     f.assert_folded();
 }
 

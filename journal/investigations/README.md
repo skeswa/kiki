@@ -47,9 +47,10 @@ Current behavior and scope remain in the [reference book](../../docs/reference/R
 
 ## Speed
 
-| Date       | Question                                                       | Investigation                                      |
-| ---------- | -------------------------------------------------------------- | -------------------------------------------------- |
-| 2026-12-07 | Does a Rust `kk hook` with nothing to do meet its time budget? | [Hook time budget](2026/2026-12-07-hook-budget.md) |
+| Date       | Question                                                       | Investigation                                         |
+| ---------- | -------------------------------------------------------------- | ----------------------------------------------------- |
+| 2026-12-07 | Does a Rust `kk hook` with nothing to do meet its time budget? | [Hook time budget](2026/2026-12-07-hook-budget.md)    |
+| 2026-12-08 | How long does the fast test suite take after Stage 4?          | [Fast suite time](2026/2026-12-08-fast-suite-time.md) |
 
 ## Remote access
 
