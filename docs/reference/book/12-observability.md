@@ -116,6 +116,7 @@ The [watcher](appendix-a-glossary.md#watcher) holds no state. If it is killed, n
 - Any [`kk`](appendix-a-glossary.md#kk) command catches up and starts the watcher again.
 - Hooks and commands may finish or undo interrupted work. But a hook starts due work only for its own [thread](appendix-a-glossary.md#thread), and a command starts only what it was asked for. The watcher starts the rest, such as updating another idle thread.
 - Until it runs, no notifications are sent, and nobody notices a crashed agent or a [jj](appendix-a-glossary.md#ext-jj) command you ran by hand.
+- No new [deep repair check](03-threads.md#repair) runs, so `kk ls` shows no new missing terminal or workspace. `kk repair` still checks for itself.
 
 After a reboot, nothing runs until your next `kk` command. Agents then show `stopped`, and [`kk restart --all`](09-commands.md#kk-restart) starts them again. [Starting and stopping the watcher](13-architecture/op-log-watcher.md#starting-and-stopping-the-watcher) has the details.
 

@@ -478,6 +478,25 @@ CREATE TABLE hook_trust (
 
 One row says that you [trusted kiki's hooks](harness-adapter.md#hook-trust) under this [account](../appendix-a-glossary.md#account), for the definition whose [hash](../appendix-a-glossary.md#ext-hash) is `definition_hash`. [`kk account trust`](../09-commands.md#kk-account) writes it when the trusted hook reports in. A launch of a [Codex](../appendix-a-glossary.md#codex) thread needs a row for its account and kiki's current hash. A row for an older hash stays, and counts for nothing. Like `account_limits`, it holds nothing about a login.
 
+<a id="repair-findings-table"></a>
+
+### `repair_findings`
+
+Added by migration 3 ([D-0037](https://github.com/skeswa/kiki/blob/main/journal/decisions/0037-show-saved-deep-checks-in-kk-ls.md)).
+
+```sql
+CREATE TABLE repair_findings (
+  thread_id  TEXT NOT NULL REFERENCES threads,
+  problem    TEXT NOT NULL CHECK (problem IN
+             ('terminal_missing','two_terminals','workspace_missing_in_jj')),
+  detail     TEXT NOT NULL CHECK (json_valid(detail)),
+  checked_at INTEGER NOT NULL,
+  PRIMARY KEY (thread_id, problem)
+) STRICT;
+```
+
+The [watcher](op-log-watcher.md#the-watcher) runs the deep [repair](../03-threads.md#repair) checks, which ask [Rex](../appendix-a-glossary.md#rex) and [jj](../appendix-a-glossary.md#ext-jj). Each run replaces a thread's rows with what it found now, and deletes the rows of a problem that is gone. `checked_at` is the time of the check. [`kk ls`](../09-commands.md#kk-ls) and the [attention list](../appendix-a-glossary.md#attention-list) read only this table. [`kk repair`](../09-commands.md#kk-repair) runs the checks again before it acts.
+
 ## Rules the database enforces
 
 These hold even if kiki's own code has a bug:
@@ -519,11 +538,11 @@ Two commands may start a migration together. The second one waits for the lock a
 
 A migration that has shipped is never edited. A change adds the next one:
 
-| Number | What it does                               |
-| ------ | ------------------------------------------ |
-| 1      | Makes `meta`, which holds `schema_version` |
-| 2      | Makes the tables of the first build        |
-| 3      | Adds [`hook_trust`](#hook-trust-table)     |
+| Number | What it does                                                                           |
+| ------ | -------------------------------------------------------------------------------------- |
+| 1      | Makes `meta`, which holds `schema_version`                                             |
+| 2      | Makes the tables of the first build                                                    |
+| 3      | Adds [`hook_trust`](#hook-trust-table) and [`repair_findings`](#repair-findings-table) |
 
 Every write transaction reads the version first, so an old [watcher](../appendix-a-glossary.md#watcher) cannot write to new tables. It ends, and the next caller [starts a new one](op-log-watcher.md#starting-and-stopping-the-watcher). A [hook](../appendix-a-glossary.md#ext-hook) never migrates. If the version is not its own, it exits 0 and lets the [agent](../appendix-a-glossary.md#ext-agent) continue.
 

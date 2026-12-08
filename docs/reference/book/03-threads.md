@@ -370,6 +370,8 @@ Applying a choice is a step-by-step operation in the [operations journal](append
 | Reopening failed and left edits                                                                         | Adopt the folder as `active`, or leave it                                                                                  |
 | Folder both in place and in trash                                                                       | Look at both, then pick one; the other stays in the trash                                                                  |
 
+Three problems can be found only by asking [Rex](appendix-a-glossary.md#rex) or jj: a missing terminal, two terminals, and a workspace that is missing in jj. These are the deep checks. The [watcher](appendix-a-glossary.md#watcher) runs them and saves what it finds, with the time. [`kk ls`](09-commands.md#kk-ls) and the [attention list](appendix-a-glossary.md#attention-list) show those saved results and their age, so with no watcher running they show nothing new. `kk repair` runs the checks again, live, before it fixes anything ([D-0037](https://github.com/skeswa/kiki/blob/main/journal/decisions/0037-show-saved-deep-checks-in-kk-ls.md)).
+
 Making a missing folder again cannot bring back edits that jj had not yet snapshotted. Repair says so first. Once you fix a `diverged` chain in jj, the next [catch-up](appendix-a-glossary.md#catch-up) clears the condition. A crashed harness is not a repair: use `kk restart`.
 
 ## Workspaces are not a sandbox

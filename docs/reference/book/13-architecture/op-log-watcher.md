@@ -178,6 +178,8 @@ It waits 250 ms for a burst to end, then runs [catch-up](../appendix-a-glossary.
 
 The [watcher](../appendix-a-glossary.md#watcher) also sends [notifications](../12-observability.md#notifications). It marks one as sent after sending it. A crash in between can repeat a notification, but cannot drop one.
 
+The watcher also runs the deep [repair](../03-threads.md#repair) checks, on its timer and on Rex events. They ask Rex and jj whether a thread's terminal is missing or doubled, and whether jj still knows its [workspace](../appendix-a-glossary.md#workspace). The watcher saves each result with the time of the check, in [`repair_findings`](schema.md#repair-findings-table). [`kk ls`](../09-commands.md#kk-ls) and the [attention list](../appendix-a-glossary.md#attention-list) read only these saved results, because asking Rex and jj there would be too slow ([D-0037](https://github.com/skeswa/kiki/blob/main/journal/decisions/0037-show-saved-deep-checks-in-kk-ls.md)).
+
 The watcher never starts the Rex server.
 
 ## Starting and stopping the watcher

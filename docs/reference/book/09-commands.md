@@ -253,6 +253,8 @@ A hung agent shows `working`, because its [process](appendix-a-glossary.md#ext-p
 
 [Catch-up](appendix-a-glossary.md#catch-up) reads [jj](appendix-a-glossary.md#ext-jj) and [Rex](appendix-a-glossary.md#rex) first, so a thread whose agent crashed shows `◐ blocked` even if a window is still open. After Rex or the Mac restarts, agents show `· stopped`.
 
+`kk ls` also shows the [repair](03-threads.md#repair) problems that the [watcher](appendix-a-glossary.md#watcher)'s deep checks saved: a missing or doubled terminal, or a workspace that jj no longer knows. It shows when each was checked, as in `terminal missing, checked 2 min ago`. It does not run those checks itself. [`kk repair`](#kk-repair) runs them again before it fixes anything.
+
 ```json
 {
   "repos": [
@@ -605,7 +607,7 @@ It refuses with code 4 if the [thread](appendix-a-glossary.md#thread) already si
 
 **Who:** [descendants](appendix-a-glossary.md#descendant). An [agent](appendix-a-glossary.md#ext-agent) may take only choices that discard nothing; the others are the [owner](appendix-a-glossary.md#owner)'s. Ending one of two [harness](appendix-a-glossary.md#harness) [processes](appendix-a-glossary.md#ext-process) is one of those.
 
-- `kk repair` with no [thread](appendix-a-glossary.md#thread) only lists.
+- `kk repair` with no [thread](appendix-a-glossary.md#thread) only lists. It asks Rex and jj itself, and does not rely on what the [watcher saved](03-threads.md#repair).
 - `kk repair <thread>` asks which choice to take. With no [terminal](appendix-a-glossary.md#ext-terminal) it lists them and exits with 3.
 - `kk repair <thread> --choose <choice>` takes one without asking.
 
