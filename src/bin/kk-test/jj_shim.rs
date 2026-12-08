@@ -20,9 +20,9 @@
 //! ```
 //!
 //! `flip_byte` happens after jj ends, as if a byte changed after a move.
-//! `run` starts another program and waits for it before jj runs. A test
-//! uses it to put a second caller exactly in the middle of the first, so a
-//! race happens the same way every time. `wait` writes `<until>.waiting`,
+//! `run` starts another program and waits for it before jj runs, or after
+//! with `"when": "after"`. A test uses it to put a second caller exactly in
+//! the middle of the first, so a race happens the same way every time. `wait` writes `<until>.waiting`,
 //! then holds jj back until the file `until` exists, so a test can act
 //! while jj is still running. Every call is logged to
 //! `$HOME/fakes/jj/calls.jsonl`.
@@ -66,7 +66,7 @@ pub fn main(layout: &Layout) -> ExitCode {
     if action == "write" && fault.as_ref().is_some_and(|f| f["when"] != "after") {
         write(fault.as_ref().unwrap_or(&Value::Null));
     }
-    if action == "run" {
+    if action == "run" && fault.as_ref().is_some_and(|f| f["when"] != "after") {
         run(fault.as_ref().unwrap_or(&Value::Null));
     }
     if action == "wait" {
@@ -109,6 +109,7 @@ pub fn main(layout: &Layout) -> ExitCode {
     if let Some(fault) = &fault {
         match action {
             "write" if fault["when"] == "after" => write(fault),
+            "run" if fault["when"] == "after" => run(fault),
             "flip_byte" => flip_byte(fault),
             _ => {}
         }

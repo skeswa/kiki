@@ -238,15 +238,7 @@ fn look(
     };
     let now = cx.now();
     store.write(|tx| unsaved::record(tx, &row.thread_id, &saved.paths, now))?;
-    let heads = jj::list_op_heads(&repo.op_heads_path)
-        .map_err(|problem| Failure::outside("jj_unreadable", problem))?;
-    let [op] = heads.as_slice() else {
-        return Err(Failure::new(
-            6,
-            "several_heads",
-            "jj has several operation heads right now; run kk done again",
-        ));
-    };
+    let op = &crate::catchup::one_head(repo, "kk done")?;
     let chain = chain::read_thread(cx, store.reader(), &repo.root_path, op, &row.thread_id)?
         .ok_or_else(|| {
             Failure::new(

@@ -49,7 +49,6 @@ use crate::operations::{
     self, Context, Mode as Drive, OperationKind, OperationRow, Outcome, Point, Step,
 };
 use crate::outside::harness::{HarnessKind, Permissions};
-use crate::outside::jj;
 use crate::outside::{Liveness, ProcessId};
 use crate::store::{Event, Store, new_id, record_event};
 
@@ -489,15 +488,7 @@ fn parent_base(
         }
         Err(_) => row.unsaved.clone(),
     };
-    let heads = jj::list_op_heads(&repo.op_heads_path)
-        .map_err(|problem| Failure::outside("jj_unreadable", problem))?;
-    let [op] = heads.as_slice() else {
-        return Err(Failure::new(
-            6,
-            "several_heads",
-            "jj has several operation heads right now; run the command again",
-        ));
-    };
+    let op = &crate::catchup::one_head(repo, "the command")?;
     let chain = crate::chain::read_thread(cx, store.reader(), &repo.root_path, op, &row.thread_id)?
         .ok_or_else(|| {
             Failure::new(
@@ -788,15 +779,7 @@ fn read_now(
     repo: &Repo,
     args: &[&str],
 ) -> Result<crate::outside::ProgramOutput, Failure> {
-    let heads = jj::list_op_heads(&repo.op_heads_path)
-        .map_err(|problem| Failure::outside("jj_unreadable", problem))?;
-    let [op] = heads.as_slice() else {
-        return Err(Failure::new(
-            6,
-            "several_heads",
-            "jj has several operation heads right now; run the command again",
-        ));
-    };
+    let op = &crate::catchup::one_head(repo, "the command")?;
     cx.outside
         .jj
         .read_at(&repo.root_path, op, args)

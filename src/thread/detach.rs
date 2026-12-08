@@ -22,7 +22,6 @@ use crate::chain;
 use crate::failure::Failure;
 use crate::operations::locks::{COMMAND_WAIT, Held};
 use crate::operations::{self, Context};
-use crate::outside::jj;
 use crate::store::{Event, Store, record_event};
 
 /// What `kk detach` did.
@@ -86,15 +85,7 @@ fn detach_thread(
     // Under the lock, so no update or close can start in between.
     check_not_busy(store, &row)?;
 
-    let heads = jj::list_op_heads(&repo.op_heads_path)
-        .map_err(|problem| Failure::outside("jj_unreadable", problem))?;
-    let [op] = heads.as_slice() else {
-        return Err(Failure::new(
-            6,
-            "several_heads",
-            "jj has several operation heads right now; run kk detach again",
-        ));
-    };
+    let op = &crate::catchup::one_head(&repo, "kk detach")?;
     let chain = chain::read_thread(cx, store.reader(), &repo.root_path, op, &thread_id)?
         .ok_or_else(|| {
             Failure::new(

@@ -591,6 +591,25 @@ enum Joined {
     Problem(String),
 }
 
+/// The one operation head of `repo`, for a command that reads jj in the
+/// middle of its work, after its own catch-up joined any extra heads.
+///
+/// Another jj command that ran just now may have left a second head. Then
+/// kiki cannot tell which one to read. That is exit code 5, "an outside
+/// tool is not answering", and the same command run again joins the heads
+/// at its catch-up. `again` names that command.
+pub fn one_head(repo: &Repo, again: &str) -> Result<String, Failure> {
+    let heads = jj::list_op_heads(&repo.op_heads_path)
+        .map_err(|problem| Failure::outside("jj_unreadable", problem))?;
+    match <[String; 1]>::try_from(heads) {
+        Ok([op]) => Ok(op),
+        Err(_) => Err(Failure::outside(
+            "several_heads",
+            format!("jj has several operation heads right now; run {again} again"),
+        )),
+    }
+}
+
 /// Turns several operation heads, or none, into one.
 ///
 /// Two jj commands that run at once can each leave a head. jj joins them

@@ -444,3 +444,45 @@ fn an_edit_that_changes_the_file_further_is_not_an_undo() {
     home.kk_in(&tests.workspace, &["done", "-m", "Three"])
         .expect_ok();
 }
+
+/// Two jj commands that run at once can each leave an operation head,
+/// and jj joins them at its next ordinary command
+/// (`docs/reference/book/13-architecture/op-log-watcher.md#several-operation-heads`).
+/// When that happens in the middle of `kk done`, kiki cannot read jj, which
+/// is exit code 5 ("an outside tool is not answering"), not 6, which means
+/// time ran out (`docs/reference/book/09-commands.md#exit-codes`).
+#[test]
+fn done_that_meets_several_operation_heads_exits_with_code_5() {
+    let (home, repo, _, auth) = setup();
+    write(&auth, "login.txt", "login\n");
+    let older = home.jj(
+        &repo,
+        &["op", "log", "--no-graph", "-n1", "-T", r#"id ++ "\n""#],
+    );
+    // Right after kiki saves the folder, another jj writes from an older
+    // operation, which leaves a second head.
+    home.jj_fault(
+        "second-head",
+        json!({
+            "match": ["status"],
+            "action": "run",
+            "when": "after",
+            "argv": [
+                home.layout().bin().join("jj"),
+                "-R", repo,
+                format!("--at-op={}", older.trim()),
+                "--ignore-working-copy",
+                "describe", "-m", "a second head",
+            ],
+        }),
+    );
+
+    let run = home.kk_in(&auth.workspace, &["done", "-m", "Add login"]);
+    assert_eq!(run.code, Some(5), "{run:?}");
+    assert!(run.stderr.contains("several operation heads"), "{}", run.stderr);
+    assert_eq!(home.op_heads(&repo).len(), 2);
+    // Nothing was finished, and the next call joins the heads and works.
+    home.kk_in(&auth.workspace, &["done", "-m", "Add login"])
+        .expect_ok();
+    assert_eq!(description(&home, &auth.workspace, "@-"), "Add login");
+}
