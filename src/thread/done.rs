@@ -134,18 +134,7 @@ pub fn done(
 /// Refuses an agent that names a thread other than its own: `kk done` and
 /// `kk sync` are "own thread" commands (`docs/reference/book/09-commands.md`).
 pub(crate) fn own_thread_only(thread_id: &str, command: &str) -> Result<(), Failure> {
-    if let Some(own) = std::env::var("KIKI_THREAD")
-        .ok()
-        .filter(|id| !id.is_empty())
-        && own != thread_id
-    {
-        return Err(Failure::new(
-            3,
-            "own_thread_only",
-            format!("an agent may run {command} only for its own thread"),
-        ));
-    }
-    Ok(())
+    crate::caller::require_own_thread(thread_id, command)
 }
 
 /// The refusals that need only the database: a thread that is not open,

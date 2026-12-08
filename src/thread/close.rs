@@ -479,65 +479,55 @@ fn plan_text(
     lines.join("\n")
 }
 
-/// Who may close: the owner, or an agent for threads in its reach, and
-/// never its own (`docs/reference/book/04-authority.md#what-an-agent-may-do`).
+/// Who may close: the owner, or an autonomous agent for threads in its
+/// reach, and never its own
+/// (`docs/reference/book/04-authority.md#what-an-agent-may-do`).
+///
+/// A thread that the owner started on top of a helper is in no agent's
+/// reach. So while one sits anywhere below the helper, only the owner
+/// may close that helper.
 fn check_caller(store: &Store, row: &view::Row, request: &Request) -> Result<(), Failure> {
-    let Some(agent) = std::env::var("KIKI_THREAD")
-        .ok()
-        .filter(|id| !id.is_empty())
-    else {
+    let Some(agent) = crate::caller::current().agent_thread().map(str::to_string) else {
         return Ok(());
     };
-    if agent == row.thread_id {
-        return Err(Failure::new(
-            3,
-            "own_thread",
-            "an agent never closes its own thread; stop, and your parent or the owner closes it",
-        ));
-    }
-    if request.pr || request.with_children {
-        return Err(Failure::new(
-            3,
-            "owner_only",
-            "only the owner may pass --pr or --with-children",
-        ));
-    }
-    if !in_reach(store, &agent, &row.thread_id)? {
-        return Err(Failure::new(
-            3,
-            "not_in_reach",
-            format!(
-                "{} is not a thread that this agent, or an agent below it, created",
-                row.slug
-            ),
-        ));
+    crate::caller::require_descendant(store, &row.thread_id, "kk close")?;
+    crate::caller::require_owner_flag(request.pr, "--pr")?;
+    crate::caller::require_owner_flag(request.with_children, "--with-children")?;
+    for below in open_descendants(store, &row.thread_id)? {
+        if !crate::caller::in_reach(store.reader(), &agent, &below.0)? {
+            return Err(Failure::new(
+                3,
+                "owner_thread_on_top",
+                format!(
+                    "the owner's thread {} sits on {}, so only the owner may close it",
+                    below.1, row.slug
+                ),
+            ));
+        }
     }
     Ok(())
 }
 
-/// Whether `target` was created by `agent`'s thread, or by a thread that
-/// it created, and so on down. A thread the owner made is in no agent's
-/// reach.
-pub fn in_reach(store: &Store, agent: &str, target: &str) -> Result<bool, Failure> {
-    let mut current = target.to_string();
-    for _ in 0..1000 {
-        let created_by: Option<String> = store
-            .reader()
-            .query_row(
-                "SELECT created_by FROM threads WHERE thread_id = ?1",
-                [&current],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(db("read who made a thread"))?
-            .flatten();
-        match created_by {
-            Some(maker) if maker == agent => return Ok(true),
-            Some(maker) => current = maker,
-            None => return Ok(false),
-        }
-    }
-    Ok(false)
+/// Every open thread below `thread_id`, as `(thread_id, name)`: its
+/// children, their children, and so on.
+fn open_descendants(store: &Store, thread_id: &str) -> Result<Vec<(String, String)>, Failure> {
+    let mut statement = store
+        .reader()
+        .prepare(
+            "WITH RECURSIVE below(id) AS (
+               SELECT thread_id FROM threads WHERE parent_id = ?1
+               UNION SELECT t.thread_id FROM threads t JOIN below b ON t.parent_id = b.id
+             )
+             SELECT t.thread_id, t.slug FROM threads t JOIN below b ON t.thread_id = b.id
+             WHERE t.lifecycle NOT IN ('closed','failed')
+             ORDER BY t.created_at, t.thread_id",
+        )
+        .map_err(db("list the threads below"))?;
+    statement
+        .query_map([thread_id], |found| Ok((found.get(0)?, found.get(1)?)))
+        .map_err(db("list the threads below"))?
+        .collect::<Result<_, _>>()
+        .map_err(db("list the threads below"))
 }
 
 fn check_flags(

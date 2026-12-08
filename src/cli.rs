@@ -128,6 +128,25 @@ enum Command {
         thread: Option<String>,
     },
 
+    /// Change a thread's mode, permission setting, or pin. Owner only.
+    Set {
+        /// A thread's name or id.
+        thread: String,
+        /// `autonomous` or `guarded`. It counts from the next command.
+        #[arg(long)]
+        mode: Option<String>,
+        /// `ask`, `reviewed`, or `unchecked`. It counts from the next time
+        /// the harness starts, such as after `kk restart`.
+        #[arg(long)]
+        permissions: Option<String>,
+        /// Make it a pinned thread, which gets no updates from trunk.
+        #[arg(long, conflicts_with = "no_pin")]
+        pin: bool,
+        /// Let it follow trunk again.
+        #[arg(long)]
+        no_pin: bool,
+    },
+
     /// Make a child stop following its parent. Its base becomes the trunk
     /// commit beneath it, and it keeps all its revisions.
     Detach {
@@ -374,6 +393,19 @@ pub fn run(outside: Outside) -> ExitCode {
             }
         }
     }
+    // Who is calling, from both signs. `kk launch` becomes a harness and
+    // the watcher is nobody's agent, so neither asks.
+    let runs_as_itself = matches!(
+        cli.command,
+        Some(Command::Launch { .. })
+            | Some(Command::Watch {
+                status: false,
+                stop: false
+            })
+    );
+    if !runs_as_itself {
+        identify_caller(&outside);
+    }
     let result = match cli.command {
         // With no command, `kk` opens the TUI. With no terminal, with
         // `--json`, or for an agent, it prints `kk ls` instead
@@ -418,6 +450,27 @@ pub fn run(outside: Outside) -> ExitCode {
             finish::done(&outside, thread.as_deref(), &message)
         }
         Some(Command::Sync { thread }) => finish::sync(&outside, thread.as_deref()),
+        Some(Command::Set {
+            thread,
+            mode,
+            permissions,
+            pin,
+            no_pin,
+        }) => threads::set(
+            &outside,
+            &crate::thread::set::Request {
+                thread,
+                mode,
+                permissions,
+                pin: if pin {
+                    Some(true)
+                } else if no_pin {
+                    Some(false)
+                } else {
+                    None
+                },
+            },
+        ),
         Some(Command::Detach { thread }) => finish::detach(&outside, Some(&thread)),
         Some(Command::Switch { thread }) => switch::switch(&outside, thread.as_deref()),
         Some(Command::Close {
@@ -513,13 +566,25 @@ pub fn run(outside: Outside) -> ExitCode {
     }
 }
 
-/// Whether the first word that is not a flag is `hook`, as in
-/// `kk --json hook Stop`.
+/// Works out the caller before the command runs
+/// (`docs/reference/book/04-authority.md#who-is-calling`). It reads the
+/// recorded harnesses without migrating or making the database: with no
+/// database yet, or one of another version, only `KIKI_THREAD` counts, and
+/// the command itself then makes or migrates the file.
+fn identify_caller(outside: &Outside) {
+    let store = config::state_dir()
+        .ok()
+        .and_then(|dir| Store::open_for_hook(&dir).ok().flatten());
+    crate::caller::identify(outside, store.as_ref());
+}
+
 /// Whether `--json` is among the arguments, for a command clap refused.
 fn wants_json() -> bool {
     std::env::args_os().skip(1).any(|word| word == "--json")
 }
 
+/// Whether the first word that is not a flag is `hook`, as in
+/// `kk --json hook Stop`.
 fn is_hook_call() -> bool {
     std::env::args_os()
         .skip(1)

@@ -119,7 +119,7 @@ pub fn sync(
         Due::Ran(update) => {
             // The output is the note. When the thread's own agent ran
             // `kk sync`, it has the note now (`05-cascade.md#notes`).
-            let own_agent = std::env::var("KIKI_THREAD").is_ok_and(|id| id == thread_id);
+            let own_agent = crate::caller::current().agent_thread() == Some(thread_id.as_str());
             if own_agent
                 && let Some(session) = live_session(store, &thread_id)?
                 && let Some(note_id) = update["note"]["note_id"].as_str()
@@ -201,8 +201,8 @@ pub fn waiting(store: &Store, thread_id: &str) -> Result<Option<Waiting>, Failur
 /// (`02-invariants.md`, "Files change only at safe moments"). The update
 /// itself checks again under the lock.
 fn moment_for(cx: &Context<'_>, store: &mut Store, row: &view::Row) -> Result<Moment, Failure> {
-    let own_agent = std::env::var("KIKI_THREAD").is_ok_and(|id| id == row.thread_id);
-    if own_agent && crate::caller::is_agent() {
+    let own_agent = crate::caller::current().agent_thread() == Some(row.thread_id.as_str());
+    if own_agent {
         if let Some(why) = moment::agent_sync_waits(cx, store, &row.thread_id)? {
             return Err(Failure::new(4, "background_work", why));
         }

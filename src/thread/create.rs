@@ -112,10 +112,14 @@ pub fn create(
     cwd: &Path,
     request: &Request,
 ) -> Result<Created, Failure> {
-    let agent = caller::is_agent();
-    if agent {
-        check_agent(store, request)?;
-    }
+    let agent = caller::current().agent_thread().map(str::to_string);
+    // The owner's flags first, before anything is read
+    // (`docs/reference/book/04-authority.md#what-only-the-owner-may-do`).
+    caller::require_owner_flag(request.over_limit, "--over-limit")?;
+    caller::require_owner_flag(
+        request.permissions.as_deref() == Some("unchecked"),
+        "--permissions unchecked",
+    )?;
     let repo = which::current_repo(store, cwd)?.ok_or_else(|| {
         Failure::new(
             2,
@@ -125,6 +129,13 @@ pub fn create(
         .with_next("kk init")
     })?;
     let choice = choose_base(store, cwd, request)?;
+    caller::require_new_on(
+        store,
+        match &choice {
+            Choice::Thread(row) => Some(&row.thread_id),
+            Choice::Trunk => None,
+        },
+    )?;
     let settings = config::Config::load()?.settings(Some(&repo.root_path));
     let parent_row = match &choice {
         Choice::Thread(row) => Some(row.as_ref()),
@@ -138,13 +149,7 @@ pub fn create(
     };
     // A child starts with its parent's mode and permission setting, and
     // is never wider (`docs/reference/book/09-commands.md#kk-new`).
-    let parent_mode = parent_row.map(|row| {
-        if row.mode == "guarded" {
-            Mode::Guarded
-        } else {
-            Mode::Autonomous
-        }
-    });
+    let parent_mode = parent_row.map(|row| caller::parse_mode(&row.mode));
     let parent_permissions = parent_row.and_then(|row| Permissions::parse(&row.permissions));
     let mode = match request.mode.as_deref() {
         None => parent_mode.unwrap_or(settings.defaults.mode),
@@ -159,7 +164,10 @@ pub fn create(
         }
     };
     let permissions = match &request.permissions {
-        None => parent_permissions.unwrap_or_else(|| settings.defaults.permissions_for(mode)),
+        // `unchecked` is never passed on: it must be named for each thread.
+        None => parent_permissions
+            .map(caller::inherited_permissions)
+            .unwrap_or_else(|| settings.defaults.permissions_for(mode)),
         Some(name) => Permissions::parse(name).ok_or_else(|| {
             Failure::new(
                 2,
@@ -170,7 +178,15 @@ pub fn create(
     };
 
     if let Some(parent) = parent_row {
-        check_not_wider(parent, mode, permissions)?;
+        caller::refuse_wider(
+            mode,
+            permissions,
+            (
+                &parent.slug,
+                caller::parse_mode(&parent.mode),
+                Permissions::parse(&parent.permissions).unwrap_or(Permissions::Ask),
+            ),
+        )?;
     }
 
     let name = match &request.name {
@@ -255,6 +271,7 @@ pub fn create(
         "base_commit": base,
         "account": request.account,
         "deadline": now + REPORT_DEADLINE_MS,
+        "over_limit": request.over_limit,
     });
     let operation_id = store.write(|tx| {
         let inserted = tx.execute(
@@ -267,11 +284,7 @@ pub fn create(
                 thread_id,
                 repo.repo_id,
                 name,
-                if agent {
-                    std::env::var("KIKI_THREAD").ok()
-                } else {
-                    None
-                },
+                agent,
                 mode.as_str(),
                 permissions.as_str(),
                 harness.as_str(),
@@ -324,14 +337,15 @@ pub fn create(
                     |row| row.get(0),
                 )
                 .map_err(db("read why creating failed"))?;
-            Err(Failure::failed(
+            let failure = Failure::failed(
                 "create_failed",
                 format!(
                     "{name} was not created: {}",
-                    error.unwrap_or_else(|| "an unknown error".to_string())
+                    error.as_deref().unwrap_or("an unknown error")
                 ),
             )
-            .with_next(format!("kk status {thread_id}")))
+            .with_next(format!("kk status {thread_id}"));
+            Err(launch::as_cap_refusal(failure, error.as_deref()))
         }
         Outcome::Failed(failure) => Err(failure),
         Outcome::Waiting | Outcome::Busy => Err(Failure::new(
@@ -357,45 +371,10 @@ fn drive(cx: &Context<'_>, store: &mut Store, operation_id: &str) -> Result<Outc
     }
 }
 
-/// What an agent may not do with `kk new`: use the owner's flags, run it
-/// from a guarded thread, or put the new thread on trunk
-/// (`docs/reference/book/04-authority.md#modes`).
-fn check_agent(store: &Store, request: &Request) -> Result<(), Failure> {
-    let refuse = |message: String| Err(Failure::new(3, "not_allowed", message));
-    if request.over_limit {
-        return refuse("only the owner may pass --over-limit".to_string());
-    }
-    if request.permissions.as_deref() == Some("unchecked") {
-        return refuse("only the owner may name --permissions unchecked".to_string());
-    }
-    let own = std::env::var("KIKI_THREAD").unwrap_or_default();
-    let mode: Option<String> = store
-        .reader()
-        .query_row(
-            "SELECT mode FROM threads WHERE thread_id = ?1",
-            [&own],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(db("read the agent's thread"))?;
-    if mode.as_deref() != Some("autonomous") {
-        return refuse("only the owner and an autonomous agent may run kk new".to_string());
-    }
-    if request.base.as_deref() == Some("trunk") {
-        return refuse(
-            "an agent's new thread must sit on its own thread, or on one it may manage".to_string(),
-        );
-    }
-    Ok(())
-}
-
 /// Works out what the new thread sits on: `--base trunk`, `--base
 /// <thread>`, or by default the current thread, or trunk when there is
 /// none (`docs/reference/book/03-threads.md#creating-a-thread`).
-///
-/// An agent's new thread must sit on its own thread, or on one that it,
-/// or an agent below it, created
-/// (`docs/reference/book/04-authority.md#what-an-agent-may-do`).
+/// [`caller::require_new_on`] then checks that the caller may build there.
 fn choose_base(store: &Store, cwd: &Path, request: &Request) -> Result<Choice, Failure> {
     let thread_id = match request.base.as_deref() {
         Some("trunk") => return Ok(Choice::Trunk),
@@ -418,48 +397,7 @@ fn choose_base(store: &Store, cwd: &Path, request: &Request) -> Result<Choice, F
         )
         .with_next("kk ls"));
     }
-    if caller::is_agent() {
-        let own = std::env::var("KIKI_THREAD").unwrap_or_default();
-        if row.thread_id != own && !super::close::in_reach(store, &own, &row.thread_id)? {
-            return Err(Failure::new(
-                3,
-                "not_in_reach",
-                format!(
-                    "{} is not this agent's thread, nor one that it or an agent below it created",
-                    row.slug
-                ),
-            ));
-        }
-    }
     Ok(Choice::Thread(Box::new(row)))
-}
-
-/// Refuses a child that would be wider than its parent: `autonomous`
-/// under a `guarded` parent, or a looser permission setting.
-fn check_not_wider(
-    parent: &view::Row,
-    mode: Mode,
-    permissions: Permissions,
-) -> Result<(), Failure> {
-    let rank = |setting: Permissions| match setting {
-        Permissions::Ask => 0,
-        Permissions::Reviewed => 1,
-        Permissions::Unchecked => 2,
-    };
-    let wider_mode = mode == Mode::Autonomous && parent.mode == "guarded";
-    let wider_permissions = Permissions::parse(&parent.permissions)
-        .is_some_and(|parent| rank(permissions) > rank(parent));
-    if wider_mode || wider_permissions {
-        return Err(Failure::new(
-            4,
-            "wider_than_parent",
-            format!(
-                "a child can never be wider than its parent; {} is {} with {}",
-                parent.slug, parent.mode, parent.permissions
-            ),
-        ));
-    }
-    Ok(())
 }
 
 /// Reads the parent's finished tip, after a snapshot of its folder, so
@@ -667,21 +605,11 @@ pub(crate) fn check_cap(
     settings: &Settings,
     over: bool,
 ) -> Result<(), Failure> {
-    let live = view::live_agents(store.reader(), &repo.repo_id)?;
-    let limit = i64::from(settings.limits.live_agents);
-    if live >= limit && !over {
-        return Err(Failure::new(
-            4,
-            "agent_cap",
-            format!(
-                "{live} of {limit} agents are live in {}",
-                folder_name(&repo.root_path)
-            ),
-        )
-        .with_next("kk ls")
-        .with_next("kk close <thread>"));
+    if over {
+        return Ok(());
     }
-    Ok(())
+    let live = view::live_agents(store.reader(), &repo.repo_id)?;
+    launch::refuse_at_cap(live, settings.limits.live_agents, &repo.root_path)
 }
 
 /// The change id of `commit`, read at operation `op`.
@@ -817,10 +745,7 @@ pub fn folder_name(path: &Path) -> String {
 /// Who is acting, for the journal and the events: `owner` or the agent's
 /// thread id.
 pub(crate) fn caller_name() -> String {
-    std::env::var("KIKI_THREAD")
-        .ok()
-        .filter(|id| !id.is_empty())
-        .unwrap_or_else(|| "owner".to_string())
+    caller::actor()
 }
 
 /// The create operation.
@@ -887,6 +812,15 @@ impl OperationKind for Create {
             )
             .map_err(db("make the thread active"))?;
         if changed == 1 {
+            // The rights it started with are part of the record, above all
+            // an `unchecked` that the owner named (`04-authority.md`).
+            let (mode, permissions): (String, String) = tx
+                .query_row(
+                    "SELECT mode, permissions FROM threads WHERE thread_id = ?1",
+                    [&op.thread_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(db("read the thread's rights"))?;
             record_event(
                 tx,
                 &Event {
@@ -901,6 +835,8 @@ impl OperationKind for Create {
                         "workspace": op.plan["workspace_path"],
                         "base": op.plan["base_commit"],
                         "bookmark": bookmark,
+                        "mode": mode,
+                        "permissions": permissions,
                     }),
                 },
             )?;
@@ -1215,6 +1151,7 @@ impl Step for StartAgent {
             &op.thread_id,
             op.plan["reason"].as_str().unwrap_or("new"),
             op.plan["account"].as_str(),
+            op.plan["over_limit"].as_bool().unwrap_or(false),
         )?;
         Ok(json!({
             "session_id": started.session_id,

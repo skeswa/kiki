@@ -172,10 +172,16 @@ pub(crate) fn repair(
         here if !here.is_empty() => here,
         _ => crate::catchup::repos(&store)?,
     };
+    // A guarded agent may not repair at all, and an autonomous one only
+    // threads in its reach (`docs/reference/book/04-authority.md`).
+    crate::caller::require_not_guarded(&store, "kk repair")?;
     let thread_id = match thread {
         Some(word) => Some(which::one(&store, Some(word), &cwd, "kk repair")?),
         None => None,
     };
+    if let Some(thread_id) = &thread_id {
+        crate::caller::require_descendant(&store, thread_id, "kk repair")?;
+    }
     let found = repair::problems(&cx, &store, &repos, thread_id.as_deref())?;
     let listing = |found: &[repair::Problem]| -> String {
         if found.is_empty() {

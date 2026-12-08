@@ -101,19 +101,27 @@ pub fn start_agent(
     thread_id: &str,
     reason: &str,
 ) -> Result<Started, Failure> {
-    start_agent_as(cx, store, thread_id, reason, None)
+    start_agent_as(cx, store, thread_id, reason, None, false)
 }
 
 /// [`start_agent`], under the account `account` if one is given, as
 /// `kk new --account` and `kk restart --account` ask. Without one, kiki
 /// chooses (`harness-adapter.md#choosing-an-account`). The choice is
 /// saved on the thread and on the new session row.
+///
+/// For `new`, `reopen`, and `restart`, the agent cap is counted in the
+/// same transaction that adds the `planned` session, so two commands at
+/// once cannot both take the last place. `over_limit` is the owner's
+/// `--over-limit`. A wake or a handoff is never refused: it carries on
+/// work that already had a place, as when a failed check sends a thread
+/// back (`docs/reference/book/04-authority.md#the-agent-cap`).
 pub fn start_agent_as(
     cx: &Context<'_>,
     store: &mut Store,
     thread_id: &str,
     reason: &str,
     account: Option<&str>,
+    over_limit: bool,
 ) -> Result<Started, Failure> {
     let thread = read_thread(store.reader(), thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
@@ -165,6 +173,14 @@ pub fn start_agent_as(
                 "agent_live",
                 format!("thread {} already has an agent ({state})", thread.slug),
             ));
+        }
+        if matches!(reason, "new" | "reopen" | "restart") && !over_limit {
+            let live = if counts_toward_cap(&thread.lifecycle) {
+                crate::thread::view::live_agents(tx, &thread.repo_id)?
+            } else {
+                0
+            };
+            refuse_at_cap(live, settings.limits.live_agents, &thread.repo_root)?;
         }
         let attempt: i64 = tx
             .query_row(
@@ -815,6 +831,47 @@ fn taken(slug: &str, attempt: i64, state: &str) -> Failure {
             "attempt {attempt} of thread {slug} is {state}, because {why}; this launcher exits"
         ),
     )
+}
+
+/// Whether a thread's running harness counts toward the agent cap: not
+/// while its work waits for review, `proposed` or `arrived`.
+pub(crate) fn counts_toward_cap(lifecycle: &str) -> bool {
+    !matches!(lifecycle, "proposed" | "arrived")
+}
+
+/// Refuses with code 4 when `live` agents already fill the cap of the repo
+/// at `root`, so one more would go over it.
+pub(crate) fn refuse_at_cap(live: i64, limit: u32, root: &std::path::Path) -> Result<(), Failure> {
+    let limit = i64::from(limit);
+    if live < limit {
+        return Ok(());
+    }
+    Err(Failure::new(
+        4,
+        "agent_cap",
+        format!(
+            "{live} of {limit} {CAP_WORDS} {}",
+            super::create::folder_name(root)
+        ),
+    )
+    .with_next("kk ls")
+    .with_next("kk close <thread>"))
+}
+
+/// The words of every cap refusal. An operation keeps only the text of the
+/// error that undid it, so a command finds a cap refusal there by them.
+const CAP_WORDS: &str = "agents are live in";
+
+/// Turns the failure of an undone launch into the cap's code 4 when the
+/// cap is what undid it: another command took the last place between the
+/// command's first count and the planned session.
+pub(crate) fn as_cap_refusal(mut failure: Failure, error: Option<&str>) -> Failure {
+    if error.is_some_and(|error| error.contains(CAP_WORDS)) {
+        failure.code = 4;
+        failure.reason = "agent_cap";
+        failure = failure.with_next("kk ls");
+    }
+    failure
 }
 
 fn read_thread(conn: &rusqlite::Connection, thread_id: &str) -> Result<Option<ThreadRow>, Failure> {

@@ -127,7 +127,7 @@ fn start(
     let state_dir = config::state_dir()?;
     let mut store = Store::open(&state_dir, outside.stops.as_ref())?;
     let cx = Context::new(outside, state_dir);
-    let started = launch::start_agent_as(&cx, &mut store, thread, reason, account)?;
+    let started = launch::start_agent_as(&cx, &mut store, thread, reason, account, false)?;
     Ok(json!({
         "session_id": started.session_id,
         "attempt": started.attempt,

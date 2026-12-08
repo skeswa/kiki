@@ -56,34 +56,10 @@ pub fn restart(
     over_limit: bool,
 ) -> Result<Restarted, Failure> {
     let thread_id = which::one(store, word, cwd, "kk restart")?;
-    if let Some(agent) = std::env::var("KIKI_THREAD")
-        .ok()
-        .filter(|id| !id.is_empty())
-    {
-        if over_limit {
-            return Err(Failure::new(
-                3,
-                "owner_only",
-                "only the owner may pass --over-limit",
-            ));
-        }
-        if agent == thread_id {
-            return Err(Failure::new(
-                3,
-                "own_thread",
-                "an agent cannot restart itself; the owner or its parent can",
-            ));
-        }
-        if !super::close::in_reach(store, &agent, &thread_id)? {
-            return Err(Failure::new(
-                3,
-                "not_in_reach",
-                "that thread is not one this agent, or one below it, created",
-            ));
-        }
-    }
+    crate::caller::require_owner_flag(over_limit, "--over-limit")?;
+    crate::caller::require_descendant(store, &thread_id, "kk restart")?;
     check(cx, store, &thread_id, over_limit)?;
-    one(cx, store, &thread_id, account)
+    one(cx, store, &thread_id, account, over_limit)
 }
 
 /// What `kk restart --all` did: those restarted, those left at the cap,
@@ -137,7 +113,7 @@ pub fn restart_all(
                 continue;
             }
         }
-        match one(cx, store, &thread_id, account) {
+        match one(cx, store, &thread_id, account, over_limit) {
             Ok(done) => all.restarted.push(done),
             Err(failure) => all.failed.push((name, failure.message)),
         }
@@ -205,15 +181,12 @@ fn check(
     // A live agent that is ended and started again does not add one.
     let repo = super::close::repo_of(store, &row.repo_id)?;
     let settings = config::Config::load()?.settings(Some(&repo.root_path));
-    let live = view::live_agents(store.reader(), &row.repo_id)? - i64::from(agent.live);
-    let limit = i64::from(settings.limits.live_agents);
-    if live >= limit && !over_limit {
-        return Err(
-            Failure::new(4, "agent_cap", format!("{live} of {limit} agents are live"))
-                .with_next("kk ls"),
-        );
+    // A thread whose work waits for review takes no place, before or after.
+    if over_limit || !super::launch::counts_toward_cap(&row.lifecycle) {
+        return Ok(());
     }
-    Ok(())
+    let live = view::live_agents(store.reader(), &row.repo_id)? - i64::from(agent.live);
+    super::launch::refuse_at_cap(live, settings.limits.live_agents, &repo.root_path)
 }
 
 /// Writes and runs one restart operation.
@@ -222,6 +195,7 @@ fn one(
     store: &mut Store,
     thread_id: &str,
     account: Option<&str>,
+    over_limit: bool,
 ) -> Result<Restarted, Failure> {
     let row = view::row(store.reader(), thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
@@ -248,6 +222,7 @@ fn one(
         let plan = json!({
             "reason": "restart",
             "account": account,
+            "over_limit": over_limit,
             "deadline": now + create::REPORT_DEADLINE_MS,
             "min_attempt": min_attempt,
         });
@@ -305,14 +280,15 @@ fn one(
                     |found| found.get(0),
                 )
                 .map_err(db("read the operation"))?;
-            return Err(Failure::failed(
+            let failure = Failure::failed(
                 "restart_failed",
                 format!(
                     "the agent of {} did not start again, and is stopped: {}",
                     row.slug,
-                    error.unwrap_or_else(|| "an unknown error".to_string())
+                    error.as_deref().unwrap_or("an unknown error")
                 ),
-            ));
+            );
+            return Err(super::launch::as_cap_refusal(failure, error.as_deref()));
         }
     }
     let account: String = store

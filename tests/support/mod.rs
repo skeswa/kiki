@@ -1071,6 +1071,72 @@ impl Home {
     }
 }
 
+impl Home {
+    /// Runs `kk` in `dir` the way a program that a harness started would,
+    /// but with no `KIKI_THREAD`: the case of an agent that cleared it.
+    ///
+    /// A small shell plays the harness. Its process number and start time
+    /// are recorded as `thread_id`'s running agent, and it starts `kk` as
+    /// its child, so `kk` finds a recorded harness among its parents
+    /// (`docs/reference/book/04-authority.md#who-is-calling`). The thread
+    /// must have no live agent yet. Returns how `kk` ended.
+    pub fn kk_below_harness(&self, thread_id: &str, dir: &Path, args: &[&str]) -> Run {
+        use std::io::Write;
+        let started = Instant::now();
+        // `read` waits for the go-ahead, which comes once the row is saved.
+        // The `exit` after `kk` keeps a shell from replacing itself with
+        // `kk`, which would leave no harness above it, and passes on its
+        // exit code.
+        let mut command = self.command("/bin/sh");
+        command
+            .args(["-c", r#"read go; "$0" "$@"; exit $?"#, KK_TEST])
+            .args(args)
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().expect("start a stand-in harness");
+        let start_time =
+            kiki::outside::fake::start_time_of(child.id()).expect("the stand-in's start time");
+        let session_id = kiki::store::new_id();
+        let now = self.now_ms();
+        self.write_db(|tx| {
+            tx.execute(
+                "INSERT INTO sessions (session_id, thread_id, attempt, reason, state, pid,
+                   start_time, harness_session_id, turn, background, last_hook, last_hook_at,
+                   deadline, created_at)
+                 VALUES (?1, ?2,
+                   (SELECT COALESCE(MAX(attempt), 0) + 1 FROM sessions WHERE thread_id = ?2),
+                   'new', 'running', ?3, ?4, ?5, 'working', 0, 'SessionStart', ?6, ?6, ?6)",
+                rusqlite::params![
+                    session_id,
+                    thread_id,
+                    child.id(),
+                    start_time,
+                    format!("below-{}", &session_id[session_id.len() - 8..]),
+                    now
+                ],
+            )
+            .unwrap();
+        });
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"go\n").unwrap();
+        drop(stdin);
+        let mut run = finish(child);
+        run.took = started.elapsed();
+        // The stand-in has ended, so the next call may record another.
+        self.write_db(|tx| {
+            tx.execute(
+                "UPDATE sessions SET state = 'ended', end_reason = 'ended', ended_at = ?1
+                 WHERE session_id = ?2",
+                rusqlite::params![now, session_id],
+            )
+            .unwrap();
+        });
+        run
+    }
+}
+
 fn agent_payload(agent: &LiveAgent, event: &str, fields: Value) -> Value {
     let mut payload = json!({
         "session_id": agent.session,

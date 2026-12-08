@@ -53,6 +53,64 @@ pub(crate) fn new(outside: &crate::outside::Outside, request: &Request) -> Resul
     })
 }
 
+/// `kk set <thread>`: changes a thread's settings.
+pub(crate) fn set(
+    outside: &crate::outside::Outside,
+    request: &crate::thread::set::Request,
+) -> Result<Output, Failure> {
+    crate::caller::require_owner("kk set")?;
+    let Started { cx, mut store, cwd } = begin(outside)?;
+    let changed = crate::thread::set::set(&cx, &mut store, &cwd, request)?;
+    let (_, view) = one_view(&cx, store.reader(), &changed.thread_id)?;
+    let mut lines = Vec::new();
+    let was = |name: &str| {
+        changed.changes.get(name).map(|change| {
+            format!(
+                "{} (was {})",
+                change["to"].as_str().unwrap_or_default(),
+                change["from"].as_str().unwrap_or_default()
+            )
+        })
+    };
+    if let Some(mode) = was("mode") {
+        lines.push(format!(
+            "  mode         {mode}; counts from the next command"
+        ));
+    }
+    if let Some(permissions) = was("permissions") {
+        lines.push(format!(
+            "  permissions  {permissions}; counts from the next start of its agent, such as kk restart {}",
+            view.name()
+        ));
+    }
+    if let Some(pinned) = changed.changes.get("pinned") {
+        lines.push(if pinned["to"] == true {
+            "  pinned       yes; it gets no more updates from trunk".to_string()
+        } else {
+            "  pinned       no; it follows trunk again from the next trunk update".to_string()
+        });
+    }
+    let head = if lines.is_empty() {
+        format!("{}  nothing changed", view.name())
+    } else {
+        view.name().to_string()
+    };
+    lines.insert(0, head);
+    if !changed.narrowed.is_empty() {
+        lines.push(format!(
+            "narrowed below it: {}",
+            changed.narrowed.join(", ")
+        ));
+    }
+    let mut json = view.shape();
+    json["changed"] = Value::Object(changed.changes.clone());
+    json["narrowed"] = json!(changed.narrowed);
+    Ok(Output {
+        json,
+        text: lines.join("\n"),
+    })
+}
+
 /// Every thread of a repo, worked out.
 pub(crate) fn views(
     cx: &Context<'_>,

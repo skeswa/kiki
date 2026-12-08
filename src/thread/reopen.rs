@@ -87,28 +87,8 @@ pub fn reopen(
     let repo = super::close::repo_of(store, &row.repo_id)?;
     let settings = config::Config::load()?.settings(Some(&repo.root_path));
 
-    if let Some(agent) = std::env::var("KIKI_THREAD")
-        .ok()
-        .filter(|id| !id.is_empty())
-    {
-        if over_limit {
-            return Err(Failure::new(
-                3,
-                "owner_only",
-                "only the owner may pass --over-limit",
-            ));
-        }
-        if !super::close::in_reach(store, &agent, &thread_id)? {
-            return Err(Failure::new(
-                3,
-                "not_in_reach",
-                format!(
-                    "{} is not a thread that this agent, or one below it, created",
-                    row.slug
-                ),
-            ));
-        }
-    }
+    crate::caller::require_owner_flag(over_limit, "--over-limit")?;
+    crate::caller::require_descendant(store, &thread_id, "kk reopen")?;
     if row.lifecycle != "closed" {
         return Err(Failure::new(
             4,
@@ -215,6 +195,7 @@ pub fn reopen(
         "base_change": base_change,
         "reason": "reopen",
         "deadline": now + create::REPORT_DEADLINE_MS,
+        "over_limit": over_limit,
         "min_attempt": min_attempt,
         "trash_entry": entry.as_ref().map(|entry| &entry.entry_id),
         "old_kept": closed["kept"],
@@ -299,7 +280,7 @@ pub fn reopen(
                 format!(
                     "{} was not reopened, and is closed: {}{}",
                     row.slug,
-                    error.unwrap_or_else(|| "an unknown error".to_string()),
+                    error.as_deref().unwrap_or("an unknown error"),
                     if left {
                         ". The new folder had edits, so it was kept"
                     } else {
@@ -310,7 +291,7 @@ pub fn reopen(
             if left {
                 failure = failure.with_next(format!("kk repair {}", row.slug));
             }
-            return Err(failure);
+            return Err(super::launch::as_cap_refusal(failure, error.as_deref()));
         }
     }
     let unfinished: Vec<Value> = closed["unfinished"].as_array().cloned().unwrap_or_default();

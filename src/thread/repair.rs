@@ -506,18 +506,8 @@ fn apply_once(
     choice: &str,
     shown: Option<&str>,
 ) -> Result<Applied, Failure> {
-    let agent = std::env::var("KIKI_THREAD")
-        .ok()
-        .filter(|id| !id.is_empty());
-    if let Some(agent) = &agent
-        && !close::in_reach(store, agent, thread_id)?
-    {
-        return Err(Failure::new(
-            3,
-            "not_in_reach",
-            "an agent may repair only the threads it, or an agent below it, created",
-        ));
-    }
+    let agent = crate::caller::is_agent();
+    crate::caller::require_descendant(store, thread_id, "kk repair")?;
     // Look again, just before acting.
     let found = problems(cx, store, repos, Some(thread_id))?;
     let Some((problem, picked)) = found.iter().find_map(|problem| {
@@ -533,7 +523,7 @@ fn apply_once(
             format!("no problem of this thread offers {choice} now; it may be gone or changed"),
         ));
     };
-    if picked.owner_only && agent.is_some() {
+    if picked.owner_only && agent {
         return Err(Failure::new(
             3,
             "owner_only",
