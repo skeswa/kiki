@@ -43,7 +43,7 @@ fn a_crashed_harness_restarts_on_the_same_conversation_with_one_harness() {
     assert_eq!(live[0]["harness_session_id"], conversation(&w, "login"));
     assert_eq!(live[0]["reason"], "restart");
     assert_eq!(w.home.harness_starts().last().unwrap()["resumed"], true);
-    assert_eq!(w.events_of("agent_restarted").len(), 1);
+    assert_eq!(w.home.events_of("agent_restarted").len(), 1);
 }
 
 #[test]

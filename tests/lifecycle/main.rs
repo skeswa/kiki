@@ -162,15 +162,6 @@ impl World {
         self.home.rows("SELECT * FROM trash ORDER BY created_at")
     }
 
-    /// Events of one kind, oldest first.
-    pub fn events_of(&self, kind: &str) -> Vec<Value> {
-        self.home
-            .events()
-            .into_iter()
-            .filter(|event| event["kind"] == kind)
-            .collect()
-    }
-
     /// The live harness runs of a thread.
     pub fn live_sessions(&self, slug: &str) -> Vec<Value> {
         self.home.rows(&format!(

@@ -64,13 +64,6 @@ fn session(home: &Home) -> Value {
         .remove(0)
 }
 
-fn events_of(home: &Home, kind: &str) -> Vec<Value> {
-    home.events()
-        .into_iter()
-        .filter(|event| event["kind"] == kind)
-        .collect()
-}
-
 /// What kiki's hook printed for one harness hook.
 fn kiki_output(entry: &Value) -> Value {
     let output = entry["outputs"]
@@ -188,8 +181,8 @@ fn claude_code_hooks_record_the_session_its_turns_and_its_background_work() {
     });
     assert_eq!(row["end_reason"], "ended");
     assert_eq!(row["last_hook"], "SessionEnd");
-    assert_eq!(events_of(&home, "agent_ended").len(), 1);
-    assert!(events_of(&home, "agent_crashed").is_empty());
+    assert_eq!(home.events_of("agent_ended").len(), 1);
+    assert!(home.events_of("agent_crashed").is_empty());
 }
 
 #[test]
@@ -236,7 +229,8 @@ fn subagents_are_counted_from_their_start_and_stop() {
     go(&home, "go");
     hook_done(&home, &thread, "SubagentStop", 2);
     assert_eq!(session(&home)["background"], 0);
-    let started: Vec<Value> = events_of(&home, "subagent_started")
+    let started: Vec<Value> = home
+        .events_of("subagent_started")
         .iter()
         .map(|event| {
             serde_json::from_str::<Value>(event["detail"].as_str().unwrap()).unwrap()["agent_id"]
@@ -245,7 +239,7 @@ fn subagents_are_counted_from_their_start_and_stop() {
         .collect();
     assert_eq!(started, [json!("a1"), json!("a2")]);
     assert!(
-        events_of(&home, "subagent_started")
+        home.events_of("subagent_started")
             .iter()
             .all(|event| event["level"] == "silent")
     );
@@ -276,7 +270,7 @@ fn a_permission_prompt_and_a_usage_limit_block_the_agent_until_its_next_turn() {
     // however often the harness repeats it.
     hook_done(&home, &thread, "Notification", 2);
     assert_eq!(session(&home)["turn"], "blocked");
-    let blocked = events_of(&home, "agent_blocked");
+    let blocked = home.events_of("agent_blocked");
     assert_eq!(blocked.len(), 1);
     assert_eq!(blocked[0]["level"], "loud");
     assert_eq!(blocked[0]["thread_id"], thread.id.as_str());
@@ -320,7 +314,7 @@ fn a_permission_prompt_and_a_usage_limit_block_the_agent_until_its_next_turn() {
         (row["turn"].clone(), row["last_hook"].clone()),
         (json!("finished"), json!("Stop"))
     );
-    assert_eq!(events_of(&home, "agent_blocked").len(), 1);
+    assert_eq!(home.events_of("agent_blocked").len(), 1);
 }
 
 #[test]
@@ -337,7 +331,7 @@ fn a_crashed_harness_is_not_taken_for_one_that_ended() {
         Some(session(&home)).filter(|row| row["state"] == "ended")
     });
     assert_eq!(row["end_reason"], "crashed");
-    assert_eq!(events_of(&home, "agent_crashed").len(), 1);
+    assert_eq!(home.events_of("agent_crashed").len(), 1);
 }
 
 #[test]
@@ -403,7 +397,7 @@ fn codex_hooks_come_from_its_account_home_and_record_the_same_way() {
     let request = hook_done(&home, &thread, "PermissionRequest", 1);
     assert_eq!(kiki_output(&request), Value::Null);
     assert_eq!(session(&home)["turn"], "blocked");
-    let blocked = events_of(&home, "agent_blocked");
+    let blocked = home.events_of("agent_blocked");
     assert_eq!(blocked.len(), 1);
 
     go(&home, "approved");
@@ -508,7 +502,7 @@ fn a_harness_with_the_wrong_account_folder_is_recorded_and_left_running() {
     let (home, thread) = setup("claude-code");
     let session_id = start(&home, &thread);
     // The real start had the right folder: none, for `default`.
-    assert!(events_of(&home, "wrong_account_folder").is_empty());
+    assert!(home.events_of("wrong_account_folder").is_empty());
 
     // The same session starts again, as after a compaction, with a folder
     // that is not its account's.
@@ -527,7 +521,7 @@ fn a_harness_with_the_wrong_account_folder_is_recorded_and_left_running() {
         run.expect_ok();
         assert!(run.stdout.contains("additionalContext"), "{}", run.stdout);
     }
-    let wrong = events_of(&home, "wrong_account_folder");
+    let wrong = home.events_of("wrong_account_folder");
     assert_eq!(wrong.len(), 1, "one event for each run");
     let detail: Value = serde_json::from_str(wrong[0]["detail"].as_str().unwrap()).unwrap();
     assert_eq!(detail["found"], "/elsewhere/.claude");

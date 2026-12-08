@@ -40,7 +40,7 @@ fn an_entry_stays_six_days_and_is_gone_after_eight_ignored_files_included() {
     w.kk(&["ls"]).expect_ok();
     assert_eq!(w.trash()[0]["state"], "deleted");
     assert!(!moved.exists());
-    assert_eq!(w.events_of("trash_deleted").len(), 1);
+    assert_eq!(w.home.events_of("trash_deleted").len(), 1);
     let empty = w.kk(&["trash", "ls"]);
     empty.expect_ok();
     assert!(
@@ -66,14 +66,14 @@ fn a_file_written_after_the_move_keeps_the_entry_as_a_late_edit() {
     assert_eq!(entry["state"], "held");
     assert_eq!(entry["late_edit"], "src/app.txt changed");
     assert_eq!(read(&moved.join("src/app.txt")), "a stray write\n");
-    let late = w.events_of("trash_late_edit");
+    let late = w.home.events_of("trash_late_edit");
     assert_eq!(late.len(), 1);
     assert_eq!(late[0]["level"], "loud");
 
     // Reported once; never deleted by age.
     w.home.advance_clock(DAY * 30);
     w.kk(&["ls"]).expect_ok();
-    assert_eq!(w.events_of("trash_late_edit").len(), 1);
+    assert_eq!(w.home.events_of("trash_late_edit").len(), 1);
     assert!(moved.exists());
     let listed = w.kk(&["trash", "ls"]);
     assert!(listed.stdout.contains("late edit"), "{}", listed.stdout);
@@ -143,5 +143,5 @@ fn an_entry_whose_folder_vanished_is_marked_deleted() {
     std::fs::remove_dir_all(&moved).unwrap();
     w.kk(&["ls"]).expect_ok();
     assert_eq!(w.trash()[0]["state"], "deleted");
-    assert_eq!(w.events_of("trash_vanished").len(), 1);
+    assert_eq!(w.home.events_of("trash_vanished").len(), 1);
 }

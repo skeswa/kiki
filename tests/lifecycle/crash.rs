@@ -64,7 +64,7 @@ fn assert_closed(w: &World, folder: &Path, point: &str) {
         "{point}"
     );
     assert!(!w.bookmarks().contains("login "), "{point}");
-    assert_eq!(w.events_of("thread_closed").len(), 1, "{point}");
+    assert_eq!(w.home.events_of("thread_closed").len(), 1, "{point}");
 }
 
 fn assert_still_active(w: &World, folder: &Path, point: &str) {

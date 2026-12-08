@@ -75,7 +75,7 @@ fn closing_a_thread_with_no_changes_puts_the_whole_folder_in_the_trash() {
     // The agent and its whole Rex session were ended.
     assert!(w.live_sessions("login").is_empty());
     assert_eq!(w.rex_calls("session.destroy"), 1);
-    assert_eq!(w.events_of("thread_closed").len(), 1);
+    assert_eq!(w.home.events_of("thread_closed").len(), 1);
 
     // A second close finds nothing to do.
     w.kk(&["close", "login"]).expect_code(4);
@@ -264,7 +264,7 @@ fn a_harness_that_ignores_the_polite_request_is_ended_by_force() {
     let run = finish(child);
     run.expect_ok();
     assert!(!process_exists(pid));
-    let ended = w.events_of("terminals_ended");
+    let ended = w.home.events_of("terminals_ended");
     assert_eq!(ended.len(), 1);
     assert_eq!(super::detail(&ended[0])["forced"], "terminate");
     assert!(!w.folder("login").exists());
@@ -345,7 +345,7 @@ fn an_edit_during_cleanup_stops_it_and_the_thread_is_active_again() {
         "written late\n"
     );
     assert!(w.workspaces().contains(&"app-kiki-login".to_string()));
-    let late = w.events_of("cleanup_late_edit");
+    let late = w.home.events_of("cleanup_late_edit");
     assert_eq!(late.len(), 1);
     assert_eq!(late[0]["level"], "loud");
     assert!(w.trash().is_empty());

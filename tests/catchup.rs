@@ -26,13 +26,6 @@ fn move_trunk(home: &Home, repo: &Path, file: &str) {
     home.jj(repo, &["git", "push", "--bookmark", "main"]);
 }
 
-fn events_of(home: &Home, kind: &str) -> Vec<Value> {
-    home.events()
-        .into_iter()
-        .filter(|event| event["kind"] == kind)
-        .collect()
-}
-
 fn seen(home: &Home) -> Value {
     home.rows("SELECT counter, op_heads, trunk, problem FROM jj_seen")
         .pop()
@@ -105,7 +98,7 @@ fn a_trunk_move_is_one_event_even_when_callers_race() {
         json!({ "match": ["trunk()"], "action": "run", "argv": [KK_TEST, "ls"] }),
     );
     home.kk(&["ls"]).expect_ok();
-    let moved = events_of(&home, "trunk_moved");
+    let moved = home.events_of("trunk_moved");
     assert_eq!(moved.len(), 1, "{moved:#?}");
     // The first caller lost the compare-and-swap, looked again, found the
     // heads already saved, and saved nothing more.
@@ -133,7 +126,7 @@ fn a_trunk_move_is_one_event_even_when_callers_race() {
         // A caller that gave up after three tries still printed a trunk.
         assert!(listed["repos"][0]["trunk"].is_string(), "{listed}");
     }
-    let moved = events_of(&home, "trunk_moved");
+    let moved = home.events_of("trunk_moved");
     assert_eq!(moved.len(), 2, "{moved:#?}");
     assert_eq!(
         moved[1]["detail"],
@@ -193,7 +186,7 @@ fn two_operation_heads_are_joined_once_under_the_repo_lock() {
     assert_eq!(joins.len(), 1, "{joins:#?}");
     let one = home.op_heads(&repo);
     assert_eq!(one.len(), 1);
-    let joined = events_of(&home, "operation_heads_joined");
+    let joined = home.events_of("operation_heads_joined");
     assert_eq!(joined.len(), 1);
     let detail: Value = serde_json::from_str(joined[0]["detail"].as_str().unwrap()).unwrap();
     assert_eq!(detail, json!({ "heads": two, "head": one[0] }));
@@ -234,12 +227,12 @@ fn an_unexpected_heads_folder_is_reported_and_left_alone() {
             .unwrap()
             .contains("notes.txt")
     );
-    assert_eq!(events_of(&home, "repo_unreadable").len(), 1);
+    assert_eq!(home.events_of("repo_unreadable").len(), 1);
 
     std::fs::remove_file(&stray).unwrap();
     let run = home.kk(&["ls"]);
     run.expect_ok();
     assert!(run.stderr.is_empty(), "{}", run.stderr);
     assert_eq!(seen(&home)["problem"], Value::Null);
-    assert_eq!(events_of(&home, "repo_readable").len(), 1);
+    assert_eq!(home.events_of("repo_readable").len(), 1);
 }

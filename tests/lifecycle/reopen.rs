@@ -48,7 +48,7 @@ fn a_kept_thread_reopens_at_its_tip_with_its_ignored_files_and_conversation() {
     assert_eq!(starts.last().unwrap()["resumed"], true);
 
     // The events name the old revisions. The trash entry stays.
-    let reopened = w.events_of("thread_reopened");
+    let reopened = w.home.events_of("thread_reopened");
     assert_eq!(reopened.len(), 1);
     assert!(reopened[0]["detail"].as_str().unwrap().contains(&tip));
     assert_eq!(w.trash()[0]["state"], "held");

@@ -415,6 +415,14 @@ impl Home {
         self.rows("SELECT * FROM events ORDER BY seq")
     }
 
+    /// The events of one kind, oldest first.
+    pub fn events_of(&self, kind: &str) -> Vec<Value> {
+        self.events()
+            .into_iter()
+            .filter(|event| event["kind"] == kind)
+            .collect()
+    }
+
     /// The saved schema version.
     pub fn schema_version(&self) -> String {
         saved_version(&self.database())
