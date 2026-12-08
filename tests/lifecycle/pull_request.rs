@@ -205,9 +205,83 @@ fn an_agent_may_not_ask_for_a_pull_request() {
         &["close", "login", "--pr", "--json"],
         &[("KIKI_THREAD", &login.id)],
     );
-    assert_ne!(run.code, Some(0), "{}", run.stdout);
+    // `--pr` is owner only (`09-commands.md#kk-close`).
+    run.expect_code(3);
+    assert_eq!(run.json()["error"]["reason"], "owner_only");
     assert!(w.home.gh_calls().is_empty());
     assert_eq!(pushes(&w), 0);
+}
+
+/// A push that fails because the remote cannot be reached is no refusal:
+/// the arrival stays `ready`, and the command says that an outside tool
+/// failed, with exit code 5 (`09-commands.md#exit-codes`). The next
+/// command that names the thread pushes again.
+#[test]
+fn a_push_that_cannot_reach_the_remote_keeps_the_wish_to_arrive() {
+    let (w, _, tip) = login(PRS_ON);
+    w.home.jj_fault(
+        "offline",
+        json!({
+            "match": ["git", "push"],
+            "action": "fail",
+            "exit_code": 1,
+            "stderr": "Error: failed to connect to github.com: Could not resolve host",
+        }),
+    );
+    let run = w.kk(&["close", "login", "--pr", "--json"]);
+    run.expect_code(5);
+    assert_eq!(run.json()["error"]["reason"], "push_failed");
+    let waiting = arrival(&w, "login");
+    assert_eq!(waiting["state"], "ready");
+    assert_eq!(waiting["pushed_tip"], Value::Null);
+    assert_eq!(w.thread("login")["lifecycle"], "proposed");
+    assert!(w.home.events_of("pr_refused").is_empty());
+    assert_eq!(w.home.events_of("push_failed").len(), 1);
+    assert_eq!(on_origin(&w), "");
+    assert!(w.home.gh_calls().is_empty());
+
+    w.kk(&["close", "login"]).expect_ok();
+    assert_eq!(on_origin(&w), tip);
+    assert_eq!(creates(&w).len(), 1);
+    assert_eq!(arrival(&w, "login")["pushed_tip"], json!(tip));
+}
+
+/// `gh` missing, then signed out (`14-testing.md#fakes`): the push went
+/// through, so the pull request is still due, and each command says that
+/// an outside tool failed, with exit code 5. With `gh` working again, the
+/// next command opens it.
+#[test]
+fn without_a_working_gh_the_pull_request_stays_due() {
+    let (w, _, tip) = login(PRS_ON);
+    let gh = w.home.layout().program("gh");
+    std::fs::remove_file(&gh).unwrap();
+    let run = w.kk(&["close", "login", "--pr", "--json"]);
+    run.expect_code(5);
+    assert_eq!(run.json()["error"]["reason"], "gh_failed");
+    let waiting = arrival(&w, "login");
+    assert_eq!(waiting["state"], "ready");
+    assert_eq!(waiting["pushed_tip"], json!(tip));
+    assert_eq!(waiting["pr_url"], Value::Null);
+
+    std::os::unix::fs::symlink(super::support::KK_TEST, &gh).unwrap();
+    let signed_out = w.home.layout().gh().join("signed-out");
+    std::fs::create_dir_all(signed_out.parent().unwrap()).unwrap();
+    std::fs::write(&signed_out, "").unwrap();
+    let run = w.kk(&["close", "login", "--json"]);
+    run.expect_code(5);
+    assert_eq!(run.json()["error"]["reason"], "gh_failed");
+    assert_eq!(arrival(&w, "login")["pr_url"], Value::Null);
+    assert!(w.home.events_of("pr_refused").is_empty());
+    assert_eq!(pushes(&w), 1);
+
+    std::fs::remove_file(&signed_out).unwrap();
+    w.kk(&["close", "login"]).expect_ok();
+    assert_eq!(creates(&w).len(), 1);
+    assert_eq!(pushes(&w), 1);
+    assert_eq!(
+        arrival(&w, "login")["pr_url"],
+        "https://github.com/kiki-test/app/pull/1"
+    );
 }
 
 #[test]
@@ -439,10 +513,39 @@ fn the_watcher_asks_about_an_open_pull_request_only_when_trunk_moves() {
     );
 }
 
-/// Kills `kk close --pr` at `point`, then checks that the next command
-/// that names the thread finishes: one pull request, at the tip.
+/// What a run of `kk close login` could change.
+fn settled(w: &World) -> Value {
+    json!({
+        "arrivals": w.home.rows("SELECT * FROM arrivals ORDER BY arrival_id"),
+        "threads": w.home.rows("SELECT thread_id, lifecycle, bookmark_commit FROM threads"),
+        "operations": w.home.rows("SELECT operation_id, state FROM operations ORDER BY operation_id"),
+        "events": w.home.events().len(),
+        "gh": w.home.gh_calls().len(),
+        "pushes": pushes(w),
+        "origin": on_origin(w),
+    })
+}
+
+/// The crash test steps (`14-testing.md#crash-tests`): kill `kk close
+/// --pr` at `point`, then the next command that names the thread
+/// finishes: one push of the tip, one pull request. Running that command
+/// again changes nothing.
+///
+/// An undo point is reached only when a push fails, so for one the push
+/// first fails once, as if offline.
 fn crash_at(point: &str) {
     let (w, _, tip) = login(PRS_ON);
+    if point.contains(".undo") || point.contains("undone") {
+        w.home.jj_fault(
+            "offline",
+            json!({
+                "match": ["git", "push"],
+                "action": "fail",
+                "exit_code": 1,
+                "stderr": "Error: failed to connect to github.com",
+            }),
+        );
+    }
     w.home.stop_at(point);
     let run = w.kk(&["close", "login", "--pr"]);
     assert_eq!(
@@ -450,6 +553,7 @@ fn crash_at(point: &str) {
         "it was not killed at {point}: {}",
         run.stderr
     );
+    std::fs::remove_file(w.home.layout().stop_at()).ok();
 
     w.kk(&["close", "login"]).expect_ok();
     assert_eq!(on_origin(&w), tip, "{point}");
@@ -457,22 +561,68 @@ fn crash_at(point: &str) {
     let arrival = arrival(&w, "login");
     assert_eq!(arrival["pr_url"], "https://github.com/kiki-test/app/pull/1");
     assert_eq!(arrival["pushed_tip"], json!(tip));
+    assert_eq!(arrival["state"], "ready", "{point}");
     assert_eq!(w.thread("login")["lifecycle"], "proposed");
+    assert!(w.home.events_of("pr_refused").is_empty(), "{point}");
+
+    let before = settled(&w);
+    w.kk(&["close", "login"]).expect_ok();
+    let after = settled(&w);
+    // `kk close` of a thread whose pull request is open asks GitHub once
+    // whether it was closed, and changes nothing else.
+    assert_eq!(after["arrivals"], before["arrivals"], "{point}");
+    assert_eq!(after["threads"], before["threads"], "{point}");
+    assert_eq!(after["operations"], before["operations"], "{point}");
+    assert_eq!(after["pushes"], before["pushes"], "{point}");
+    assert_eq!(after["origin"], before["origin"], "{point}");
+    assert_eq!(creates(&w).len(), 1, "{point}");
 }
 
-#[test]
-fn killed_before_the_push_the_next_command_pushes() {
-    crash_at("pull_request.push:before");
+/// One test per stop point, so they run in parallel.
+macro_rules! crash_tests {
+    ($($name:ident => $point:literal,)*) => {
+        const CRASH_POINTS: &[&str] = &[$($point),*];
+        $(
+            #[test]
+            fn $name() {
+                crash_at($point);
+            }
+        )*
+    };
 }
 
-#[test]
-fn killed_after_the_push_the_next_command_opens_the_pull_request() {
-    crash_at("pull_request.push:after");
+crash_tests! {
+    killed_before_moving_the_bookmark => "arrive.move_bookmark:before",
+    killed_after_moving_the_bookmark => "arrive.move_bookmark:after",
+    killed_before_the_push_the_next_command_pushes => "arrive.push:before",
+    killed_after_the_push_the_next_command_opens_the_pull_request => "arrive.push:after",
+    killed_before_recording_the_push => "arrive.finish:before",
+    killed_before_undoing_the_push => "arrive.push.undo:before",
+    killed_after_undoing_the_push => "arrive.push.undo:after",
+    killed_before_undoing_the_bookmark => "arrive.move_bookmark.undo:before",
+    killed_after_undoing_the_bookmark => "arrive.move_bookmark.undo:after",
+    killed_before_marking_the_push_undone => "arrive.undone:before",
+    killed_before_gh_opened_it_the_next_command_opens_it => "pull_request.create:before",
 }
 
+/// The crash tests read kiki's own list of the push's stop points, so
+/// none is left out (`14-testing.md#crash-tests`). Opening the pull
+/// request is not in the journal; its two stop points are listed here.
 #[test]
-fn killed_before_gh_opened_it_the_next_command_opens_it() {
-    crash_at("pull_request.create:before");
+fn the_crash_tests_cover_every_stop_point() {
+    use kiki::arrive::pull_request::PUSH_FOR_PR;
+    let mut wanted = kiki::operations::forward_stop_points(&PUSH_FOR_PR);
+    wanted.extend(kiki::operations::undo_stop_points(&PUSH_FOR_PR));
+    wanted.extend([
+        "pull_request.create:before".to_string(),
+        "pull_request.create:after".to_string(),
+    ]);
+    let mut covered: Vec<String> = CRASH_POINTS.iter().map(|p| p.to_string()).collect();
+    // Tested by its own test above, which also checks the event.
+    covered.push("pull_request.create:after".to_string());
+    wanted.sort();
+    covered.sort();
+    assert_eq!(covered, wanted);
 }
 
 #[test]

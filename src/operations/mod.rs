@@ -212,6 +212,16 @@ pub fn kind(name: &str) -> Option<&'static dyn OperationKind> {
     }
 }
 
+/// The kind of one saved operation. Two kinds share a name the book gives
+/// them, and the plan's `what` tells them apart: a landing test is saved
+/// as `check`, and the push for a pull request as `arrive`, like a fold.
+pub fn kind_of(op: &OperationRow) -> Option<&'static dyn OperationKind> {
+    if op.kind == "arrive" && op.plan["what"] == crate::arrive::pull_request::WHAT {
+        return Some(&crate::arrive::pull_request::PUSH_FOR_PR);
+    }
+    kind(&op.kind)
+}
+
 /// The stop points that a crash test can name for one kind of operation.
 /// The testing chapter asks for this list: "The test reads kiki's own list of steps,
 /// so none is left out" (`docs/reference/book/14-testing.md#crash-tests`).
@@ -382,7 +392,7 @@ pub fn drive(
         if mode == Mode::Recover && op.deadline.is_some_and(|deadline| deadline > cx.now()) {
             return Ok(Outcome::Waiting);
         }
-        let Some(kind) = kind(&op.kind) else {
+        let Some(kind) = kind_of(&op) else {
             stick(
                 cx,
                 store,
@@ -1002,7 +1012,7 @@ pub fn recover(cx: &Context<'_>, store: &mut Store, within: &Within) -> Result<R
         let Some((op, _)) = load(store, &operation_id)? else {
             continue;
         };
-        let threads = match kind(&op.kind) {
+        let threads = match kind_of(&op) {
             Some(kind) => kind.threads(&op),
             None => vec![op.thread_id.clone()],
         };

@@ -676,13 +676,10 @@ fn resume(
     } else {
         "running"
     };
-    let threads = operations::kind(&kind)
-        .map(|kind| {
-            let (op, _) = operations::load(store, operation_id)?
-                .ok_or_else(|| Failure::new(4, "changed", "the operation is gone"))?;
-            Ok::<_, Failure>(kind.threads(&op))
-        })
-        .transpose()?
+    let (op, _) = operations::load(store, operation_id)?
+        .ok_or_else(|| Failure::new(4, "changed", "the operation is gone"))?;
+    let threads = operations::kind_of(&op)
+        .map(|kind| kind.threads(&op))
         .unwrap_or_else(|| vec![thread_id.clone()]);
     let mut ordered: Vec<(usize, String)> = threads
         .into_iter()
@@ -1499,8 +1496,11 @@ fn folder(op: &OperationRow) -> PathBuf {
 
 /// Whether a stuck operation may still be undone: it was going forward,
 /// and had not yet passed the step after which it only goes forward.
-fn can_undo(store: &Store, operation_id: &str, kind: &str) -> Result<bool, Failure> {
-    let Some(kind) = operations::kind(kind) else {
+fn can_undo(store: &Store, operation_id: &str, _kind: &str) -> Result<bool, Failure> {
+    let Some((op, _)) = operations::load(store, operation_id)? else {
+        return Ok(false);
+    };
+    let Some(kind) = operations::kind_of(&op) else {
         return Ok(false);
     };
     let (name, needs) = match kind.point() {

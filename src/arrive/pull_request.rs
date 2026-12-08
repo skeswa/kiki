@@ -23,33 +23,41 @@
 //!    description, oldest first.
 //!
 //! A refusal sends the thread back to `active` with the reason, and drops
-//! the wish to arrive. The thread stays `proposed` while its pull request
-//! is open, and trunk updates wait, so reviewers see a branch that holds
-//! still ([`crate::catchup::behind`]). Landing detection notices the merge
-//! ([`super::landing`]).
+//! the wish to arrive. A push that fails for another reason, such as no
+//! network, keeps the arrival `ready`, so a later caller pushes again; the
+//! command says so with exit code 5. The thread stays `proposed` while its
+//! pull request is open, and trunk updates wait, so reviewers see a branch
+//! that holds still ([`crate::catchup::behind`]). Landing detection
+//! notices the merge ([`super::landing`]).
 //!
-//! **No journal.** These steps are not an operation in the journal,
-//! because each one can be repeated safely, like asking a shop twice
-//! whether your order arrived. A second push of the same commit changes
-//! nothing, and step 5 finds a pull request that a crash kept kiki from
-//! recording, so no second one opens. The `ready` arrival with no
-//! `pr_url` is the record that the work is still due. The thread lock
-//! keeps two callers from opening two pull requests at once.
+//! **The journal.** Steps 2 and 4 change jj and GitHub, so they are one
+//! operation in the journal ([`PUSH_FOR_PR`]): `move_bookmark`, then
+//! `push`. It is undone until the push is done. After a crash, catch-up
+//! checks whether the branch on the remote is at the tip, and if so
+//! records the push (`pushed_tip`) without pushing again, so trunk updates
+//! never move a branch that reviewers already see. Steps 5 and 6 only ask
+//! GitHub, or open a pull request that step 5 finds again after a crash,
+//! like asking a shop twice whether your order arrived. So they stay out
+//! of the journal: the `ready` arrival with a `pushed_tip` and no `pr_url`
+//! is the record that they are still due. The thread lock keeps two
+//! callers from opening two pull requests at once.
 //!
-//! Known limit: the push runs under the repo lock, because `jj git push`
-//! writes to the repo. A slow network holds that lock for as long as the
-//! push takes.
+//! The push itself holds no repo lock, since a slow network could hold
+//! it for long, and the repo lock covers only short runs of jj
+//! (`13-architecture/crates.md#locks`). jj keeps a push and another jj
+//! command apart by itself, and kiki joins any operation heads they leave.
 
+use std::os::fd::RawFd;
 use std::path::Path;
 
-use rusqlite::{Connection, params};
-use serde_json::json;
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
 
 use super::{Arrival, Next, Thread, db, event, give_back};
 use crate::chain::{self, Bookmark};
 use crate::failure::Failure;
-use crate::operations::Context;
 use crate::operations::locks::{CATCH_UP_WAIT, Held, Taken};
+use crate::operations::{Context, OperationKind, OperationRow, Outcome, Point, Step};
 use crate::outside::jj;
 use crate::store::Store;
 
@@ -279,100 +287,75 @@ fn publish(
         }
         Err(failure) => return Err(failure),
     };
-    // 4. Push. A bookmark that kiki left below the tip moves up first,
-    // as catch-up would have done for an `active` thread.
-    if let Some(from) = &plan.move_from {
-        cx.stop("pull_request.bookmark:before");
-        chain::set_bookmark(
-            cx,
-            &thread.root,
-            &plan.bookmark,
-            &arrival.tip,
-            false,
-            &held.fds(),
-        )?;
+    // 4. Push, in the journal, unless this tip was pushed already and
+    // only the pull request is still due. A bookmark that kiki left below
+    // the tip moves up first, as catch-up would have done for an `active`
+    // thread.
+    held.release_repo();
+    if arrival.pushed_tip.as_deref() != Some(arrival.tip.as_str()) {
+        let plan_json = json!({
+            "what": WHAT,
+            "arrival_id": arrival.arrival_id,
+            "tip": arrival.tip,
+            "bookmark": plan.bookmark,
+            "move_from": plan.move_from,
+            "remote": plan.remote,
+        });
         let now = cx.now();
-        store.write(|tx| {
-            tx.execute(
-                "UPDATE threads SET bookmark_commit = ?1 WHERE thread_id = ?2",
-                params![arrival.tip, thread.thread_id],
-            )
-            .map_err(db("save where the bookmark is"))?;
-            event(
+        let operation_id = store.write(|tx| {
+            crate::operations::begin(
                 tx,
-                thread,
+                &PUSH_FOR_PR,
+                &thread.repo_id,
+                &thread.thread_id,
                 "kiki",
-                "bookmark_moved",
-                "silent",
-                json!({ "bookmark": plan.bookmark, "from": from, "to": arrival.tip }),
+                &plan_json,
                 now,
-            )?;
-            Ok(())
+            )
         })?;
-    }
-    cx.stop("pull_request.push:before");
-    let pattern = format!("exact:{}", plan.bookmark);
-    let pushed = cx.outside.jj.run(
-        &thread.root,
-        &[
-            "--ignore-working-copy",
-            "git",
-            "push",
-            "--remote",
-            &plan.remote,
-            "--bookmark",
-            &pattern,
-        ],
-        &held.fds(),
-    );
-    if let Err(error) = pushed {
-        // The branch on GitHub moved, or the push failed some other way.
-        // Nothing new is on GitHub, so the thread goes back to `active`.
-        let detail = match &error {
-            crate::outside::OutsideError::Failed { stderr, .. } => stderr.trim().to_string(),
-            other => other.to_string(),
-        };
-        refuse(
+        let outcome = crate::operations::drive(
+            cx,
             store,
-            &arrival,
-            thread,
-            &format!("jj did not push {}: {detail}", plan.bookmark),
-            cx.now(),
+            &operation_id,
+            &mut held,
+            crate::operations::Mode::Live,
         )?;
+        match outcome {
+            Outcome::Done => {}
+            Outcome::Undone => {
+                let error = operation_error(store, &operation_id)?;
+                return Err(Failure::outside(
+                    "push_failed",
+                    format!(
+                        "jj could not push {}, so it waits to be pushed again: {error}",
+                        plan.bookmark
+                    ),
+                ));
+            }
+            Outcome::Failed(failure) => return Err(failure),
+            Outcome::Busy | Outcome::Waiting => return Ok(Next::Stop),
+            Outcome::Stuck => {
+                return Err(Failure::failed(
+                    "operation_stuck",
+                    format!("the push of {} is stuck; see kk repair", plan.bookmark),
+                ));
+            }
+        }
+    }
+    let Some(arrival) = super::load(store, &arrival.arrival_id)? else {
+        return Ok(Next::Stop);
+    };
+    // The remote refused the push: the finish sent the thread back.
+    if arrival.state != "ready" || arrival.pushed_tip.as_deref() != Some(arrival.tip.as_str()) {
         return Ok(Next::Stop);
     }
-    cx.stop("pull_request.push:after");
-    held.release_repo();
-    let now = cx.now();
-    store.write(|tx| {
-        tx.execute(
-            "UPDATE arrivals SET pushed_tip = ?1 WHERE arrival_id = ?2",
-            params![arrival.tip, arrival.arrival_id],
-        )
-        .map_err(db("record the push"))?;
-        event(
-            tx,
-            thread,
-            "kiki",
-            "pushed",
-            "silent",
-            json!({
-                "arrival_id": arrival.arrival_id,
-                "bookmark": plan.bookmark,
-                "remote": plan.remote,
-                "tip": arrival.tip,
-            }),
-            now,
-        )?;
-        Ok(())
-    })?;
 
     // 5. An open pull request from this branch is the one. This also
     // covers a reply that was lost, or a crash after `gh pr create`.
     let github = &cx.outside.github;
     let found = github
         .find_pr(&thread.root, &plan.bookmark)
-        .map_err(|error| error.into_failure("gh_failed"))?
+        .map_err(gh_failed)?
         .filter(|pr| pr.state == "OPEN");
     let (pr, opened) = match found {
         Some(pr) => (pr, false),
@@ -387,7 +370,7 @@ fn publish(
                     &plan.title,
                     &plan.body,
                 )
-                .map_err(|error| error.into_failure("gh_failed"))?;
+                .map_err(gh_failed)?;
             cx.stop("pull_request.create:after");
             (pr, true)
         }
@@ -452,7 +435,7 @@ fn follow(
         .outside
         .github
         .find_pr(&thread.root, bookmark)
-        .map_err(|error| error.into_failure("gh_failed"))?;
+        .map_err(gh_failed)?;
     if let Some(pr) = found
         && pr.url == *url
         && pr.state == "CLOSED"
@@ -607,4 +590,350 @@ fn words(revisions: &[(String, String)]) -> (String, String) {
         .collect::<Vec<_>>()
         .join("\n\n");
     (title, body)
+}
+
+/// The push for a pull request, as one operation of the journal: step 2's
+/// bookmark move and step 4's push. The book's list of operation kinds
+/// calls it `arrive`, as it calls a fold; its plan says
+/// `"what": "pull_request"` ([`crate::operations::kind_of`]).
+pub struct PushForPr;
+
+pub static PUSH_FOR_PR: PushForPr = PushForPr;
+
+/// What the plan of a [`PUSH_FOR_PR`] operation says it is.
+pub const WHAT: &str = "pull_request";
+
+const PUSH_STEPS: &[&str] = &["move_bookmark", "push"];
+
+impl OperationKind for PushForPr {
+    fn name(&self) -> &'static str {
+        "arrive"
+    }
+
+    fn steps(&self) -> &'static [&'static str] {
+        PUSH_STEPS
+    }
+
+    /// Undone until the push is done: before then nothing new is on the
+    /// remote, and the arrival stays `ready` for the next try.
+    fn point(&self) -> Point {
+        Point::StepDone("push")
+    }
+
+    fn step(&self, name: &str) -> Option<&'static dyn Step> {
+        match name {
+            "move_bookmark" => Some(&MoveBookmark),
+            "push" => Some(&Push),
+            _ => None,
+        }
+    }
+
+    /// Records the push, or, if the remote refused it, sends the thread
+    /// back to `active` with the reason.
+    fn finish(&self, tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failure> {
+        let Some(thread) = super::thread(tx, &op.thread_id)? else {
+            return Ok(());
+        };
+        let arrival_id = plan_text(&op.plan, "arrival_id")?;
+        let tip = plan_text(&op.plan, "tip")?;
+        let bookmark = plan_text(&op.plan, "bookmark")?;
+        let pushed = step_result(tx, &op.operation_id, "push")?;
+        if let Some(reason) = pushed["refused"].as_str() {
+            let reason = format!("jj did not push {bookmark}: {reason}");
+            let changed = super::give_back_in(
+                tx,
+                &arrival_id,
+                "ready",
+                &tip,
+                &thread,
+                "returned",
+                &reason,
+                now,
+            )?;
+            if changed {
+                event(
+                    tx,
+                    &thread,
+                    "kiki",
+                    "pr_refused",
+                    "loud",
+                    json!({ "arrival_id": arrival_id, "reason": reason }),
+                    now,
+                )?;
+            }
+            return Ok(());
+        }
+        if let Some(from) = op.plan["move_from"].as_str() {
+            tx.execute(
+                "UPDATE threads SET bookmark_commit = ?1 WHERE thread_id = ?2",
+                params![tip, op.thread_id],
+            )
+            .map_err(db("save where the bookmark is"))?;
+            event(
+                tx,
+                &thread,
+                "kiki",
+                "bookmark_moved",
+                "silent",
+                json!({ "bookmark": bookmark, "from": from, "to": tip }),
+                now,
+            )?;
+        }
+        tx.execute(
+            "UPDATE arrivals SET pushed_tip = ?1 WHERE arrival_id = ?2",
+            params![tip, arrival_id],
+        )
+        .map_err(db("record the push"))?;
+        event(
+            tx,
+            &thread,
+            "kiki",
+            "pushed",
+            "silent",
+            json!({
+                "arrival_id": arrival_id,
+                "bookmark": bookmark,
+                "remote": op.plan["remote"],
+                "tip": tip,
+            }),
+            now,
+        )?;
+        Ok(())
+    }
+
+    /// Nothing reached the remote. The arrival stays `ready`, so the next
+    /// caller that may push tries again; the event says why this one did
+    /// not.
+    fn undone(&self, tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failure> {
+        let Some(thread) = super::thread(tx, &op.thread_id)? else {
+            return Ok(());
+        };
+        let error: Option<String> = tx
+            .query_row(
+                "SELECT error FROM operations WHERE operation_id = ?1",
+                [&op.operation_id],
+                |row| row.get(0),
+            )
+            .map_err(db("read the operation's error"))?;
+        event(
+            tx,
+            &thread,
+            "kiki",
+            "push_failed",
+            "silent",
+            json!({ "arrival_id": op.plan["arrival_id"], "error": error }),
+            now,
+        )?;
+        Ok(())
+    }
+}
+
+/// Moves kiki's bookmark up to the tip, if it was below. Undone by moving
+/// it back, so the bookmark stays where the row says kiki put it.
+struct MoveBookmark;
+
+impl Step for MoveBookmark {
+    fn run(
+        &self,
+        cx: &Context<'_>,
+        op: &OperationRow,
+        before: &Value,
+        locks: &[RawFd],
+    ) -> Result<Value, Failure> {
+        if let Some(done) = self.check(cx, op, before)? {
+            return Ok(done);
+        }
+        let (bookmark, tip) = (
+            plan_text(&op.plan, "bookmark")?,
+            plan_text(&op.plan, "tip")?,
+        );
+        chain::set_bookmark(cx, &op.root_path, &bookmark, &tip, false, locks)?;
+        Ok(json!({ "moved": true }))
+    }
+
+    /// Done if the bookmark is at the tip, or never had to move.
+    fn check(
+        &self,
+        cx: &Context<'_>,
+        op: &OperationRow,
+        _before: &Value,
+    ) -> Result<Option<Value>, Failure> {
+        if op.plan["move_from"].is_null() {
+            return Ok(Some(json!({ "moved": false })));
+        }
+        let at = bookmark_at(cx, &op.root_path, &plan_text(&op.plan, "bookmark")?, None)?;
+        Ok(
+            (at.as_deref() == Some(plan_text(&op.plan, "tip")?.as_str()))
+                .then(|| json!({ "moved": true })),
+        )
+    }
+
+    fn undo(
+        &self,
+        cx: &Context<'_>,
+        op: &OperationRow,
+        _before: &Value,
+        locks: &[RawFd],
+    ) -> Result<(), Failure> {
+        let Some(from) = op.plan["move_from"].as_str() else {
+            return Ok(());
+        };
+        let bookmark = plan_text(&op.plan, "bookmark")?;
+        let at = bookmark_at(cx, &op.root_path, &bookmark, None)?;
+        if at.as_deref() == Some(plan_text(&op.plan, "tip")?.as_str()) {
+            chain::set_bookmark(cx, &op.root_path, &bookmark, from, true, locks)?;
+        }
+        Ok(())
+    }
+}
+
+/// Pushes the bookmark. If the branch on the remote moved, or the remote
+/// rejected the push, jj refuses: that is an answer, saved as `refused`,
+/// and the finish sends the thread back. Any other failure, such as no
+/// network, is an error, and the operation is undone.
+struct Push;
+
+impl Step for Push {
+    /// A push can take as long as the network does, and jj keeps it
+    /// apart from other jj commands by itself.
+    fn needs_repo_lock(&self) -> bool {
+        false
+    }
+
+    fn run(
+        &self,
+        cx: &Context<'_>,
+        op: &OperationRow,
+        before: &Value,
+        locks: &[RawFd],
+    ) -> Result<Value, Failure> {
+        if let Some(done) = self.check(cx, op, before)? {
+            return Ok(done);
+        }
+        let (bookmark, remote) = (
+            plan_text(&op.plan, "bookmark")?,
+            plan_text(&op.plan, "remote")?,
+        );
+        let pattern = format!("exact:{bookmark}");
+        let pushed = cx.outside.jj.run(
+            &op.root_path,
+            &[
+                "--ignore-working-copy",
+                "git",
+                "push",
+                "--remote",
+                &remote,
+                "--bookmark",
+                &pattern,
+            ],
+            locks,
+        );
+        match pushed {
+            Ok(_) => Ok(json!({ "pushed": true })),
+            Err(crate::outside::OutsideError::Failed { stderr, .. }) if refused(&stderr) => {
+                Ok(json!({ "refused": stderr.trim() }))
+            }
+            Err(error) => Err(error.into_failure("push_failed")),
+        }
+    }
+
+    /// Done if the branch on the remote is at the tip, as jj last saw it.
+    fn check(
+        &self,
+        cx: &Context<'_>,
+        op: &OperationRow,
+        _before: &Value,
+    ) -> Result<Option<Value>, Failure> {
+        let (bookmark, remote) = (
+            plan_text(&op.plan, "bookmark")?,
+            plan_text(&op.plan, "remote")?,
+        );
+        let at = bookmark_at(cx, &op.root_path, &bookmark, Some(&remote))?;
+        Ok(
+            (at.as_deref() == Some(plan_text(&op.plan, "tip")?.as_str()))
+                .then(|| json!({ "pushed": true })),
+        )
+    }
+
+    /// A push cannot be taken back, and kiki never deletes a branch on a
+    /// remote. Before the point, nothing was pushed, so there is nothing
+    /// to undo.
+    fn undo(
+        &self,
+        _cx: &Context<'_>,
+        _op: &OperationRow,
+        _before: &Value,
+        _locks: &[RawFd],
+    ) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+/// Whether jj's words say that the remote refused the push, as when its
+/// branch moved since the last fetch, rather than that it could not be
+/// reached.
+fn refused(stderr: &str) -> bool {
+    stderr.contains("unexpectedly moved") || stderr.contains("rejected")
+}
+
+/// Where a bookmark is, locally or on `remote`, as jj sees it now.
+fn bookmark_at(
+    cx: &Context<'_>,
+    root: &Path,
+    bookmark: &str,
+    remote: Option<&str>,
+) -> Result<Option<String>, Failure> {
+    let revset = match remote {
+        Some(remote) => format!(
+            "remote_bookmarks(exact:{}, exact:{})",
+            chain::quote(bookmark),
+            chain::quote(remote)
+        ),
+        None => format!("bookmarks(exact:{})", chain::quote(bookmark)),
+    };
+    Ok(crate::update::commits(cx, root, &revset)?
+        .into_iter()
+        .next())
+}
+
+fn plan_text(plan: &Value, key: &str) -> Result<String, Failure> {
+    plan[key]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| Failure::failed("bad_plan", format!("the push's plan has no {key}")))
+}
+
+/// The saved result of one step of an operation.
+fn step_result(conn: &Connection, operation_id: &str, step: &str) -> Result<Value, Failure> {
+    let text: Option<String> = conn
+        .query_row(
+            "SELECT result FROM operation_steps WHERE operation_id = ?1 AND kind = ?2",
+            params![operation_id, step],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read a step's result"))?
+        .flatten();
+    Ok(text
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null))
+}
+
+fn operation_error(store: &Store, operation_id: &str) -> Result<String, Failure> {
+    let error: Option<String> = store
+        .reader()
+        .query_row(
+            "SELECT error FROM operations WHERE operation_id = ?1",
+            [operation_id],
+            |row| row.get(0),
+        )
+        .map_err(db("read the operation's error"))?;
+    Ok(error.unwrap_or_else(|| "an unknown error".to_string()))
+}
+
+/// `gh` that is missing, signed out, or not answering is an outside tool
+/// that failed, exit code 5 (`09-commands.md#exit-codes`), whatever code
+/// `gh` itself ended with.
+fn gh_failed(error: crate::outside::OutsideError) -> Failure {
+    Failure::outside("gh_failed", error.to_string())
 }

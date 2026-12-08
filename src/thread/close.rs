@@ -1211,8 +1211,10 @@ fn check_caller(store: &Store, row: &view::Row, request: &Request) -> Result<(),
     let Some(agent) = crate::caller::current().agent_thread().map(str::to_string) else {
         return Ok(());
     };
-    crate::caller::require_descendant(store, &row.thread_id, "kk close")?;
+    // `--pr` is owner only, whichever thread it names, so it is checked
+    // first: the agent hears that rule, not a rule about its reach.
     crate::caller::require_owner_flag(request.pr, "--pr")?;
+    crate::caller::require_descendant(store, &row.thread_id, "kk close")?;
     crate::caller::require_owner_flag(request.with_children, "--with-children")?;
     for below in open_descendants(store, &row.thread_id)? {
         if !crate::caller::in_reach(store.reader(), &agent, &below.0)? {

@@ -995,43 +995,69 @@ fn give_back(
     now: i64,
 ) -> Result<(), Failure> {
     store.write(|tx| {
-        let ended = (state == "returned").then_some(now);
-        let changed = tx
-            .execute(
-                "UPDATE arrivals SET state = ?1, reason = ?2, ended_at = ?3
-                 WHERE arrival_id = ?4 AND state = ?5",
-                params![state, reason, ended, arrival.arrival_id, arrival.state],
-            )
-            .map_err(db("send the arrival back"))?;
-        if changed == 0 {
-            return Ok(());
-        }
-        back_to_active(tx, &thread.thread_id, now)?;
-        let note_id = new_id();
-        let text = format!(
-            "[kiki note {note_id}] Your work at {} was sent back and is not arriving: {reason}.",
-            crate::chain::short(&arrival.tip)
-        );
-        crate::note::store_with_id(
+        give_back_in(
             tx,
-            &note_id,
-            &thread.thread_id,
-            "returned",
-            &format!("{}:{state}:{reason}", arrival.arrival_id),
-            &text,
-            now,
-        )?;
-        event(
-            tx,
+            &arrival.arrival_id,
+            &arrival.state,
+            &arrival.tip,
             thread,
-            "kiki",
-            "arrival_returned",
-            "silent",
-            json!({ "arrival_id": arrival.arrival_id, "state": state, "reason": reason }),
+            state,
+            reason,
             now,
-        )?;
-        Ok(())
+        )
+        .map(|_| ())
     })
+}
+
+/// [`give_back`], in the caller's transaction, for an arrival that is
+/// still in `from`. Returns whether it changed anything.
+#[allow(clippy::too_many_arguments)]
+fn give_back_in(
+    tx: &Transaction<'_>,
+    arrival_id: &str,
+    from: &str,
+    tip: &str,
+    thread: &Thread,
+    state: &str,
+    reason: &str,
+    now: i64,
+) -> Result<bool, Failure> {
+    let ended = (state == "returned").then_some(now);
+    let changed = tx
+        .execute(
+            "UPDATE arrivals SET state = ?1, reason = ?2, ended_at = ?3
+             WHERE arrival_id = ?4 AND state = ?5",
+            params![state, reason, ended, arrival_id, from],
+        )
+        .map_err(db("send the arrival back"))?;
+    if changed == 0 {
+        return Ok(false);
+    }
+    back_to_active(tx, &thread.thread_id, now)?;
+    let note_id = new_id();
+    let text = format!(
+        "[kiki note {note_id}] Your work at {} was sent back and is not arriving: {reason}.",
+        crate::chain::short(tip)
+    );
+    crate::note::store_with_id(
+        tx,
+        &note_id,
+        &thread.thread_id,
+        "returned",
+        &format!("{arrival_id}:{state}:{reason}"),
+        &text,
+        now,
+    )?;
+    event(
+        tx,
+        thread,
+        "kiki",
+        "arrival_returned",
+        "silent",
+        json!({ "arrival_id": arrival_id, "state": state, "reason": reason }),
+        now,
+    )?;
+    Ok(true)
 }
 
 /// Approves the tip that waits for the owner. Approving the same tip
