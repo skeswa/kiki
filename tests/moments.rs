@@ -800,6 +800,49 @@ fn an_update_with_no_file_moved_gives_way_to_a_prompt_that_waited_3_seconds() {
 }
 
 #[test]
+fn a_prompt_held_back_by_a_slow_save_goes_in_near_its_time_limit() {
+    let w = quiet_world();
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    let a2 = w.home.finish(&w.auth, "a2.txt", "A2");
+    w.home.kk_in(&w.repo, &["ls"]).expect_ok();
+
+    // The update holds the lock, and its save hangs, so no file moves.
+    let go = w.home.path().join("go-save");
+    w.home.jj_fault(
+        "save",
+        json!({"match": ["status"], "action": "wait", "until": go}),
+    );
+    let update = w.home.drive_in_background(&["update", "tests", &a2]);
+    wait_for("the save to start", Duration::from_secs(10), || {
+        go.with_extension("waiting").exists().then_some(())
+    });
+
+    // Near its 120-second limit, the prompt goes in and is recorded, even
+    // though the lock is still held. A killed hook would record nothing.
+    let mut hook =
+        w.home
+            .agent_hook_in_background(&agent, "UserPromptSubmit", json!({"prompt": "hi"}));
+    hook.wait_for("the prompt to mark itself", || {
+        w.home.rows("SELECT prompt_waiting FROM sessions")[0]["prompt_waiting"].as_i64()
+    });
+    w.home.advance_clock(Duration::from_secs(110));
+    hook.wait_for("the prompt to go in", || {
+        (w.home.rows("SELECT turn FROM sessions")[0]["turn"] == "working").then_some(())
+    });
+    let prompt = hook.finish();
+    prompt.expect_ok();
+    assert!(prompt.stdout.is_empty(), "{}", prompt.stdout);
+
+    // The turn has begun, so the update gives way before it moves files.
+    std::fs::write(&go, "").unwrap();
+    let gave_way = support::finish(update);
+    gave_way.expect_code(4);
+    assert!(gave_way.stderr.contains("gave way"), "{}", gave_way.stderr);
+    assert_eq!(w.state(), "waiting");
+    assert!(!w.tests.workspace.join("a2.txt").exists());
+}
+
+#[test]
 fn a_prompt_waits_while_files_move_and_is_refused_near_its_time_limit() {
     let w = quiet_world();
     let agent = w.home.live_agent(&w.tests, "claude-code");

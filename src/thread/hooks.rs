@@ -506,8 +506,26 @@ fn prompt_may_enter(cx: &Context<'_>, store: &mut Store, live: &Live) -> Result<
             }
         }
         drop(held);
-        if cx.now() >= refuse_at && moving(store, &live.thread_id)? {
-            break Entry::Refused("kiki is moving files, send it again".to_string());
+        // Shortly before the harness would kill this hook, it decides,
+        // whatever holds the lock. A killed hook would record no prompt,
+        // and the agent would then look idle while it works. Only moving
+        // files keep a prompt out. Any other holder, such as `kk done`
+        // running a long check, leaves the files alone, so the prompt goes
+        // in. An update that is still saving then gives way before it
+        // moves anything (`Update::may_start` in `src/update.rs`).
+        if cx.now() >= refuse_at {
+            if moving(store, &live.thread_id)? {
+                break Entry::Refused("kiki is moving files, send it again".to_string());
+            }
+            let now = cx.now();
+            store.write(|tx| {
+                crate::store::set_meta(
+                    tx,
+                    &crate::update::prompt_in_key(&live.thread_id),
+                    &now.to_string(),
+                )
+            })?;
+            break Entry::Enters(Vec::new());
         }
         if !told {
             clock.waiting("prompt", Some(refuse_at));

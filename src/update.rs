@@ -329,7 +329,21 @@ impl OperationKind for Update {
         let gives_way = mark.is_some_and(|mark| {
             now - mark >= moment::PROMPT_GIVE_WAY_MS && now - mark < moment::PROMPT_MARK_LASTS_MS
         });
-        Ok(gives_way.then(|| GAVE_WAY.to_string()))
+        // A prompt that waited until near its time limit went in while this
+        // update held the lock. Its turn has begun, so this update must not
+        // move files now either. It waits for the next safe moment.
+        let prompt_went_in: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM meta m, operations o, sessions s
+                   WHERE m.key = ?2 AND o.operation_id = ?1
+                     AND CAST(m.value AS INTEGER) >= o.created_at
+                     AND s.thread_id = o.thread_id AND s.state IN ('claimed','running')
+                     AND s.turn = 'working')",
+                params![&op.operation_id, prompt_in_key(&op.thread_id)],
+                |row| row.get(0),
+            )
+            .map_err(db("look for a prompt that went in"))?;
+        Ok((gives_way || prompt_went_in).then(|| GAVE_WAY.to_string()))
     }
 
     /// The steps after the save change files, so after a crash they wait
@@ -349,6 +363,12 @@ impl OperationKind for Update {
 }
 
 /// The words in an update's error when it gave way to a prompt.
+/// The meta key that records when a prompt went in near its time limit
+/// while the thread lock was still held: milliseconds since 1970.
+pub fn prompt_in_key(thread_id: &str) -> String {
+    format!("prompt_in.{thread_id}")
+}
+
 pub const GAVE_WAY: &str = "a prompt arrived before any file moved, so the update gave way";
 
 /// Makes the recovery folder a `recovery` trash entry, kept for
