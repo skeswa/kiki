@@ -74,12 +74,18 @@ impl Step for ForgetWorkspace {
     }
 }
 
-/// Deletes a local bookmark, but only if it is still at the commit where
-/// kiki put it. If someone moved it, it is theirs now, and kiki leaves it.
-/// Remote branches are never touched. Already done if it is gone.
+/// Deletes a local bookmark, or moves a kept one onto the kept work, but
+/// only if it is still at the commit where kiki put it. If someone moved
+/// it, it is theirs now, and kiki leaves it. Remote branches are never
+/// touched. Already done if it is gone, or already at the kept work.
 ///
-/// The plan names it as `bookmark` and `bookmark_commit`. A plan with no
-/// bookmark makes this step do nothing.
+/// The plan names the bookmark to delete as `bookmark`, or the one to keep
+/// as `kept_bookmark` with the kept work's newest revision as `tip`, and
+/// where kiki put it as `bookmark_commit`. A close that keeps work keeps
+/// "the revisions and the bookmark"
+/// (`docs/reference/book/03-threads.md#closing-a-thread`), and a bookmark left at
+/// the base would point at none of that work. A plan with no bookmark
+/// makes this step do nothing.
 pub struct DeleteBookmark;
 
 impl Step for DeleteBookmark {
@@ -87,6 +93,8 @@ impl Step for DeleteBookmark {
         Ok(json!({
             "bookmark": op.plan["bookmark"],
             "commit": op.plan["bookmark_commit"],
+            "kept": op.plan["kept_bookmark"],
+            "tip": op.plan["tip"],
         }))
     }
 
@@ -97,6 +105,27 @@ impl Step for DeleteBookmark {
         before: &Value,
         locks: &[RawFd],
     ) -> Result<Value, Failure> {
+        if let (Some(name), Some(tip)) = (before["kept"].as_str(), before["tip"].as_str()) {
+            let pattern = format!("exact:{name}");
+            return match bookmark_target(cx, op, &pattern, locks)? {
+                None => Ok(json!({ "deleted": false, "reason": "gone" })),
+                Some(target) if target == tip => Ok(json!({ "deleted": false, "moved_to": tip })),
+                Some(target) if Some(target.as_str()) != before["commit"].as_str() => {
+                    Ok(json!({ "deleted": false, "reason": "moved", "at": target }))
+                }
+                Some(_) => {
+                    cx.outside
+                        .jj
+                        .run(
+                            &op.root_path,
+                            &["--ignore-working-copy", "bookmark", "set", name, "-r", tip],
+                            locks,
+                        )
+                        .map_err(|error| error.into_failure("jj"))?;
+                    Ok(json!({ "deleted": false, "moved_to": tip }))
+                }
+            };
+        }
         let Some(name) = before["bookmark"].as_str() else {
             return Ok(json!({ "deleted": false, "reason": "no bookmark" }));
         };
@@ -126,6 +155,12 @@ impl Step for DeleteBookmark {
         op: &OperationRow,
         before: &Value,
     ) -> Result<Option<Value>, Failure> {
+        if let (Some(name), Some(tip)) = (before["kept"].as_str(), before["tip"].as_str()) {
+            let at = bookmark_target(cx, op, &format!("exact:{name}"), &[])?;
+            return Ok(
+                (at.as_deref() == Some(tip)).then(|| json!({ "deleted": false, "moved_to": tip }))
+            );
+        }
         let Some(name) = before["bookmark"].as_str() else {
             return Ok(Some(json!({ "deleted": false, "reason": "no bookmark" })));
         };

@@ -133,7 +133,8 @@ pub fn close(
             },
             &settings,
         )?;
-        let shown_again = plan_text(&row, &again.plan, &settings, cx.now());
+        let ending = ending_text(cx, store, &row)?;
+        let shown_again = plan_text(&row, &again.plan, &settings, cx.now(), ending.as_deref());
         if shown_again != question {
             return Err(Failure::new(
                 4,
@@ -283,6 +284,7 @@ fn decide(
                 "jj has several operation heads right now; run kk close again",
             ));
         };
+        tip_not_below(cx, repo, op, row)?;
         chain::read(
             cx,
             &repo.root_path,
@@ -293,7 +295,35 @@ fn decide(
     })();
     held.release_repo();
     let chain = read?;
-    pick(row, &chain, request, settings, cx.now())
+    let ending = ending_text(cx, store, row)?;
+    pick(row, &chain, request, settings, cx.now(), ending.as_deref())
+}
+
+/// What a close will end, for the plan's `end` line, such as
+/// `1 agent, 2 terminals` (`docs/reference/book/09-commands.md#confirmation`).
+/// Rex is asked how many terminals the thread's session has; if it cannot
+/// be asked, only the agents are counted.
+fn ending_text(
+    cx: &Context<'_>,
+    store: &Store,
+    row: &view::Row,
+) -> Result<Option<String>, Failure> {
+    let agents = super::ending::live_runs(cx, store, &row.thread_id)?.len();
+    let terminals = row
+        .rex_session
+        .as_deref()
+        .map_or(0, |session| super::ending::count_terminals(cx, session));
+    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    Ok(match (agents, terminals) {
+        (0, 0) => None,
+        (agents, 0) => Some(plural(agents, "agent")),
+        (0, terminals) => Some(plural(terminals, "terminal")),
+        (agents, terminals) => Some(format!(
+            "{}, {}",
+            plural(agents, "agent"),
+            plural(terminals, "terminal")
+        )),
+    })
 }
 
 /// Picks the row of the close table for a chain that was just read.
@@ -303,6 +333,7 @@ fn pick(
     request: &Request,
     settings: &Settings,
     now: i64,
+    ending: Option<&str>,
 ) -> Result<Decided, Failure> {
     if let Some(why) = &chain.diverged {
         return Err(
@@ -397,7 +428,7 @@ fn pick(
             "the [arrive.trunk] gates are not built yet (Stage 3); pass --keep to keep the work without them",
         ));
     }
-    let question = plan_text(row, &plan, settings, now);
+    let question = plan_text(row, &plan, settings, now, ending);
     Ok(Decided {
         plan,
         question: Some(question),
@@ -405,7 +436,13 @@ fn pick(
 }
 
 /// The plan that the owner reads before a close that keeps work.
-fn plan_text(row: &view::Row, plan: &Plan, settings: &Settings, now: i64) -> String {
+fn plan_text(
+    row: &view::Row,
+    plan: &Plan,
+    settings: &Settings,
+    now: i64,
+    ending: Option<&str>,
+) -> String {
     let until = utc_text(now + i64::from(settings.cleanup.trash_days) * trash::DAY_MS);
     let mut lines = vec![format!(
         "{} has {} finished revision(s) that are not on trunk.",
@@ -427,6 +464,9 @@ fn plan_text(row: &view::Row, plan: &Plan, settings: &Settings, now: i64) -> Str
             .filter_map(|rev| rev["commit"].as_str().map(short))
             .collect();
         lines.push(format!("  keep    unfinished revisions {}", ids.join(", ")));
+    }
+    if let Some(ending) = ending {
+        lines.push(format!("  end     {ending}"));
     }
     lines.push(format!(
         "  trash   {} (until {}), with its ignored files",
@@ -665,9 +705,45 @@ fn check_state(store: &Store, row: &view::Row, _request: &Request) -> Result<(),
         )
         .with_next(format!("kk switch {}", row.slug)));
     }
-    // The tip that seems to go backward (`03-threads.md#finished-revisions`)
-    // needs the remembered tip, which `kk done` keeps from Stage 2 on.
     Ok(())
+}
+
+/// Refuses while the remembered finished tip is still in jj but not below
+/// `@`, as after `jj edit` of an older revision: "a tip that seems to go
+/// backward" (`docs/reference/book/03-threads.md#finished-revisions`).
+/// Closing then would leave that work out of the plan. A tip that was
+/// really abandoned is gone from jj, and does not stop the close.
+///
+/// In this build only a close remembers a tip, so this guards a reopened
+/// thread. `kk done` remembers it too from Stage 2 on.
+fn tip_not_below(cx: &Context<'_>, repo: &Repo, op: &str, row: &view::Row) -> Result<(), Failure> {
+    let Some(tip) = &row.tip_commit else {
+        return Ok(());
+    };
+    let revset = format!("present({tip}) & all() & ~::{}@", row.workspace_name);
+    let output = cx
+        .outside
+        .jj
+        .read_at(
+            &repo.root_path,
+            op,
+            &["log", "--no-graph", "-r", &revset, "-T", "commit_id"],
+        )
+        .map_err(|error| error.into_failure("jj"))?;
+    if output.stdout_text().trim().is_empty() {
+        return Ok(());
+    }
+    Err(Failure::new(
+        4,
+        "tip_above",
+        format!(
+            "the finished tip {} of {} is above @, as after jj edit of an older \
+             revision; closing now would leave it out",
+            short(tip),
+            row.slug
+        ),
+    )
+    .with_next(format!("jj new {}", short(tip))))
 }
 
 /// The names of child threads that have a live harness.

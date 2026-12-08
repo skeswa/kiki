@@ -14,7 +14,8 @@
 //! 4. `forget_workspace`: `jj workspace forget`.
 //! 5. `rename_to_trash`: rename the folder into the trash.
 //! 6. `delete_bookmark`: delete the local bookmark, if the work arrived or
-//!    there never was any, and only if it is still where kiki put it.
+//!    there never was any, or move a kept bookmark onto the kept work.
+//!    Either only if it is still where kiki put it.
 //!
 //! Then the thread is `closed`. Its row and its harness session id stay,
 //! so `kk reopen` can bring it back.
@@ -128,6 +129,20 @@ pub fn begin(
     let Some((repo_id, workspace_name, workspace_path, bookmark, bookmark_commit)) = row else {
         return Ok(None);
     };
+    // Another operation on the thread may have begun since the caller
+    // looked. Checked again here, in the same transaction that writes this
+    // one, so two can never both begin.
+    let busy: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM operations WHERE thread_id = ?1
+               AND state IN ('running','undoing','stuck'))",
+            [thread_id],
+            |found| found.get(0),
+        )
+        .map_err(db("look for a running operation"))?;
+    if busy {
+        return Ok(None);
+    }
     let changed = tx
         .execute(
             "UPDATE threads SET lifecycle = 'closing', touched_at = ?1
@@ -220,14 +235,31 @@ impl OperationKind for Cleanup {
             .optional()
             .map_err(db("read the bookmark step"))?
             .unwrap_or(false);
+        let moved_to: Option<String> = tx
+            .query_row(
+                "SELECT json_extract(result, '$.moved_to') FROM operation_steps
+                 WHERE operation_id = ?1 AND kind = 'delete_bookmark'",
+                [&op.operation_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db("read the bookmark step"))?
+            .flatten();
         let changed = tx
             .execute(
                 "UPDATE threads SET lifecycle = 'closed', closed_at = ?1,
                    tip_commit = COALESCE(?2, tip_commit), rex_session = NULL,
                    bookmark = CASE WHEN ?3 THEN NULL ELSE bookmark END,
-                   bookmark_commit = CASE WHEN ?3 THEN NULL ELSE bookmark_commit END
+                   bookmark_commit = CASE WHEN ?3 THEN NULL
+                     ELSE COALESCE(?5, bookmark_commit) END
                  WHERE thread_id = ?4 AND lifecycle = 'closing'",
-                params![now, op.plan["tip"].as_str(), deleted, op.thread_id],
+                params![
+                    now,
+                    op.plan["tip"].as_str(),
+                    deleted,
+                    op.thread_id,
+                    moved_to
+                ],
             )
             .map_err(db("close a thread"))?;
         if changed == 1 {
@@ -403,6 +435,18 @@ impl Step for RecordFolder {
         let folder = folder(op)?;
         let tracked = tracked_files(cx, &folder, locks)?;
         let record = trash::record(&folder, Some(&tracked));
+        // The record counts every file jj does not track as ignored. A file
+        // written after the snapshot is not tracked either, but it is not
+        // ignored: it is a late edit. So save once more; a file like that
+        // changes the head, and the close stops.
+        let again = saved_head(cx, op, locks)?;
+        if again != head {
+            return Err(Failure::new(
+                4,
+                "late_edit",
+                "late edit: the folder changed while kiki recorded it; the thread is active again",
+            ));
+        }
         let entry_id = text(&op.plan, "entry_id")?;
         let mut store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
         let now = cx.now();

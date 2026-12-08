@@ -371,6 +371,20 @@ fn descendants(cx: &Context<'_>, pid: i32, found: &mut HashSet<ProcessId>) {
     }
 }
 
+/// How many terminals the Rex session `session` has, or 0 if Rex cannot
+/// be asked.
+pub fn count_terminals(cx: &Context<'_>, session: &str) -> usize {
+    let socket = rex_server::spec(&cx.state_dir).socket;
+    let Ok(mut connection) = cx.outside.rex.connect(&socket, CALL_WAIT) else {
+        return 0;
+    };
+    connection
+        .call("session.list_blocks", json!({ "session_id": session }))
+        .ok()
+        .and_then(|blocks| blocks["blocks"].as_array().map(Vec::len))
+        .unwrap_or(0)
+}
+
 /// The program of each terminal in a Rex session, by process number.
 fn terminal_programs(
     connection: &mut dyn crate::outside::rex::RexConnection,

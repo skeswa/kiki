@@ -154,6 +154,7 @@ fn finished_work_on_trunk_is_kept_after_the_owner_says_yes() {
     let screen = terminal.wait_for("Close it?");
     assert!(screen.contains(&tip[..8]), "{screen}");
     assert!(screen.contains("bookmark login"), "{screen}");
+    assert!(screen.contains("  end     1 agent, 1 terminal"), "{screen}");
     terminal.type_line("y");
     let run = terminal.finish();
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -168,7 +169,12 @@ fn finished_work_on_trunk_is_kept_after_the_owner_says_yes() {
     assert_eq!(row["lifecycle"], "closed");
     assert_eq!(row["tip_commit"], json!(tip));
     assert!(w.commit_exists(&tip));
-    assert!(w.bookmarks().contains("login "), "{}", w.bookmarks());
+    // The kept bookmark now points at the kept work, not at the base.
+    assert!(
+        w.bookmarks().contains(&format!("login {tip}")),
+        "{}",
+        w.bookmarks()
+    );
     assert!(!w.folder("login").exists());
 }
 
@@ -182,6 +188,38 @@ fn keep_closes_finished_work_without_asking() {
     assert_eq!(run.json()["how"], "kept");
     assert_eq!(run.json()["kept"], json!([tip]));
     assert_eq!(run.json()["bookmark"], "login");
+    assert!(
+        w.bookmarks().contains(&format!("login {tip}")),
+        "{}",
+        w.bookmarks()
+    );
+    assert_eq!(w.thread("login")["bookmark_commit"], json!(tip));
+}
+
+#[test]
+fn a_kept_bookmark_that_someone_moved_is_left_where_they_put_it() {
+    let w = world();
+    w.new_thread("login");
+    let tip = w.finish_revision("login", "src/login.txt", "login page\n");
+    let trunk = w.home.jj(
+        &w.repo,
+        &["log", "--no-graph", "-r", "main", "-T", "commit_id"],
+    );
+    w.home.jj(
+        &w.repo,
+        &[
+            "bookmark",
+            "set",
+            "login",
+            "-r",
+            "root()",
+            "--allow-backwards",
+        ],
+    );
+    w.kk(&["close", "login", "--keep", "--json"]).expect_ok();
+    let listed = w.bookmarks();
+    assert!(!listed.contains(&format!("login {tip}")), "{listed}");
+    assert!(!listed.contains(&format!("login {trunk}")), "{listed}");
 }
 
 #[test]
@@ -462,4 +500,55 @@ fn a_renamed_bookmark_rex_label_or_folder_is_still_the_same_thread() {
         w.kk(&["status", "login", "--json"]).json()["problems"],
         json!([])
     );
+}
+
+/// "A tip that seems to go backward": after `jj edit` of an older
+/// revision, the remembered finished tip is above `@`, and close refuses.
+#[test]
+fn close_refuses_while_the_remembered_tip_is_above_at() {
+    let w = world();
+    w.new_thread("login");
+    let first = w.finish_revision("login", "src/one.txt", "one\n");
+    let tip = w.finish_revision("login", "src/two.txt", "two\n");
+    w.kk(&["close", "login", "--keep", "--json"]).expect_ok();
+    w.kk(&["reopen", "login"]).expect_ok();
+    // The reopened agent's first turn ends before the close.
+    wait_for("the agent's turn to end", SOON, || {
+        w.live_sessions("login")
+            .first()
+            .filter(|run| run["turn"] == "finished")
+            .cloned()
+    });
+
+    w.home.jj(&w.folder("login"), &["edit", &first]);
+    let run = w.kk(&["close", "login", "--keep", "--json"]);
+    run.expect_code(4);
+    assert_eq!(run.json()["error"]["reason"], "tip_above");
+    assert_eq!(w.thread("login")["lifecycle"], "active");
+
+    // Back on top of it, the close goes on.
+    w.home.jj(&w.folder("login"), &["new", &tip]);
+    w.kk(&["close", "login", "--keep", "--json"]).expect_ok();
+    assert_eq!(w.thread("login")["lifecycle"], "closed");
+}
+
+/// A file written after the last snapshot but before the folder is
+/// recorded is not ignored, so it must not be recorded as ignored: it is a
+/// late edit, and the close stops.
+#[test]
+fn a_file_written_while_the_folder_is_recorded_is_a_late_edit() {
+    let w = world();
+    w.new_thread("login");
+    let late = w.folder("login").join("src/late.txt");
+    w.home.jj_fault(
+        "late",
+        json!({"match": ["file", "list"], "action": "write", "when": "before",
+               "path": late, "text": "late\n"}),
+    );
+    let run = w.kk(&["close", "login", "--json"]);
+    run.expect_code(4);
+    assert_eq!(run.json()["error"]["reason"], "late_edit", "{}", run.stdout);
+    assert_eq!(w.thread("login")["lifecycle"], "active");
+    assert_eq!(read(&late), "late\n");
+    assert!(w.trash().is_empty() || w.trash()[0]["state"] != "held");
 }
