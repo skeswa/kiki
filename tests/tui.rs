@@ -650,20 +650,19 @@ fn s_n_and_tab_act_like_kk_restart_kk_new_base_and_the_attention_list() {
         restarted.contains(" restarted login under account default"),
         "{restarted}"
     );
-    assert_eq!(home.harness_starts().len(), starts + 1);
+    // ...and `N` below starts one more, for the new child.
+    assert_eq!(home.harness_starts().len(), starts + 2);
     let direct = home.kk_in(&repo, &["restart", "login"]);
     assert_eq!(
         direct.stdout.trim(),
         "restarted login under account default"
     );
 
-    // `N` asks for `kk new kid --base login`, and gets the same refusal.
-    let direct = home.kk_in(&repo, &["new", "kid", "--base", "login"]);
-    direct.expect_code(4);
-    for line in direct.stderr.lines() {
-        assert!(child.contains(line.trim()), "{line}\n{child}");
-    }
-    assert!(child.contains("╭ new thread on login"), "{child}");
+    // `N` runs `kk new kid --base login`: a child of login, drawn under it.
+    let kid = home.rows("SELECT parent_id FROM threads WHERE slug = 'kid'");
+    let login = home.rows("SELECT thread_id FROM threads WHERE slug = 'login'");
+    assert_eq!(kid[0]["parent_id"], login[0]["thread_id"]);
+    assert!(line_of(child, "kid").contains("└─ kid"), "{child}");
 
     // Tab moves the keys to the attention list; the details follow, and
     // `f` repairs that line's thread, as `kk repair stuck` does.
@@ -678,7 +677,8 @@ fn s_n_and_tab_act_like_kk_restart_kk_new_base_and_the_attention_list() {
         repaired.contains(&format!(" {}", direct.stdout.trim())),
         "{repaired}"
     );
-    assert!(line_of(back, "login").starts_with(" >"), "{back}");
+    // The new child stayed selected in the tree.
+    assert!(line_of(back, "kid").starts_with(" >"), "{back}");
 }
 
 #[test]

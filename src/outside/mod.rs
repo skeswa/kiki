@@ -444,6 +444,21 @@ pub fn run_program(
     })
 }
 
+/// Runs one of your own commands, such as `[done] check`, with `sh -c` in
+/// `dir`, and stops it after `limit`
+/// (`docs/reference/book/11-configuration.md#finishing-and-updating`).
+///
+/// Tests use the real `sh` too: a shell command shows every case a test
+/// needs, a pass, a failure, or one that runs too long, on demand.
+pub fn run_shell(
+    command: &str,
+    dir: &Path,
+    limit: Duration,
+) -> Result<ProgramOutput, OutsideError> {
+    let call = ProgramCall::new("/bin/sh").arg("-c").arg(command).cwd(dir);
+    run_program(&call, None, Some(limit))
+}
+
 /// Runs a program in this terminal and waits for it to end. It reads what
 /// you type and writes to the screen directly, so kiki sees none of it.
 /// `kk account login` runs the harness's own sign-in this way.

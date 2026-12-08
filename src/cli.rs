@@ -20,6 +20,7 @@ use crate::store::Store;
 mod account;
 pub(crate) mod confirm;
 pub(crate) mod events;
+mod finish;
 pub(crate) mod lifecycle;
 mod repo;
 mod settings;
@@ -52,8 +53,8 @@ enum Command {
         /// The agent's first prompt.
         #[arg(short = 'm', long = "message")]
         message: Option<String>,
-        /// What the thread starts on: `trunk`, or a thread. Only `trunk`
-        /// works in this build.
+        /// What the thread sits on: `trunk`, or a thread's name or id. The
+        /// default is the current thread, or trunk when there is none.
         #[arg(long)]
         base: Option<String>,
         /// Keep the thread from cleanup.
@@ -109,6 +110,29 @@ enum Command {
         /// Keep printing new events as they happen.
         #[arg(long)]
         follow: bool,
+    },
+
+    /// Finish the working revision: commit it with a description and move
+    /// the thread's bookmark to it.
+    Done {
+        /// What the revision does, and why.
+        #[arg(short = 'm', long = "message")]
+        message: String,
+        /// A thread's name or id. The default is the current thread.
+        thread: Option<String>,
+    },
+
+    /// Bring the thread up to date with its base now.
+    Sync {
+        /// A thread's name or id. The default is the current thread.
+        thread: Option<String>,
+    },
+
+    /// Make a child stop following its parent. Its base becomes the trunk
+    /// commit beneath it, and it keeps all its revisions.
+    Detach {
+        /// A thread's name or id.
+        thread: String,
     },
 
     /// Show a thread's terminals in Rex.app, opening the app if needed.
@@ -390,6 +414,11 @@ pub fn run(outside: Outside) -> ExitCode {
             since,
             follow,
         }) => events::events(&outside, cli.json, thread.as_deref(), since, follow),
+        Some(Command::Done { message, thread }) => {
+            finish::done(&outside, thread.as_deref(), &message)
+        }
+        Some(Command::Sync { thread }) => finish::sync(&outside, thread.as_deref()),
+        Some(Command::Detach { thread }) => finish::detach(&outside, Some(&thread)),
         Some(Command::Switch { thread }) => switch::switch(&outside, thread.as_deref()),
         Some(Command::Close {
             thread,

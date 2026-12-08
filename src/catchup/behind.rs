@@ -1,0 +1,232 @@
+//! Notices when a child thread is `behind` its parent, and writes the
+//! waiting base update for it. See
+//! `docs/reference/book/05-cascade.md#what-starts-an-update` and
+//! `docs/reference/book/13-architecture/schema.md#base_updates`.
+//!
+//! A child sits on its parent's finished tip. When the parent finishes
+//! another revision, the child should move up onto it. Catch-up only
+//! writes down that a move is due: one `waiting` row in `base_updates`.
+//! The update module runs it later, at a safe moment, and owns every state
+//! after `waiting`. The two meet only in that table.
+//!
+//! Like a ticket in a queue, each thread holds at most one waiting row. A
+//! newer target only changes the ticket's `to_commit`, so a parent that
+//! finishes three revisions moves its child once, straight to the third
+//! (`05-cascade.md#waiting-updates-merge`). Once an update has started,
+//! its target is fixed, and a later change makes a second, waiting row.
+//!
+//! Only updates that come from a parent thread are written here. Trunk
+//! updates for root threads wait for landing detection, which must run
+//! first (`05-cascade.md#what-starts-an-update`); issue #38 leaves them to
+//! that work.
+
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::json;
+
+use crate::chain::Chains;
+use crate::failure::Failure;
+use crate::store::{Event, new_id, record_event};
+
+/// What one child needs, worked out from the chains.
+#[derive(Debug, PartialEq, Eq)]
+struct Due {
+    /// `move` or `rewritten`.
+    shape: &'static str,
+    to: String,
+}
+
+/// Writes, changes, or drops the waiting update of each child thread in
+/// the repo `repo_id`, from the chains catch-up just saved. It runs inside
+/// catch-up's own transaction, so each change gets one event however many
+/// callers noticed it.
+pub(crate) fn record(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    now: i64,
+    chains: &Chains,
+) -> Result<(), Failure> {
+    let children: Vec<(String, String, String)> = {
+        let mut statement = tx
+            .prepare(
+                "SELECT thread_id, parent_id, synced_base FROM threads
+                 WHERE repo_id = ?1 AND parent_id IS NOT NULL
+                   AND lifecycle IN ('active','proposed')
+                 ORDER BY created_at, thread_id",
+            )
+            .map_err(db("list the child threads"))?;
+        statement
+            .query_map([repo_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(db("list the child threads"))?
+            .collect::<Result<_, _>>()
+            .map_err(db("list the child threads"))?
+    };
+    for (thread_id, parent_id, synced_base) in children {
+        let (Some(child), Some(parent)) = (chains.get(&thread_id), chains.get(&parent_id)) else {
+            continue;
+        };
+        // A diverged chain cannot be read safely, so kiki waits for
+        // `kk repair` (`05-cascade.md#what-starts-an-update`). A parent
+        // whose remembered tip is above its `@`, as after `jj edit`, keeps
+        // its children where they are (`03-threads.md#finished-revisions`).
+        if child.diverged.is_some() || parent.diverged.is_some() || parent.tip_above {
+            continue;
+        }
+        // With nothing finished, the parent's finished tip is its own base:
+        // the commit its lowest revision sits on.
+        let (Some(target), Some(on)) = (
+            parent.tip.as_ref().or(parent.sits_on.as_ref()),
+            &child.sits_on,
+        ) else {
+            continue;
+        };
+        // A child that sits above its parent's finished tip, as when a
+        // revision beneath it now has a conflict, waits until the parent
+        // fixes it (`05-cascade.md#a-conflict-in-the-middle`). Moving it down
+        // would take work out from under it.
+        let tip_at = parent
+            .revisions
+            .iter()
+            .position(|revision| revision.commit == *target)
+            .unwrap_or(parent.revisions.len());
+        if parent
+            .revisions
+            .iter()
+            .position(|revision| revision.commit == *on)
+            .is_some_and(|at| at < tip_at)
+        {
+            continue;
+        }
+        let due = if on != target {
+            // The parent finished more: move the child's revisions up.
+            Some(Due {
+                shape: "move",
+                to: target.clone(),
+            })
+        } else if *on != synced_base {
+            // jj already rebuilt the child on a rewritten base, but its
+            // folder still holds the old files: the workspace is stale.
+            Some(Due {
+                shape: "rewritten",
+                to: on.clone(),
+            })
+        } else {
+            None
+        };
+        settle(tx, repo_id, &thread_id, &synced_base, due, now)?;
+    }
+    Ok(())
+}
+
+/// Makes the thread's waiting row match `due`.
+fn settle(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    thread_id: &str,
+    synced_base: &str,
+    due: Option<Due>,
+    now: i64,
+) -> Result<(), Failure> {
+    let started: Option<String> = tx
+        .query_row(
+            "SELECT to_commit FROM base_updates
+             WHERE thread_id = ?1 AND state IN ('updating','recovery')",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read a started update"))?;
+    let waiting: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT update_id, shape, to_commit FROM base_updates
+             WHERE thread_id = ?1 AND state = 'waiting'",
+            [thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(db("read a waiting update"))?;
+    // An update that has started already goes to this target, so nothing
+    // more is due.
+    let due = due.filter(|due| started.as_deref() != Some(due.to.as_str()));
+    let event = |kind: &str, detail| {
+        record_event(
+            tx,
+            &Event {
+                at: now,
+                repo_id: Some(repo_id),
+                thread_id: Some(thread_id),
+                actor: "kiki",
+                kind,
+                level: "silent",
+                detail,
+            },
+        )
+    };
+    match (due, waiting) {
+        (None, None) => {}
+        // The base went back to where the child sits, as after the parent
+        // abandoned its newest revision. A waiting row has touched no
+        // file, so it is safe to drop.
+        (None, Some((update_id, _, to))) => {
+            tx.execute(
+                "DELETE FROM base_updates WHERE update_id = ?1 AND state = 'waiting'",
+                [&update_id],
+            )
+            .map_err(db("drop a waiting update"))?;
+            event(
+                "update_dropped",
+                json!({ "update_id": update_id, "to": to }),
+            )?;
+        }
+        (Some(due), None) => {
+            // While one update runs, the next starts where it ends.
+            let from = started.unwrap_or_else(|| synced_base.to_string());
+            let update_id = new_id();
+            tx.execute(
+                "INSERT INTO base_updates (update_id, thread_id, shape, from_commit, to_commit,
+                   state, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'waiting', ?6)",
+                params![update_id, thread_id, due.shape, from, due.to, now],
+            )
+            .map_err(db("write a waiting update"))?;
+            event(
+                "update_waiting",
+                json!({
+                    "update_id": update_id,
+                    "shape": due.shape,
+                    "from": from,
+                    "to": due.to,
+                }),
+            )?;
+        }
+        (Some(due), Some((update_id, shape, to))) => {
+            if shape == due.shape && to == due.to {
+                return Ok(());
+            }
+            tx.execute(
+                "UPDATE base_updates SET shape = ?1, to_commit = ?2
+                 WHERE update_id = ?3 AND state = 'waiting'",
+                params![due.shape, due.to, update_id],
+            )
+            .map_err(db("change a waiting update"))?;
+            event(
+                "update_retargeted",
+                json!({
+                    "update_id": update_id,
+                    "shape": due.shape,
+                    "from": to,
+                    "to": due.to,
+                }),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn db(step: &'static str) -> impl Fn(rusqlite::Error) -> Failure {
+    move |error| {
+        Failure::failed(
+            "database",
+            format!("the state database failed to {step}: {error}"),
+        )
+    }
+}

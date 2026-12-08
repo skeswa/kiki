@@ -612,6 +612,67 @@ impl Home {
         }
     }
 
+    /// Adds thread `slug` as a child of `parent`, as `kk new --base
+    /// <parent>` leaves it, but with no agent: a jj workspace on the
+    /// commit `at`, which should be the parent's finished tip, and an
+    /// `active` row whose `parent_id` is the parent.
+    pub fn add_child(
+        &self,
+        repo: &Path,
+        repo_id: &str,
+        slug: &str,
+        parent: &Thread,
+        at: &str,
+    ) -> Thread {
+        let name = format!(
+            "{}-kiki-{slug}",
+            repo.file_name().unwrap().to_string_lossy()
+        );
+        let folder = self.path().join(&name);
+        self.jj(
+            repo,
+            &[
+                "workspace",
+                "add",
+                "--name",
+                &name,
+                "-r",
+                at,
+                folder.to_str().unwrap(),
+            ],
+        );
+        let workspace = std::fs::canonicalize(&folder).unwrap();
+        let change = self.jj(repo, &["log", "-r", at, "--no-graph", "-T", "change_id"]);
+        let id = kiki::store::new_id();
+        let now = self.now_ms();
+        self.write_db(|tx| {
+            tx.execute(
+                "INSERT INTO threads (thread_id, repo_id, slug, lifecycle, parent_id, mode,
+                   permissions, harness, workspace_name, workspace_path, synced_base,
+                   base_change, touched_at, created_at)
+                 VALUES (?1, ?2, ?3, 'active', ?4, 'autonomous', 'reviewed', 'claude-code',
+                   ?5, ?6, ?7, ?8, ?9, ?9)",
+                rusqlite::params![
+                    id,
+                    repo_id,
+                    slug,
+                    parent.id,
+                    name,
+                    workspace.to_str().unwrap(),
+                    at,
+                    change.trim(),
+                    now
+                ],
+            )
+            .unwrap();
+        });
+        Thread {
+            id,
+            slug: slug.to_string(),
+            workspace,
+        }
+    }
+
     /// Gives a thread made by [`Home::add_thread`] its bookmark, as
     /// `kk new` does: one named like the thread, on trunk, and recorded as
     /// where kiki put it.

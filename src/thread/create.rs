@@ -23,8 +23,12 @@
 //! catch-up away instead: until it passes, catch-up leaves the operation
 //! to `kk new`.
 //!
-//! Only root threads, on trunk, are built. A thread on another thread
-//! comes with Stage 2 (`docs/reference/book/15-build-sequencing.md`).
+//! A thread sits on trunk, or on a parent thread's finished tip
+//! (`docs/reference/book/03-threads.md#parents-and-bases`). For a parent,
+//! kiki first saves the parent's folder with jj (a snapshot), so that it
+//! sees the parent's newest edits. Then it refuses if the parent has
+//! unfinished work and nothing finished, and otherwise says how many
+//! unfinished files the child starts without.
 
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
@@ -33,7 +37,8 @@ use std::time::{Duration, Instant};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
-use super::{accounts, launch, rex_server, view, which};
+use super::done::take;
+use super::{accounts, launch, rex_server, unsaved, view, which};
 use crate::caller;
 use crate::catchup::{self, Repo};
 use crate::config::{self, Mode, Settings};
@@ -77,6 +82,27 @@ pub struct Created {
     pub repo: Repo,
     /// Problems that did not stop it, such as a Rex warning.
     pub warnings: Vec<String>,
+    /// The parent thread's name, or `None` on trunk.
+    pub parent: Option<String>,
+    /// Facts the person should read, such as the parent's unfinished
+    /// files that the new thread starts without.
+    pub notes: Vec<String>,
+}
+
+/// What a new thread sits on, before anything is made.
+enum Choice {
+    Trunk,
+    /// A parent thread's row.
+    Thread(Box<view::Row>),
+}
+
+/// A parent thread's finished tip, read just now.
+struct ParentBase {
+    row: view::Row,
+    commit: String,
+    change: String,
+    /// Files of unfinished work that the new thread starts without.
+    unfinished: usize,
 }
 
 /// Creates a thread and starts its agent, as `kk new` does. `cwd` is the
@@ -99,16 +125,30 @@ pub fn create(
         )
         .with_next("kk init")
     })?;
-    check_base(store, cwd, request)?;
+    let choice = choose_base(store, cwd, request)?;
     let settings = config::Config::load()?.settings(Some(&repo.root_path));
+    let parent_row = match &choice {
+        Choice::Thread(row) => Some(row.as_ref()),
+        Choice::Trunk => None,
+    };
 
     let harness = match &request.harness {
         Some(name) => HarnessKind::parse(name)
             .ok_or_else(|| Failure::new(2, "bad_harness", format!("there is no harness {name}")))?,
         None => settings.defaults.harness,
     };
+    // A child starts with its parent's mode and permission setting, and
+    // is never wider (`docs/reference/book/09-commands.md#kk-new`).
+    let parent_mode = parent_row.map(|row| {
+        if row.mode == "guarded" {
+            Mode::Guarded
+        } else {
+            Mode::Autonomous
+        }
+    });
+    let parent_permissions = parent_row.and_then(|row| Permissions::parse(&row.permissions));
     let mode = match request.mode.as_deref() {
-        None => settings.defaults.mode,
+        None => parent_mode.unwrap_or(settings.defaults.mode),
         Some("autonomous") => Mode::Autonomous,
         Some("guarded") => Mode::Guarded,
         Some(other) => {
@@ -120,7 +160,7 @@ pub fn create(
         }
     };
     let permissions = match &request.permissions {
-        None => settings.defaults.permissions_for(mode),
+        None => parent_permissions.unwrap_or_else(|| settings.defaults.permissions_for(mode)),
         Some(name) => Permissions::parse(name).ok_or_else(|| {
             Failure::new(
                 2,
@@ -129,6 +169,10 @@ pub fn create(
             )
         })?,
     };
+
+    if let Some(parent) = parent_row {
+        check_not_wider(parent, mode, permissions)?;
+    }
 
     let name = match &request.name {
         Some(name) => {
@@ -140,19 +184,42 @@ pub fn create(
     check_name_free(cx, store, &repo, &name)?;
     check_cap(store, &repo, &settings, request.over_limit)?;
 
-    // The base: trunk, as catch-up last saw it.
-    let seen = catchup::seen(store, &repo.repo_id)?;
-    let (Some(base), Some(op)) = (seen.trunk.clone(), seen.op_heads.first().cloned()) else {
-        return Err(Failure::new(
-            4,
-            "no_trunk",
-            format!(
-                "kiki cannot read trunk in {}; check that `jj log -r 'trunk()'` shows a commit",
-                repo.root_path.display()
-            ),
-        ));
+    // The base: trunk, as catch-up last saw it, or the parent's finished
+    // tip, read just now.
+    let mut notes = Vec::new();
+    let (base, base_change, parent) = match choice {
+        Choice::Trunk => {
+            let seen = catchup::seen(store, &repo.repo_id)?;
+            let (Some(base), Some(op)) = (seen.trunk.clone(), seen.op_heads.first().cloned())
+            else {
+                return Err(Failure::new(
+                    4,
+                    "no_trunk",
+                    format!(
+                        "kiki cannot read trunk in {}; check that `jj log -r 'trunk()'` shows a commit",
+                        repo.root_path.display()
+                    ),
+                ));
+            };
+            let base_change = change_of(cx, &repo.root_path, &op, &base)?;
+            (base, base_change, None)
+        }
+        Choice::Thread(row) => {
+            let found = parent_base(cx, store, &repo, *row)?;
+            if found.unfinished > 0 {
+                notes.push(format!(
+                    "{} has {}; {name} starts without them",
+                    found.row.slug,
+                    if found.unfinished == 1 {
+                        "1 unfinished file".to_string()
+                    } else {
+                        format!("{} unfinished files", found.unfinished)
+                    }
+                ));
+            }
+            (found.commit, found.change, Some(found.row))
+        }
     };
-    let base_change = change_of(cx, &repo.root_path, &op, &base)?;
 
     // Outside programs, before anything is made: the harness, an account
     // that is signed in, and the Rex server.
@@ -194,9 +261,9 @@ pub fn create(
         let inserted = tx.execute(
             "INSERT INTO threads (thread_id, repo_id, slug, lifecycle, created_by, mode,
                permissions, harness, pinned, workspace_name, workspace_path, bookmark,
-               synced_base, base_change, touched_at, created_at)
+               synced_base, base_change, touched_at, created_at, parent_id)
              VALUES (?1, ?2, ?3, 'creating', ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12,
-               ?13, ?13)",
+               ?13, ?13, ?14)",
             params![
                 thread_id,
                 repo.repo_id,
@@ -214,7 +281,8 @@ pub fn create(
                 workspace.to_string_lossy(),
                 base,
                 base_change,
-                now
+                now,
+                parent.as_ref().map(|row| row.thread_id.clone()),
             ],
         );
         match inserted {
@@ -250,6 +318,8 @@ pub fn create(
             thread_id,
             repo,
             warnings,
+            parent: parent.map(|row| row.slug),
+            notes,
         }),
         Outcome::Undone | Outcome::Stuck => {
             let error: Option<String> = store
@@ -325,27 +395,166 @@ fn check_agent(store: &Store, request: &Request) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Only trunk can be a base in this build. The default base is the
-/// current thread, so inside one `--base trunk` is needed for now.
-fn check_base(store: &Store, cwd: &Path, request: &Request) -> Result<(), Failure> {
-    let on_thread = match request.base.as_deref() {
-        Some("trunk") => false,
-        Some(other) => {
-            which::one(store, Some(other), cwd, "--base")?;
-            true
-        }
-        None => matches!(which::resolve(store, None, cwd)?, which::Meant::Thread(_)),
+/// Works out what the new thread sits on: `--base trunk`, `--base
+/// <thread>`, or by default the current thread, or trunk when there is
+/// none (`docs/reference/book/03-threads.md#creating-a-thread`).
+///
+/// An agent's new thread must sit on its own thread, or on one that it,
+/// or an agent below it, created
+/// (`docs/reference/book/04-authority.md#what-an-agent-may-do`).
+fn choose_base(store: &Store, cwd: &Path, request: &Request) -> Result<Choice, Failure> {
+    let thread_id = match request.base.as_deref() {
+        Some("trunk") => return Ok(Choice::Trunk),
+        Some(other) => which::one(store, Some(other), cwd, "--base")?,
+        None => match which::resolve(store, None, cwd)? {
+            which::Meant::Thread(id) => id,
+            _ => return Ok(Choice::Trunk),
+        },
     };
-    if on_thread {
-        // Child threads come with base updates, in Stage 2.
+    let row = view::row(store.reader(), &thread_id)?
+        .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
+    if !matches!(row.lifecycle.as_str(), "active" | "proposed") {
         return Err(Failure::new(
             4,
-            "children_not_built",
-            "a thread on another thread is not built yet; start one on trunk",
+            "base_not_open",
+            format!(
+                "{} is {}, so a new thread cannot sit on it",
+                row.slug, row.lifecycle
+            ),
         )
-        .with_next("kk new --base trunk"));
+        .with_next("kk ls"));
+    }
+    if caller::is_agent() {
+        let own = std::env::var("KIKI_THREAD").unwrap_or_default();
+        if row.thread_id != own && !super::close::in_reach(store, &own, &row.thread_id)? {
+            return Err(Failure::new(
+                3,
+                "not_in_reach",
+                format!(
+                    "{} is not this agent's thread, nor one that it or an agent below it created",
+                    row.slug
+                ),
+            ));
+        }
+    }
+    Ok(Choice::Thread(Box::new(row)))
+}
+
+/// Refuses a child that would be wider than its parent: `autonomous`
+/// under a `guarded` parent, or a looser permission setting.
+fn check_not_wider(
+    parent: &view::Row,
+    mode: Mode,
+    permissions: Permissions,
+) -> Result<(), Failure> {
+    let rank = |setting: Permissions| match setting {
+        Permissions::Ask => 0,
+        Permissions::Reviewed => 1,
+        Permissions::Unchecked => 2,
+    };
+    let wider_mode = mode == Mode::Autonomous && parent.mode == "guarded";
+    let wider_permissions = Permissions::parse(&parent.permissions)
+        .is_some_and(|parent| rank(permissions) > rank(parent));
+    if wider_mode || wider_permissions {
+        return Err(Failure::new(
+            4,
+            "wider_than_parent",
+            format!(
+                "a child can never be wider than its parent; {} is {} with {}",
+                parent.slug, parent.mode, parent.permissions
+            ),
+        ));
     }
     Ok(())
+}
+
+/// Reads the parent's finished tip, after a snapshot of its folder, so
+/// that edits on disk count as the unfinished work they are.
+///
+/// It refuses with code 4 when the parent has unfinished work and nothing
+/// finished, and names `kk done`. A child never sits on unfinished work
+/// (`docs/reference/book/03-threads.md#the-working-revision`).
+fn parent_base(
+    cx: &Context<'_>,
+    store: &mut Store,
+    repo: &Repo,
+    row: view::Row,
+) -> Result<ParentBase, Failure> {
+    let depth = operations::depth(store, &row.thread_id)?;
+    let mut held = Held::new(&cx.locks);
+    take(held.thread(&row.thread_id, depth, COMMAND_WAIT))?;
+    take(held.repo(&repo.repo_id, COMMAND_WAIT))?;
+    // A stale folder cannot be saved. Then kiki uses what it last saw,
+    // which is still true of jj's revisions.
+    let unsaved_files = match unsaved::snapshot(cx, &row.workspace, &held.fds()) {
+        Ok(found) => {
+            let now = cx.now();
+            store.write(|tx| unsaved::record(tx, &row.thread_id, &found.paths, now))?;
+            found.paths
+        }
+        Err(_) => row.unsaved.clone(),
+    };
+    let heads = jj::list_op_heads(&repo.op_heads_path)
+        .map_err(|problem| Failure::outside("jj_unreadable", problem))?;
+    let [op] = heads.as_slice() else {
+        return Err(Failure::new(
+            6,
+            "several_heads",
+            "jj has several operation heads right now; run the command again",
+        ));
+    };
+    let chain = crate::chain::read_thread(cx, store.reader(), &repo.root_path, op, &row.thread_id)?
+        .ok_or_else(|| {
+            Failure::new(
+                4,
+                "workspace_missing",
+                format!("jj does not list the workspace of {}", row.slug),
+            )
+            .with_next(format!("kk repair {}", row.slug))
+        })?;
+    drop(held);
+    if let Some(why) = &chain.diverged {
+        return Err(Failure::new(
+            4,
+            "diverged",
+            format!(
+                "{} is diverged ({why}), so a new thread cannot sit on it",
+                row.slug
+            ),
+        )
+        .with_next(format!("kk repair {}", row.slug)));
+    }
+    let unfinished = chain.unfinished_files.len() + unsaved_files.len();
+    if chain.finished == 0 && unfinished > 0 {
+        return Err(Failure::new(
+            4,
+            "nothing_finished",
+            format!(
+                "{} has {unfinished} unfinished {} and nothing finished; finish the work first",
+                row.slug,
+                if unfinished == 1 { "file" } else { "files" }
+            ),
+        )
+        .with_next(format!("kk done -m \"<what and why>\"   (in {})", row.slug)));
+    }
+    // With nothing finished, the finished tip is the parent's own base.
+    let commit = chain
+        .tip
+        .clone()
+        .or_else(|| chain.sits_on.clone())
+        .ok_or_else(|| {
+            Failure::failed(
+                "jj_unreadable",
+                format!("kiki could not find the finished tip of {}", row.slug),
+            )
+        })?;
+    let change = change_of(cx, &repo.root_path, op, &commit)?;
+    Ok(ParentBase {
+        row,
+        commit,
+        change,
+        unfinished,
+    })
 }
 
 /// A name must work as a jj bookmark and as part of a folder name. It may

@@ -12,6 +12,8 @@
 pub mod accounts;
 pub mod close;
 pub mod create;
+pub mod detach;
+pub mod done;
 pub mod ending;
 pub mod hooks;
 pub mod launch;
@@ -19,6 +21,7 @@ pub mod reopen;
 pub mod repair;
 pub mod restart;
 pub mod rex_server;
+pub mod sync;
 pub mod unsaved;
 pub mod view;
 pub mod which;

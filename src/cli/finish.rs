@@ -1,0 +1,105 @@
+//! `kk done`, `kk sync`, and `kk detach`: finishing work, and how a thread
+//! follows its base. The rules are in `docs/reference/book/09-commands.md`.
+
+use serde_json::{Value, json};
+
+use super::threads::{one_view, short};
+use super::{Output, Started, begin};
+use crate::failure::Failure;
+use crate::outside::Outside;
+use crate::thread::{detach, done, sync};
+
+/// `kk done -m <text>`: finishes the working revision.
+pub(crate) fn done(
+    outside: &Outside,
+    thread: Option<&str>,
+    message: &str,
+) -> Result<Output, Failure> {
+    let Started { cx, mut store, cwd } = begin(outside)?;
+    let finished = done::done(&cx, &mut store, &cwd, thread, message)?;
+    super::warn(&finished.warnings);
+    let (_, view) = one_view(&cx, store.reader(), &finished.thread_id)?;
+    let mut lines = vec![format!(
+        "finished {}  {}",
+        short(&finished.commit),
+        finished.title
+    )];
+    if !finished.will_update.is_empty() {
+        lines.push(format!("will update: {}", finished.will_update.join(", ")));
+    }
+    if !finished.left_out.is_empty() {
+        lines.push(format!(
+            "left out: {}; jj did not save {}, so {} still unfinished work",
+            finished.left_out.join(", "),
+            if finished.left_out.len() == 1 {
+                "it"
+            } else {
+                "them"
+            },
+            if finished.left_out.len() == 1 {
+                "it is"
+            } else {
+                "they are"
+            },
+        ));
+    }
+    let mut json = view.shape();
+    json["finished"] = json!({ "commit": finished.commit, "title": finished.title });
+    json["will_update"] = json!(finished.will_update);
+    json["left_out"] = json!(finished.left_out);
+    Ok(Output {
+        json,
+        text: lines.join("\n"),
+    })
+}
+
+/// `kk sync`: brings the thread up to date with its base now.
+pub(crate) fn sync(outside: &Outside, thread: Option<&str>) -> Result<Output, Failure> {
+    let Started { cx, mut store, cwd } = begin(outside)?;
+    let synced = sync::sync(&cx, &mut store, &cwd, thread)?;
+    let (_, view) = one_view(&cx, store.reader(), &synced.thread_id)?;
+    let base = synced.base_name.as_deref().unwrap_or("trunk");
+    let mut json = view.shape();
+    json["base"] = json!({ "thread": synced.base_name, "commit": synced.base });
+    json["update"] = Value::Null;
+    Ok(Output {
+        json,
+        text: format!(
+            "{} is up to date with {base} {}; nothing to do",
+            view.name(),
+            short(&synced.base)
+        ),
+    })
+}
+
+/// `kk detach <thread>`: the thread stops following its parent.
+pub(crate) fn detach(outside: &Outside, thread: Option<&str>) -> Result<Output, Failure> {
+    let Started { cx, mut store, cwd } = begin(outside)?;
+    let detached = detach::detach(&cx, &mut store, &cwd, thread)?;
+    let (_, view) = one_view(&cx, store.reader(), &detached.thread_id)?;
+    let mut json = view.shape();
+    json["detached_from"] = json!(detached.from);
+    let mut text = format!(
+        "{} no longer follows {}; its base is trunk {}",
+        view.name(),
+        detached.from,
+        short(&detached.base)
+    );
+    if detached.taken_over > 0 {
+        text.push_str(&format!(
+            "\n{} from {} {} now its own",
+            if detached.taken_over == 1 {
+                "1 revision".to_string()
+            } else {
+                format!("{} revisions", detached.taken_over)
+            },
+            detached.from,
+            if detached.taken_over == 1 {
+                "is"
+            } else {
+                "are"
+            }
+        ));
+    }
+    Ok(Output { json, text })
+}

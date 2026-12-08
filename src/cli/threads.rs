@@ -32,15 +32,21 @@ pub(crate) fn new(outside: &crate::outside::Outside, request: &Request) -> Resul
         .into_iter()
         .find(|view| view.row.thread_id == created.thread_id)
         .ok_or_else(|| Failure::failed("no_thread", "the new thread vanished"))?;
-    let text = format!(
-        "{}  on trunk {}  {}  {}\n  {}\nShow it: kk switch {}",
+    let mut text: String = created
+        .notes
+        .iter()
+        .map(|note| format!("note: {note}\n"))
+        .collect();
+    text.push_str(&format!(
+        "{}  on {} {}  {}  {}\n  {}\nShow it: kk switch {}",
         thread.name(),
+        created.parent.as_deref().unwrap_or("trunk"),
         short(&thread.row.synced_base),
         thread.row.harness,
         thread.row.mode,
         tilde(&thread.row.workspace),
         thread.name()
-    );
+    ));
     Ok(Output {
         json: thread.shape(),
         text,
@@ -268,7 +274,17 @@ pub(crate) fn status(
     let mut shape = view.shape();
     shape["base"] = json!({ "thread": view.parent_name, "commit": row.synced_base });
     shape["update"] = match &view.update {
-        Some((state, to)) => json!({ "to": to, "shape": null, "state": state, "reason": null }),
+        Some((state, to)) => {
+            let update_shape: Option<String> = conn
+                .query_row(
+                    "SELECT shape FROM base_updates WHERE thread_id = ?1 AND state = ?2
+                     ORDER BY created_at DESC LIMIT 1",
+                    [&row.thread_id, state],
+                    |found| found.get(0),
+                )
+                .ok();
+            json!({ "to": to, "shape": update_shape, "state": state, "reason": null })
+        }
         None => Value::Null,
     };
     shape["notes_waiting"] = json!(notes_waiting);
@@ -529,7 +545,11 @@ pub(crate) fn attention(
 }
 
 /// One thread's view and its repo.
-fn one_view(cx: &Context<'_>, conn: &Connection, thread_id: &str) -> Result<(Repo, View), Failure> {
+pub(crate) fn one_view(
+    cx: &Context<'_>,
+    conn: &Connection,
+    thread_id: &str,
+) -> Result<(Repo, View), Failure> {
     let row = view::row(conn, thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
     let repo = catchup::repos_with(conn)?

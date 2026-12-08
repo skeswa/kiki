@@ -274,7 +274,7 @@ fn the_agent_cap_refuses_a_new_agent_and_over_limit_passes_it() {
 }
 
 #[test]
-fn an_agent_may_not_use_owner_flags_or_start_on_trunk() {
+fn an_agent_may_not_use_owner_flags_or_start_on_trunk_but_may_start_a_helper() {
     let (home, repo, _) = setup();
     home.kk_in(&repo, &["new", "lead"]).expect_ok();
     let lead = thread(&home, "lead");
@@ -290,11 +290,12 @@ fn an_agent_may_not_use_owner_flags_or_start_on_trunk() {
         let run = home.kk_env(&workspace, &args, &as_agent);
         run.expect_code(3);
     }
-    // Its default base is its own thread: a child, which comes in Stage 2.
-    let child = home.kk_env(&workspace, &["new", "x", "--json"], &as_agent);
-    child.expect_code(4);
-    assert_eq!(child.json()["error"]["reason"], "children_not_built");
     assert!(!folder(&home, "x").exists());
+    // Its default base is its own thread: a helper. `tests/bases.rs` has
+    // more on children.
+    let child = home.kk_env(&workspace, &["new", "x", "--json"], &as_agent);
+    child.expect_ok();
+    assert_eq!(child.json()["parent"], json!(id));
 }
 
 #[test]

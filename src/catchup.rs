@@ -11,7 +11,8 @@
 //!    at the Rex server, launch attempts, and harness processes.
 //!    [`crate::cleanup::trash::look`] looks at the trash and its disk.
 //! 3. Record what it saw, one event for each change, in one short
-//!    transaction.
+//!    transaction. That includes the waiting base update of each child
+//!    whose parent finished more work ([`behind`]).
 //! 4. Finish or undo interrupted work ([`crate::operations::recover`]).
 //! 5. Start work that is due, if this caller may. So far that is moving
 //!    kiki's own bookmarks forward to their finished tips, and deleting
@@ -35,6 +36,7 @@ use crate::outside::jj;
 use crate::store::{Event, Store, record_event};
 
 pub mod agents;
+pub mod behind;
 
 /// Who is catching up. It decides how much catch-up looks at and does
 /// (the table in `op-log-watcher.md#what-catch-up-does`).
@@ -471,10 +473,12 @@ fn save(
         }
         // If a thread row changed since the chains were read, nothing is
         // saved, and the caller reads again.
-        if let Some(chains) = facts.chains
-            && !crate::chain::record(tx, &repo.repo_id, now, chains)?
-        {
-            return Ok(false);
+        if let Some(chains) = facts.chains {
+            if !crate::chain::record(tx, &repo.repo_id, now, chains)? {
+                return Ok(false);
+            }
+            // A child whose parent's finished tip moved is now `behind`.
+            behind::record(tx, &repo.repo_id, now, chains)?;
         }
         let changed = if before.exists {
             tx.execute(
