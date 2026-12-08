@@ -200,11 +200,7 @@ pub fn waiting(store: &Store, thread_id: &str) -> Result<Option<Waiting>, Failur
 /// and 4, so files never move under a working agent
 /// (`02-invariants.md`, "Files change only at safe moments"). The update
 /// itself checks again under the lock.
-fn moment_for(
-    cx: &Context<'_>,
-    store: &mut Store,
-    row: &view::Row,
-) -> Result<Moment, Failure> {
+fn moment_for(cx: &Context<'_>, store: &mut Store, row: &view::Row) -> Result<Moment, Failure> {
     let own_agent = std::env::var("KIKI_THREAD").is_ok_and(|id| id == row.thread_id);
     if own_agent && crate::caller::is_agent() {
         if let Some(why) = moment::agent_sync_waits(cx, store, &row.thread_id)? {

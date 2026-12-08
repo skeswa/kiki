@@ -479,7 +479,11 @@ fn done_that_meets_several_operation_heads_exits_with_code_5() {
 
     let run = home.kk_in(&auth.workspace, &["done", "-m", "Add login"]);
     assert_eq!(run.code, Some(5), "{run:?}");
-    assert!(run.stderr.contains("several operation heads"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("several operation heads"),
+        "{}",
+        run.stderr
+    );
     assert_eq!(home.op_heads(&repo).len(), 2);
     // Nothing was finished, and the next call joins the heads and works.
     home.kk_in(&auth.workspace, &["done", "-m", "Add login"])

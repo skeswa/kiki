@@ -257,7 +257,10 @@ impl Step for Swap {
         // guard. A folder kept here sends the update to recovery.
         let mut kept: Vec<String> = Vec::new();
         for path in &changed {
-            if kept.iter().any(|folder| path.starts_with(&format!("{folder}/"))) {
+            if kept
+                .iter()
+                .any(|folder| path.starts_with(&format!("{folder}/")))
+            {
                 continue;
             }
             let wanted: Entry =

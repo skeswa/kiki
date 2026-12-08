@@ -48,8 +48,8 @@ use crate::store::{Event, Store, new_id, record_event};
 use crate::update::moment::{self, Verdict};
 use crate::update::save::{copy_checked, copy_tree, list, private_folder, remove_folder};
 use crate::update::{
-    Entry, commit_at, commit_of, commits, commits_at, diff_paths, fileset, keep_folder_as_trash, read_json, tree,
-    write_json,
+    Entry, commit_at, commit_of, commits, commits_at, diff_paths, fileset, keep_folder_as_trash,
+    read_json, tree, write_json,
 };
 
 /// What a thread in recovery holds right now.
@@ -99,7 +99,10 @@ pub(super) fn look(
         return Ok(None);
     };
     let op = if listing {
-        match crate::catchup::seen_with(conn, &repo_id)?.op_heads.as_slice() {
+        match crate::catchup::seen_with(conn, &repo_id)?
+            .op_heads
+            .as_slice()
+        {
             [op] => Some(op.clone()),
             _ => {
                 return Err(Failure::outside(

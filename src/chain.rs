@@ -298,7 +298,14 @@ pub fn mark_stale(
         let stale = files_commit != head
             && read(
                 op,
-                &["diff", "--from", &files_commit, "--to", &head, "--name-only"],
+                &[
+                    "diff",
+                    "--from",
+                    &files_commit,
+                    "--to",
+                    &head,
+                    "--name-only",
+                ],
             )
             .is_ok_and(|paths| !paths.is_empty());
         chain.stale = stale;

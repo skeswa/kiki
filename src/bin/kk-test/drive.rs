@@ -16,6 +16,12 @@
 //!
 //! Each prints one JSON object, or a failure with `kk`'s exit codes.
 //! Move a test to the real command once it exists, and remove its line.
+//!
+//! `update` and `due` stay although hooks, `kk sync`, and `kk watch` now
+//! start updates. `update` takes any target and skips the safe-moment
+//! check, so a test of one update's steps, such as a crash test, can aim
+//! it exactly. `due` runs the watcher's step once, without a watcher loop
+//! to wait for. Tests of when an update starts use the real commands.
 
 use std::io::Write;
 use std::process::ExitCode;

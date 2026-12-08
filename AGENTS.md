@@ -216,6 +216,10 @@ Follow the [testing chapter](docs/reference/book/14-testing.md#end-to-end-first)
   end-to-end test of the same logic.
 - Do not add unit tests for simple code, one test file per module, or a coverage
   percentage.
+- Each test makes its home folder under `TMPDIR`. A Rex socket path inside it
+  must fit in 103 bytes, as macOS allows no more. If `TMPDIR` is long, set
+  `KIKI_TEST_TMPDIR` to a short folder, such as `/tmp/kk`, before
+  `mise run test`. The tests stop and say so when the path is too long.
 
 ## Tooling and tasks
 

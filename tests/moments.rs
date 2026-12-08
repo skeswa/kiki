@@ -307,6 +307,42 @@ fn codex_updates_at_stop_or_at_its_own_sync_but_never_after_a_tool() {
     assert!(w.tests_on(&a3));
 }
 
+/// The row "`docs` stale, agent in a turn | its agent runs kk sync |
+/// Updated, and the output is the note", for the "Rewritten" shape: jj
+/// rewrote the revision below the thread, so its folder is stale, and
+/// the edits are only on disk.
+#[test]
+fn an_agent_in_a_turn_syncs_its_stale_folder_and_gets_the_note() {
+    let w = quiet_world();
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(prompt(&w.home, &agent), None);
+    std::fs::write(w.tests.workspace.join("mine.txt"), "unfinished\n").unwrap();
+    std::fs::write(w.auth.workspace.join("a1b.txt"), "added to A1\n").unwrap();
+    w.home.jj(&w.auth.workspace, &["squash"]);
+    w.home.kk_in(&w.repo, &["ls"]).expect_ok();
+    assert_eq!(w.updates().last().unwrap()["shape"], "rewritten");
+
+    let sync = w.home.kk_env(
+        &w.tests.workspace,
+        &["sync"],
+        &[("KIKI_THREAD", &w.tests.id)],
+    );
+    sync.expect_ok();
+    assert!(sync.stdout.contains("[kiki note"), "{}", sync.stdout);
+    assert!(sync.stdout.contains("a1b.txt"), "{}", sync.stdout);
+    assert_eq!(w.state(), "done");
+    assert_eq!(
+        std::fs::read_to_string(w.tests.workspace.join("a1b.txt")).unwrap(),
+        "added to A1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.tests.workspace.join("mine.txt")).unwrap(),
+        "unfinished\n"
+    );
+    // The folder is no longer stale: jj can save it again.
+    w.home.jj(&w.tests.workspace, &["status"]);
+}
+
 #[test]
 fn an_agents_sync_waits_while_its_harness_runs_another_program() {
     let w = quiet_world();
@@ -1028,9 +1064,7 @@ fn the_owners_sync_waits_while_the_agent_works_and_runs_once_it_is_idle() {
     // The turn ends with the task still listed: the `Stop` is no safe
     // moment, and the agent is not idle either.
     stop(&w.home, &agent, json!([{"id": "tests"}])).expect_ok();
-    w.home
-        .kk_in(&w.repo, &["sync", "tests"])
-        .expect_code(4);
+    w.home.kk_in(&w.repo, &["sync", "tests"]).expect_code(4);
     // Once a `Stop` lists nothing, the agent is idle, and that `Stop`
     // already ran the update.
     stop(&w.home, &agent, json!([])).expect_ok();

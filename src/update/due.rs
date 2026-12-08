@@ -215,7 +215,10 @@ fn held_back(
     }
     // Catch-up wrote down that a conflict, or an unfinished revision,
     // beneath the thread holds it back (`05-cascade.md#a-conflict-in-the-middle`).
-    if let Some(why) = store::meta(store.reader(), &crate::catchup::behind::held_key(&thread.thread_id))? {
+    if let Some(why) = store::meta(
+        store.reader(),
+        &crate::catchup::behind::held_key(&thread.thread_id),
+    )? {
         return Ok(Some(format!("{}: {why}", thread.slug)));
     }
     let open: Option<String> = store
@@ -250,15 +253,18 @@ fn held_back(
 /// With `[update] trunk = "idle"`, a trunk update waits for the end of
 /// the turn rather than run between batches.
 fn batch_too_soon(thread: &Thread, at: Option<Moment>) -> Option<String> {
-    (at == Some(Moment::Batch) && moment::settings(&thread.root).trunk == TrunkUpdates::Idle)
-        .then(|| {
-            "a trunk update waits for the end of the turn ([update] trunk = \"idle\")".to_string()
-        })
+    (at == Some(Moment::Batch) && moment::settings(&thread.root).trunk == TrunkUpdates::Idle).then(
+        || "a trunk update waits for the end of the turn ([update] trunk = \"idle\")".to_string(),
+    )
 }
 
 /// Why a cut-short update of a root thread onto trunk waits at this
 /// moment, if it does.
-fn trunk_waits(store: &Store, thread: &Thread, at: Option<Moment>) -> Result<Option<String>, Failure> {
+fn trunk_waits(
+    store: &Store,
+    thread: &Thread,
+    at: Option<Moment>,
+) -> Result<Option<String>, Failure> {
     if !thread.on_trunk {
         return Ok(None);
     }

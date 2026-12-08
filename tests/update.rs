@@ -3,9 +3,12 @@
 //! edit is lost" table of `docs/reference/book/14-testing.md`, and the
 //! crash tests follow its "Crash tests" section.
 //!
-//! Nothing starts an update by itself yet, so each test starts one with
-//! `kk-test drive update <thread> <revset>`, as the cascade will at a safe
-//! moment. Every other part is real: `kk`, SQLite, files, and jj.
+//! Hooks, `kk sync`, and `kk watch` start updates at safe moments; those
+//! paths are tested in `tests/moments.rs`, `tests/bases.rs`, and
+//! `tests/notes.rs`. These tests are about the steps of one update, so
+//! most start it with `kk-test drive update <thread> <revset>`, which
+//! skips the safe-moment check and takes any target. Every other part is
+//! real: `kk`, SQLite, files, and jj.
 
 mod support;
 
@@ -218,9 +221,7 @@ fn a_move_keeps_every_kind_of_edit_byte_for_byte() {
     // jj left the folder's own `.env` and `big.bin` alone, and kiki says so
     // in the note the agent gets.
     assert_eq!(answer["skipped"], json!([".env", "big.bin"]));
-    let notes = w
-        .home
-        .rows("SELECT text FROM notes WHERE kind = 'update'");
+    let notes = w.home.rows("SELECT text FROM notes WHERE kind = 'update'");
     assert_eq!(notes.len(), 1);
     let note = notes[0]["text"].as_str().unwrap();
     assert!(
@@ -489,7 +490,10 @@ fn a_folder_with_ignored_files_that_becomes_a_file_stays_in_place() {
     assert_eq!(answer["state"], "done", "{answer}");
     assert_eq!(answer["skipped"], json!(["cfg"]), "{answer}");
     let note = answer["note"]["text"].as_str().unwrap();
-    assert!(note.contains("jj left these files as this folder had them"), "{note}");
+    assert!(
+        note.contains("jj left these files as this folder had them"),
+        "{note}"
+    );
 }
 
 /// If the copy has a file there anyway, the swap still leaves the folder,
@@ -498,7 +502,8 @@ fn a_folder_with_ignored_files_that_becomes_a_file_stays_in_place() {
 fn a_folder_the_copy_turned_into_a_file_stays_and_means_recovery() {
     let (_home, _tests, answer) = folder_becomes_a_file(true);
     assert_eq!(answer["state"], "recovery", "{answer}");
-    let proof = read_json(&PathBuf::from(answer["recovery_path"].as_str().unwrap()).join("proof.json"));
+    let proof =
+        read_json(&PathBuf::from(answer["recovery_path"].as_str().unwrap()).join("proof.json"));
     assert!(
         proof["failures"]
             .as_array()
@@ -572,7 +577,8 @@ fn crash_at(w: &World, point: &str, after: &Folder) {
     // Once the save is done, the recovery copy is there, and it stays at
     // least until the proof is recorded.
     let plan: Value = serde_json::from_str(
-        w.home.rows("SELECT plan FROM operations WHERE kind = 'update'")[0]["plan"]
+        w.home
+            .rows("SELECT plan FROM operations WHERE kind = 'update'")[0]["plan"]
             .as_str()
             .unwrap(),
     )

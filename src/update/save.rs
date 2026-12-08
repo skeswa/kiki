@@ -217,6 +217,14 @@ impl Step for Prepare {
             // the edits. Which one jj makes the working revision changes
             // from run to run, and jj may snapshot it once more, so kiki
             // finds the edited one by its history (jj 0.46.0).
+            //
+            // The ids, times, and seeds are all fixed in the tests, so the
+            // difference comes from jj itself. In runs that kept the edited
+            // copy, `jj op log` showed one more "snapshot working copy"
+            // operation inside `update-stale`, before the two copies were
+            // joined. A likely cause is jj's check of file times, which
+            // differs with timing on disk; this was seen, not proven
+            // (2026-12-08).
             let (now, change) = commit_of(cx, root, &plan.at())?.ok_or_else(no_workspace)?;
             let all = commits(cx, root, &format!("change_id({change})"))?;
             let copies: Vec<String> = all
