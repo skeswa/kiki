@@ -6,8 +6,6 @@
 //! shown in words too, so nothing depends on color
 //! (`docs/reference/book/02-invariants.md#state-is-readable-without-color`).
 
-use std::collections::HashMap;
-
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -141,52 +139,22 @@ fn repo_listing(
 /// The rows of the tree, each child under its parent, in the order the
 /// threads were made.
 fn tree_lines(cx: &Context<'_>, views: &[View], current: Option<&str>) -> Vec<String> {
-    let ids: Vec<&str> = views
+    let rows = view::tree(views);
+    let leads = view::tree_leads(&rows, false, ["├ ", "└ ", "│ ", "  "]);
+    let labels: Vec<String> = rows
         .iter()
-        .map(|view| view.row.thread_id.as_str())
+        .zip(&leads)
+        .map(|(row, lead)| format!("{lead}{}", row.view.name()))
         .collect();
-    let mut children: HashMap<Option<&str>, Vec<&View>> = HashMap::new();
-    for view in views {
-        // A thread whose parent is not listed shows as a root.
-        let parent = view
-            .row
-            .parent_id
-            .as_deref()
-            .filter(|parent| ids.contains(parent));
-        children.entry(parent).or_default().push(view);
-    }
-    let mut rows: Vec<(String, &View)> = Vec::new();
-    fn walk<'a>(
-        children: &HashMap<Option<&str>, Vec<&'a View>>,
-        parent: Option<&str>,
-        prefix: &str,
-        rows: &mut Vec<(String, &'a View)>,
-    ) {
-        let Some(list) = children.get(&parent) else {
-            return;
-        };
-        for (at, view) in list.iter().enumerate() {
-            let last = at + 1 == list.len();
-            let lead = match parent {
-                None => String::new(),
-                Some(_) => format!("{prefix}{}", if last { "└ " } else { "├ " }),
-            };
-            rows.push((format!("{lead}{}", view.name()), view));
-            let deeper = match parent {
-                None => String::new(),
-                Some(_) => format!("{prefix}{}", if last { "  " } else { "│ " }),
-            };
-            walk(children, Some(&view.row.thread_id), &deeper, rows);
-        }
-    }
-    walk(&children, None, "", &mut rows);
-    let width = rows
+    let width = labels
         .iter()
-        .map(|(label, _)| label.chars().count())
+        .map(|label| label.chars().count())
         .max()
         .unwrap_or(0);
-    rows.into_iter()
-        .map(|(label, view)| {
+    rows.iter()
+        .zip(labels)
+        .map(|(row, label)| {
+            let view = row.view;
             let margin = if current == Some(view.row.thread_id.as_str()) {
                 "▸"
             } else {
@@ -196,9 +164,9 @@ fn tree_lines(cx: &Context<'_>, views: &[View], current: Option<&str>) -> Vec<St
             let state = state_words(view);
             let details = details(cx, view).join(", ");
             format!(
-                "{margin} {label}{}  {}  {state:<12}{details}",
+                "{margin} {label}{}  {:<2}  {state:<12}{details}",
                 " ".repeat(pad),
-                base_glyph(view)
+                view::base_glyph(view)
             )
             .trim_end()
             .to_string()
@@ -206,48 +174,10 @@ fn tree_lines(cx: &Context<'_>, views: &[View], current: Option<&str>) -> Vec<St
         .collect()
 }
 
-/// The base column: `!` wins over `✗`, and `✗` over `↻`.
-fn base_glyph(view: &View) -> &'static str {
-    if view.has("diverged") || view.has("recovery") {
-        "! "
-    } else if view.has("conflicted") {
-        "✗ "
-    } else if view.has("behind") || view.has("updating") {
-        "↻ "
-    } else {
-        "──"
-    }
-}
-
 /// The agent or lifecycle column: a glyph and its word.
 fn state_words(view: &View) -> String {
-    let (glyph, word) = match view.row.lifecycle.as_str() {
-        "creating" => ("…", "creating"),
-        "closing" => ("…", "closing"),
-        "failed" => ("!", "failed"),
-        "closed" => ("□", "closed"),
-        "proposed" => ("⇡", "proposed"),
-        "arrived" => (
-            "⤓",
-            if view.row.arrived_how.as_deref() == Some("landed") {
-                "landed"
-            } else {
-                "folded"
-            },
-        ),
-        _ => (agent_glyph(view.agent.display), view.agent.display),
-    };
+    let (glyph, word) = view::state_glyph(view);
     format!("{glyph} {word}")
-}
-
-fn agent_glyph(display: &str) -> &'static str {
-    match display {
-        "idle" => "○",
-        "working" => "●",
-        "finished" => "✓",
-        "blocked" => "◐",
-        _ => "·",
-    }
 }
 
 /// The rest of a row, in words.
@@ -352,7 +282,7 @@ pub(super) fn status(
         "{}  {}     {} {}{since}",
         row.slug,
         states.join(", "),
-        agent_glyph(view.agent.display),
+        view::agent_glyph(view.agent.display),
         view.agent.display
     )];
     let update = match &view.update {

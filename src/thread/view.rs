@@ -366,3 +366,136 @@ fn db(step: &'static str) -> impl Fn(rusqlite::Error) -> Failure {
         )
     }
 }
+
+/// One row of the thread tree: a thread and where it sits.
+///
+/// The tree is shared by `kk ls` and the TUI, so both list threads in the
+/// same order (`docs/reference/book/10-interface/spec.md#thread-tree`).
+#[derive(Debug, Clone, Copy)]
+pub struct TreeRow<'a> {
+    pub view: &'a View,
+    /// How deep it sits: 0 for a thread on trunk.
+    pub depth: usize,
+    /// Whether it is the last child of its parent.
+    pub last: bool,
+}
+
+/// Lists threads as a tree: each child under its parent, and children of
+/// one parent in the order they were made, so rows do not jump around.
+///
+/// `views` must be oldest first, as [`rows`] returns them. A thread whose
+/// parent is not in `views`, such as the child of a hidden closed thread,
+/// shows as if it were on trunk.
+pub fn tree(views: &[View]) -> Vec<TreeRow<'_>> {
+    // Each thread's parent, as a place in `views`.
+    let parents: Vec<Option<usize>> = views
+        .iter()
+        .map(|view| {
+            let parent = view.row.parent_id.as_deref()?;
+            views.iter().position(|other| other.row.thread_id == parent)
+        })
+        .collect();
+    let mut rows = Vec::new();
+    fn walk<'a>(
+        views: &'a [View],
+        parents: &[Option<usize>],
+        parent: Option<usize>,
+        depth: usize,
+        rows: &mut Vec<TreeRow<'a>>,
+    ) {
+        let children: Vec<usize> = (0..views.len())
+            .filter(|&at| parents[at] == parent)
+            .collect();
+        for (place, &at) in children.iter().enumerate() {
+            rows.push(TreeRow {
+                view: &views[at],
+                depth,
+                last: place + 1 == children.len(),
+            });
+            walk(views, parents, Some(at), depth + 1, rows);
+        }
+    }
+    walk(views, &parents, None, 0, &mut rows);
+    rows
+}
+
+/// The lines drawn to the left of each row's name, such as `│  ├─ `.
+///
+/// `branch` goes before a child with a sibling below it and `end` before
+/// the last child. `pipe` carries an ancestor's line down past its later
+/// children, and `gap` stands where that line has ended. With
+/// `under_trunk`, threads on trunk get a line too, as in the TUI, where
+/// trunk is the first row. `kk ls` has no trunk row, so it leaves them bare.
+pub fn tree_leads(
+    rows: &[TreeRow<'_>],
+    under_trunk: bool,
+    [branch, end, pipe, gap]: [&str; 4],
+) -> Vec<String> {
+    // For each depth, whether the newest row seen at that depth was last.
+    let mut last_at: Vec<bool> = Vec::new();
+    let skip = usize::from(!under_trunk);
+    rows.iter()
+        .map(|row| {
+            last_at.truncate(row.depth);
+            let mut lead = String::new();
+            for &ended in last_at.iter().skip(skip) {
+                lead.push_str(if ended { gap } else { pipe });
+            }
+            if row.depth >= skip {
+                lead.push_str(if row.last { end } else { branch });
+            }
+            last_at.push(row.last);
+            lead
+        })
+        .collect()
+}
+
+/// The base column's glyph. `!` wins over `✗`, and `✗` over `↻`
+/// (`docs/reference/book/10-interface/spec.md#glyphs`).
+pub fn base_glyph(view: &View) -> &'static str {
+    if view.has("diverged") || view.has("recovery") {
+        "!"
+    } else if view.has("conflicted") {
+        "✗"
+    } else if view.has("behind") || view.has("updating") {
+        "↻"
+    } else {
+        "──"
+    }
+}
+
+/// The agent column: a glyph and its word. A thread that is not `active`
+/// shows its lifecycle instead of its agent.
+///
+/// No two states share a glyph unless the word tells them apart, so the
+/// state can be read without color
+/// (`docs/reference/book/02-invariants.md#state-is-readable-without-color`).
+pub fn state_glyph(view: &View) -> (&'static str, &'static str) {
+    match view.row.lifecycle.as_str() {
+        "creating" => ("…", "creating"),
+        "closing" => ("…", "closing"),
+        "failed" => ("!", "failed"),
+        "closed" => ("□", "closed"),
+        "proposed" => ("⇡", "proposed"),
+        "arrived" => (
+            "⤓",
+            if view.row.arrived_how.as_deref() == Some("landed") {
+                "landed"
+            } else {
+                "folded"
+            },
+        ),
+        _ => (agent_glyph(view.agent.display), view.agent.display),
+    }
+}
+
+/// The glyph for an agent display state.
+pub fn agent_glyph(display: &str) -> &'static str {
+    match display {
+        "idle" => "○",
+        "working" => "●",
+        "finished" => "✓",
+        "blocked" => "◐",
+        _ => "·",
+    }
+}
