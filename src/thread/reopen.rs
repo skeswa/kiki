@@ -17,11 +17,13 @@
 //! | How it closed       | Where it reopens       |
 //! | ------------------- | ---------------------- |
 //! | kept                | its finished tip       |
-//! | its work arrived    | today's trunk          |
+//! | folded              | its parent's finished tip ([`folded_start`]) |
+//! | landed              | today's trunk          |
 //! | no changes          | its base               |
 //! | unfinished work only| its base               |
 //!
-//! Folded threads come with Stage 3. If a step fails before the agent
+//! The `thread_reopened` event names the old revisions, including those
+//! that a landing or a fold carried away. If a step fails before the agent
 //! reports in, the thread is `closed` again. The new folder goes to the
 //! trash only if it has no edits; otherwise it stays, and `kk repair`
 //! lists it.
@@ -136,18 +138,33 @@ pub fn reopen(
             "kiki has not read this repo yet",
         ));
     };
-    let (start, synced_base) = match how.as_str() {
+    let trunk = || {
+        seen.trunk
+            .clone()
+            .ok_or_else(|| Failure::new(4, "no_trunk", "kiki cannot read trunk in this repo"))
+    };
+    // `parent` is `Some` when the reopened thread gets a new parent:
+    // `Some(None)` makes it a root thread.
+    let (start, synced_base, parent) = match how.as_str() {
+        "arrived" if row.arrived_how.as_deref() == Some("folded") => {
+            folded_start(store.reader(), &thread_id, &trunk()?)?
+        }
         "arrived" => {
-            let trunk = seen.trunk.clone().ok_or_else(|| {
-                Failure::new(4, "no_trunk", "kiki cannot read trunk in this repo")
-            })?;
-            (trunk.clone(), trunk)
+            let trunk = trunk()?;
+            (trunk.clone(), trunk, Some(None))
         }
         "kept" => match closed["tip"].as_str() {
-            Some(tip) => (tip.to_string(), row.synced_base.clone()),
-            None => (row.synced_base.clone(), row.synced_base.clone()),
+            Some(tip) => (tip.to_string(), row.synced_base.clone(), None),
+            None => (row.synced_base.clone(), row.synced_base.clone(), None),
         },
-        _ => (row.synced_base.clone(), row.synced_base.clone()),
+        _ => (row.synced_base.clone(), row.synced_base.clone(), None),
+    };
+    // The event list names the old revisions (`03-threads.md#reopening`).
+    // For work that arrived, they are the ones its arrival carried, which
+    // a landing or a fold put somewhere else.
+    let old_revisions = match how.as_str() {
+        "arrived" => arrived_revisions(cx, store.reader(), &repo.root_path, &thread_id)?,
+        _ => Vec::new(),
     };
     let base_change = create::change_of(cx, &repo.root_path, &op, &synced_base)?;
     // The start commit must still be there; jj names it or fails.
@@ -200,6 +217,9 @@ pub fn reopen(
         "trash_entry": entry.as_ref().map(|entry| &entry.entry_id),
         "old_kept": closed["kept"],
         "old_unfinished": closed["unfinished"],
+        "old_revisions": old_revisions,
+        "set_parent": parent.is_some(),
+        "parent_id": parent.flatten(),
     });
     let actor = create::caller_name();
     // Hold the thread's lock while the operation is written, so it never
@@ -322,6 +342,151 @@ pub fn reopen(
     })
 }
 
+/// Where a folded thread reopens: its parent's finished tip
+/// (`03-threads.md#reopening`). Returns the start, the base, and the new
+/// parent.
+///
+/// If the parent has closed too, kiki follows the thread that the parent
+/// folded into. A kept parent gives its finished tip, as plain revisions
+/// of a root thread, like detaching does. Any other closed parent gives
+/// the trunk commit beneath it: today's `trunk` for one that landed.
+fn folded_start(
+    conn: &rusqlite::Connection,
+    thread_id: &str,
+    trunk: &str,
+) -> Result<(String, String, Option<Option<String>>), Failure> {
+    let mut target = fold_target(conn, thread_id)?;
+    // A chain of folds is short; the limit only guards against a loop.
+    for _ in 0..32 {
+        let Some(id) = target else { break };
+        let Some(parent) = parent_row(conn, &id)? else {
+            break;
+        };
+        if !matches!(parent.lifecycle.as_str(), "closed" | "failed") {
+            let tip = parent.tip_commit.unwrap_or(parent.synced_base);
+            return Ok((tip.clone(), tip, Some(Some(id))));
+        }
+        match parent.arrived_how.as_deref() {
+            Some("folded") => {
+                target = fold_target(conn, &id)?;
+                continue;
+            }
+            Some("landed") => {
+                return Ok((trunk.to_string(), trunk.to_string(), Some(None)));
+            }
+            _ => {}
+        }
+        let beneath = trunk_beneath(conn, &id, trunk)?;
+        return Ok(match (parent.how.as_deref(), parent.tip_commit) {
+            (Some("kept"), Some(tip)) => (tip, beneath, Some(None)),
+            _ => (beneath.clone(), beneath, Some(None)),
+        });
+    }
+    Ok((trunk.to_string(), trunk.to_string(), Some(None)))
+}
+
+/// A parent's row, as [`folded_start`] reads it, with how its cleanup
+/// closed it.
+struct ParentRow {
+    lifecycle: String,
+    arrived_how: Option<String>,
+    tip_commit: Option<String>,
+    synced_base: String,
+    how: Option<String>,
+}
+
+fn parent_row(conn: &rusqlite::Connection, thread_id: &str) -> Result<Option<ParentRow>, Failure> {
+    conn.query_row(
+        "SELECT t.lifecycle, t.arrived_how, t.tip_commit, t.synced_base,
+           (SELECT json_extract(o.plan, '$.how') FROM operations o
+             WHERE o.thread_id = t.thread_id AND o.kind = 'cleanup' AND o.state = 'done'
+             ORDER BY o.operation_id DESC LIMIT 1)
+         FROM threads t WHERE t.thread_id = ?1",
+        [thread_id],
+        |found| {
+            Ok(ParentRow {
+                lifecycle: found.get(0)?,
+                arrived_how: found.get(1)?,
+                tip_commit: found.get(2)?,
+                synced_base: found.get(3)?,
+                how: found.get(4)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(db("read the parent"))
+}
+
+/// The thread a folded thread's newest arrival went into.
+fn fold_target(conn: &rusqlite::Connection, thread_id: &str) -> Result<Option<String>, Failure> {
+    conn.query_row(
+        "SELECT target_id FROM arrivals WHERE thread_id = ?1 AND state = 'arrived'
+           AND target_id IS NOT NULL
+         ORDER BY ended_at DESC, created_at DESC LIMIT 1",
+        [thread_id],
+        |found| found.get(0),
+    )
+    .optional()
+    .map_err(db("read where the thread folded"))
+}
+
+/// The trunk commit beneath a thread: the base of the root thread under
+/// it, or today's `trunk` if that root landed.
+fn trunk_beneath(
+    conn: &rusqlite::Connection,
+    thread_id: &str,
+    trunk: &str,
+) -> Result<String, Failure> {
+    let mut id = thread_id.to_string();
+    for _ in 0..32 {
+        let (parent, base, landed): (Option<String>, String, bool) = conn
+            .query_row(
+                "SELECT parent_id, synced_base, COALESCE(arrived_how = 'landed', 0)
+                 FROM threads WHERE thread_id = ?1",
+                [&id],
+                |found| Ok((found.get(0)?, found.get(1)?, found.get(2)?)),
+            )
+            .map_err(db("read the thread beneath"))?;
+        match parent {
+            Some(parent) => id = parent,
+            None if landed => return Ok(trunk.to_string()),
+            None => return Ok(base),
+        }
+    }
+    Ok(trunk.to_string())
+}
+
+/// The revisions that the thread's newest arrival carried, newest first:
+/// those from its base up to its tip. Empty if jj no longer has them.
+fn arrived_revisions(
+    cx: &Context<'_>,
+    conn: &rusqlite::Connection,
+    root: &Path,
+    thread_id: &str,
+) -> Result<Vec<String>, Failure> {
+    let found: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT tip, base FROM arrivals WHERE thread_id = ?1 AND state = 'arrived'
+             ORDER BY ended_at DESC, created_at DESC LIMIT 1",
+            [thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(db("read the thread's arrival"))?;
+    let Some((tip, base)) = found else {
+        return Ok(Vec::new());
+    };
+    let is_id = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_hexdigit());
+    if !is_id(&tip) {
+        return Ok(Vec::new());
+    }
+    let revset = match base.filter(|base| is_id(base)) {
+        Some(base) => format!("present({base})..present({tip})"),
+        None => format!("present({tip})"),
+    };
+    crate::update::commits(cx, root, &revset)
+}
+
 fn harness_kind(name: &str) -> Result<crate::outside::HarnessKind, Failure> {
     crate::outside::HarnessKind::parse(name)
         .ok_or_else(|| Failure::failed("bad_harness", format!("there is no harness {name}")))
@@ -421,7 +586,8 @@ impl OperationKind for Reopen {
                 "UPDATE threads SET lifecycle = 'active', arrived_how = NULL, closed_at = NULL,
                    bookmark = COALESCE(?1, bookmark),
                    bookmark_commit = CASE WHEN ?1 IS NULL THEN bookmark_commit ELSE ?2 END,
-                   synced_base = ?3, base_change = ?4, touched_at = ?5
+                   synced_base = ?3, base_change = ?4, touched_at = ?5,
+                   parent_id = CASE WHEN ?7 THEN ?8 ELSE parent_id END
                  WHERE thread_id = ?6 AND lifecycle = 'creating'",
                 params![
                     made,
@@ -429,7 +595,9 @@ impl OperationKind for Reopen {
                     op.plan["synced_base"].as_str(),
                     op.plan["base_change"].as_str(),
                     now,
-                    op.thread_id
+                    op.thread_id,
+                    op.plan["set_parent"].as_bool().unwrap_or(false),
+                    op.plan["parent_id"].as_str(),
                 ],
             )
             .map_err(db("make the thread active"))?;
@@ -448,6 +616,7 @@ impl OperationKind for Reopen {
                         "start": op.plan["base_commit"],
                         "old_kept": op.plan["old_kept"],
                         "old_unfinished": op.plan["old_unfinished"],
+                        "old_revisions": op.plan["old_revisions"],
                     }),
                 },
             )?;

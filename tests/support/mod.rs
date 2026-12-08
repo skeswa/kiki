@@ -940,6 +940,28 @@ impl Home {
             .collect()
     }
 
+    /// Gives a thread made by [`Home::add_thread`] a saved conversation:
+    /// one harness run that ended, as a closed thread's agent leaves.
+    /// `kk reopen` resumes the newest saved conversation, and refuses a
+    /// thread that has none. Returns the harness's session id.
+    pub fn save_conversation(&self, thread: &Thread) -> String {
+        let session_id = kiki::store::new_id();
+        let conversation = format!("saved-{}", &session_id[session_id.len() - 8..]);
+        let now = self.now_ms();
+        self.write_db(|tx| {
+            tx.execute(
+                "INSERT INTO sessions (session_id, thread_id, attempt, reason, state,
+                   harness_session_id, turn, deadline, ended_at, end_reason, created_at)
+                 VALUES (?1, ?2,
+                   (SELECT COALESCE(MAX(attempt), 0) + 1 FROM sessions WHERE thread_id = ?2),
+                   'new', 'ended', ?3, 'finished', ?4, ?4, 'ended', ?4)",
+                rusqlite::params![session_id, thread.id, conversation, now],
+            )
+            .unwrap();
+        });
+        conversation
+    }
+
     /// Waits until process `pid` waits on the fake clock for `why`, and
     /// returns the time it waits until.
     pub fn waiting_until(&self, pid: u32, why: &str) -> i64 {

@@ -185,6 +185,39 @@ fn the_parents_agent_folds_its_helper_and_the_output_names_both_old_tips() {
     assert_eq!(f.w.home.events_of("folded").len(), 1);
 }
 
+/// The row "Folded: `kk reopen`. At the parent's tip": the newest
+/// finished tip of the parent, which now holds the helper's work too.
+/// The helper is a child of its parent again, and the event names its
+/// old revision.
+#[test]
+fn a_folded_helper_reopens_at_its_parents_tip() {
+    let f = family("");
+    f.as_auth(&["close", "helper"]).expect_ok();
+    f.assert_folded();
+    // The parent finishes more work after the fold.
+    let newer = f.w.home.finish(&f.auth, "more.txt", "More");
+    f.w.kk(&["ls"]).expect_ok();
+    assert_eq!(f.row("auth")["tip_commit"], json!(newer));
+
+    f.w.home.save_conversation(&f.helper);
+    let run = f.w.kk(&["reopen", "helper", "--json"]);
+    run.expect_ok();
+    assert_eq!(run.json()["start"], json!(newer));
+    let helper = f.row("helper");
+    assert_eq!(helper["lifecycle"], "active");
+    assert_eq!(helper["parent_id"], json!(f.auth.id));
+    assert_eq!(helper["synced_base"], json!(newer));
+    assert_eq!(f.w.home.commit(&f.helper.workspace, "@-"), newer);
+    assert_eq!(
+        read(&f.helper.workspace.join("helper.txt")),
+        "Add the helper\n"
+    );
+    let reopened = f.w.home.events_of("thread_reopened");
+    assert_eq!(reopened.len(), 1);
+    let shown = super::detail(&reopened[0]);
+    assert_eq!(shown["old_revisions"], json!([f.tip]), "{shown:#}");
+}
+
 #[test]
 fn an_owners_child_with_no_terminal_exits_3_naming_fold_and_keep() {
     let f = family("");

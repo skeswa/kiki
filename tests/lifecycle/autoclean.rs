@@ -660,3 +660,44 @@ fn the_crash_tests_cover_every_reachable_stop_point() {
     covered.sort();
     assert_eq!(covered, wanted);
 }
+
+/// The row "Landed by a squash, then cleaned up: `kk reopen`. At the
+/// current trunk, with none of the squashed work replayed. Old revision
+/// ids are in the events."
+#[test]
+fn a_landed_thread_that_was_cleaned_up_reopens_at_todays_trunk() {
+    let Landed { w, auth, a1, at } = landed();
+    set_clock(&w, at + 61 * MINUTE);
+    cleanups(&w);
+    assert_cleaned_up(&w, &auth);
+    // Trunk moves on after the cleanup.
+    w.home.land(
+        &w.repo,
+        &[("Other work", &[("other.txt", Some("other\n"))])],
+    );
+    w.kk(&["ls"]).expect_ok();
+    let trunk = w.home.commit(&w.repo, "main@origin");
+
+    let conversation = w.home.save_conversation(&auth);
+    let run = w.kk(&["reopen", "auth", "--json"]);
+    run.expect_ok();
+    assert_eq!(run.json()["start"], json!(trunk));
+    let row = w.thread("auth");
+    assert_eq!(row["lifecycle"], "active");
+    assert_eq!(row["synced_base"], json!(trunk));
+    assert_eq!(row["parent_id"], Value::Null);
+    // The folder sits right on trunk: the squashed work is there once,
+    // from trunk, and none of the thread's old revisions came back.
+    assert_eq!(w.home.commit(&auth.workspace, "@-"), trunk);
+    assert_eq!(read(&auth.workspace.join("a.txt")), "A1\n");
+    assert_eq!(read(&auth.workspace.join("other.txt")), "other\n");
+    assert_eq!(read(&auth.workspace.join(".env")), "SECRET=1\n");
+    assert_eq!(
+        w.live_sessions("auth")[0]["harness_session_id"],
+        json!(conversation)
+    );
+    let reopened = w.home.events_of("thread_reopened");
+    assert_eq!(reopened.len(), 1);
+    let shown = detail(&reopened[0]);
+    assert_eq!(shown["old_revisions"], json!([a1]), "{shown:#}");
+}
