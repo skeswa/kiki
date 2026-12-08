@@ -24,7 +24,7 @@ use crate::config::TrunkUpdates;
 use crate::failure::Failure;
 use crate::operations::locks::{CATCH_UP_WAIT, COMMAND_WAIT};
 use crate::operations::{self, Context, Within};
-use crate::store::Store;
+use crate::store::{self, Store};
 
 /// What [`run`] did.
 #[derive(Debug, Clone)]
@@ -40,7 +40,41 @@ pub enum Due {
 
 /// Runs the thread's waiting update, or finishes one that a crash cut
 /// short, if `at` (or, without it, the records) makes this a safe moment.
+///
+/// When the update waits, the reason is kept in `meta` under
+/// `waits.<thread_id>`, so `kk status` can say why
+/// (`docs/reference/book/09-commands.md#kk-status`).
 pub fn run(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    at: Option<Moment>,
+) -> Result<Due, Failure> {
+    let due = run_now(cx, store, thread_id, at)?;
+    let why = match &due {
+        Due::Waits(why) => Some(why.as_str()),
+        Due::Nothing | Due::Ran(_) => None,
+    };
+    let key = waits_key(thread_id);
+    if store::meta(store.reader(), &key)?.as_deref() != why {
+        store.write(|tx| match why {
+            Some(why) => store::set_meta(tx, &key, why),
+            None => {
+                tx.execute("DELETE FROM meta WHERE key = ?1", [&key])
+                    .map_err(db("forget why an update waits"))?;
+                Ok(())
+            }
+        })?;
+    }
+    Ok(due)
+}
+
+/// The `meta` key that holds why the thread's update last waited.
+pub fn waits_key(thread_id: &str) -> String {
+    format!("waits.{thread_id}")
+}
+
+fn run_now(
     cx: &Context<'_>,
     store: &mut Store,
     thread_id: &str,
@@ -178,6 +212,11 @@ fn held_back(
 ) -> Result<Option<String>, Failure> {
     if let Some(why) = &thread.diverged {
         return Ok(Some(format!("{} is diverged ({why})", thread.slug)));
+    }
+    // Catch-up wrote down that a conflict, or an unfinished revision,
+    // beneath the thread holds it back (`05-cascade.md#a-conflict-in-the-middle`).
+    if let Some(why) = store::meta(store.reader(), &crate::catchup::behind::held_key(&thread.thread_id))? {
+        return Ok(Some(format!("{}: {why}", thread.slug)));
     }
     let open: Option<String> = store
         .reader()

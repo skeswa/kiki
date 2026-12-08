@@ -397,6 +397,13 @@ fn an_agent_in_a_turn_or_at_a_permission_prompt_is_not_idle() {
         waits["why"].as_str().unwrap().contains("in a turn"),
         "{waits}"
     );
+    // `kk status` says why the update waits.
+    let shown = w.home.kk_in(&w.repo, &["status", "tests"]);
+    assert!(
+        shown.stdout.contains("waiting: its agent is in a turn"),
+        "{}",
+        shown.stdout
+    );
 
     w.home
         .agent_hook(
@@ -641,10 +648,30 @@ fn a_conflict_from_a_move_holds_the_grandchild_back_until_it_is_fixed() {
         shown.stdout
     );
 
-    // `docs` is given nothing new while the conflict stays.
+    // `docs` is given nothing new while the conflict stays. It shows as
+    // behind, waiting for `tests`, and is not diverged
+    // (`05-cascade.md#a-conflict-in-the-middle`).
     let docs_due = w.home.drive(&["due", "docs"]);
     docs_due.expect_ok();
-    assert_ne!(docs_due.json()["state"], "done");
+    assert_eq!(docs_due.json()["state"], "waits", "{}", docs_due.stdout);
+    let docs_status = w.home.kk_in(&w.repo, &["status", "docs", "--json"]);
+    let docs_shown = docs_status.json();
+    assert_eq!(docs_shown["conditions"], json!(["behind"]), "{docs_shown}");
+    assert_eq!(
+        docs_shown["update"]["reason"],
+        "it waits for tests to fix its conflict"
+    );
+    assert!(w.home.events_of("diverged").is_empty());
+    let docs_sync = w.home.kk_in(&docs.workspace, &["sync", "--json"]);
+    docs_sync.expect_code(4);
+    assert!(
+        docs_sync.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("waits for tests to fix its conflict"),
+        "{}",
+        docs_sync.stdout
+    );
     assert!(
         w.home
             .base_updates(&docs.id)

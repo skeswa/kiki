@@ -109,6 +109,10 @@ pub struct Chain {
     /// trunk (`docs/reference/book/05-cascade.md#trunk`).
     pub sits_on_trunk: bool,
     pub bookmark: Bookmark,
+    /// The thread sits on a rewrite of its own base that is above its
+    /// parent's finished tip, as when a conflict appeared beneath it. It
+    /// waits for the parent (`05-cascade.md#a-conflict-in-the-middle`).
+    pub held_by_parent: bool,
     /// jj would call the thread's folder stale: jj rewrote its working
     /// revision somewhere else, so the files on disk are older
     /// ([`mark_stale`]).
@@ -555,13 +559,13 @@ fn work_out(threads: &[Known], graph: &Graph) -> Chains {
             }
         }
         let set = graph.ancestors(at, &stop);
-        let chain = one_chain(thread, graph, at, &set);
+        let chain = one_chain(thread, graph, at, &set, false);
         sets.insert(thread.thread_id.clone(), set);
         chains.insert(thread.thread_id.clone(), chain);
     }
 
     // Then what one chain says about another.
-    let reasons = cross_check(threads, graph, &sets, &chains);
+    let (reasons, held) = cross_check(threads, graph, &sets, &chains);
     for (thread_id, reason) in reasons {
         if let Some(chain) = chains.get_mut(&thread_id)
             && chain.diverged.is_none()
@@ -569,12 +573,42 @@ fn work_out(threads: &[Known], graph: &Graph) -> Chains {
             chain.diverged = Some(reason);
         }
     }
+    // A child held back by a conflict beneath it carries that conflict in
+    // its own commits, because jj rebuilt them on top of it. Its agent is
+    // not asked to fix it (`05-cascade.md#a-conflict-in-the-middle`), so
+    // it does not count as the child's own.
+    for thread_id in held {
+        let (Some(thread), Some(set)) = (by_id.get(thread_id.as_str()), sets.get(&thread_id))
+        else {
+            continue;
+        };
+        let Some(at) = graph.working(&thread.workspace_name) else {
+            continue;
+        };
+        let mut chain = one_chain(thread, graph, at, set, true);
+        chain.held_by_parent = true;
+        // A reason found when comparing threads still stands.
+        if let Some(old) = chains.get(&thread_id)
+            && chain.diverged.is_none()
+        {
+            chain.diverged = old.diverged.clone();
+        }
+        chains.insert(thread_id, chain);
+    }
     chains
 }
 
 /// One thread's chain from its set of revisions, before any check that
 /// needs another thread.
-fn one_chain(thread: &Known, graph: &Graph, at: &str, set: &HashSet<String>) -> Chain {
+/// With `inherited`, the conflicts in the chain came from beneath it, so
+/// they do not make its revisions unfinished.
+fn one_chain(
+    thread: &Known,
+    graph: &Graph,
+    at: &str,
+    set: &HashSet<String>,
+    inherited: bool,
+) -> Chain {
     // jj lists each commit before its parents, so `@` comes first.
     let revisions: Vec<Revision> = graph
         .order
@@ -589,10 +623,13 @@ fn one_chain(thread: &Known, graph: &Graph, at: &str, set: &HashSet<String>) -> 
                 title: node.title.clone(),
                 described: node.described,
                 empty: node.empty,
-                conflict: node.conflict,
+                conflict: node.conflict && !inherited,
                 files: node.files.clone(),
                 working,
-                finished: !working && node.described && !node.empty && !node.conflict,
+                finished: !working
+                    && node.described
+                    && !node.empty
+                    && (!node.conflict || inherited),
             }
         })
         .collect();
@@ -662,6 +699,7 @@ fn one_chain(thread: &Known, graph: &Graph, at: &str, set: &HashSet<String>) -> 
         sits_on,
         sits_on_trunk,
         bookmark,
+        held_by_parent: false,
         stale: false,
         revisions,
         seen: (
@@ -733,14 +771,17 @@ fn lowest(graph: &Graph, set: &HashSet<String>) -> Option<String> {
 }
 
 /// The checks that compare two threads: a revision that belongs to another
-/// thread, and a child sitting on its parent's unfinished work.
+/// thread, and a child sitting on its parent's unfinished work. Returns
+/// the reasons that make threads diverged, and the children that wait for
+/// their parent instead.
 fn cross_check(
     threads: &[Known],
     graph: &Graph,
     sets: &HashMap<String, HashSet<String>>,
     chains: &Chains,
-) -> Vec<(String, String)> {
+) -> (Vec<(String, String)>, Vec<String>) {
     let mut reasons = Vec::new();
+    let mut held = Vec::new();
     // Revisions below `detached_at_commit` came from the old parent of a
     // detached thread, so they are known and not foreign
     // (`03-threads.md#detaching`).
@@ -830,6 +871,23 @@ fn cross_check(
         // `tip_above` keeps the remembered tip, which is not in the list;
         // the whole list is then below it.
         if at < tip_at && !parent_chain.tip_above {
+            // The child sits on a rewrite of the base it last synced to,
+            // and that base was finished. jj rebuilt it, and something
+            // beneath it, such as a conflict from the parent's own update,
+            // is no longer finished. The child waits for the parent to fix
+            // it (`05-cascade.md#a-conflict-in-the-middle`). A base that was
+            // never finished still makes it diverged.
+            let was_finished = graph
+                .nodes
+                .get(&thread.synced_base)
+                .is_some_and(|old| old.described && !old.empty && !old.conflict);
+            if *on != thread.synced_base
+                && graph.nodes[on].change == thread.base_change
+                && was_finished
+            {
+                held.push(thread.thread_id.clone());
+                continue;
+            }
             reasons.push((
                 thread.thread_id.clone(),
                 format!(
@@ -840,7 +898,7 @@ fn cross_check(
             ));
         }
     }
-    reasons
+    (reasons, held)
 }
 
 /// Where the thread's bookmark stands. `tip` is the finished tip, or

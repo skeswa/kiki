@@ -284,6 +284,17 @@ pub(crate) fn status(
         .clone()
         .unwrap_or_else(|| "trunk".to_string());
 
+    // Why a waiting update has not run: a parent that holds it back, as
+    // catch-up found, or else the last reason the update gave.
+    let waits_why = match &view.update {
+        Some((state, _)) if state == "waiting" => {
+            match crate::store::meta(conn, &crate::catchup::behind::held_key(&row.thread_id))? {
+                Some(why) => Some(why),
+                None => crate::store::meta(conn, &crate::update::due::waits_key(&row.thread_id))?,
+            }
+        }
+        _ => None,
+    };
     let mut shape = view.shape();
     shape["base"] = json!({ "thread": view.parent_name, "commit": row.synced_base });
     shape["update"] = match &view.update {
@@ -296,7 +307,7 @@ pub(crate) fn status(
                     |found| found.get(0),
                 )
                 .ok();
-            json!({ "to": to, "shape": update_shape, "state": state, "reason": null })
+            json!({ "to": to, "shape": update_shape, "state": state, "reason": waits_why })
         }
         None => Value::Null,
     };
@@ -331,7 +342,10 @@ pub(crate) fn status(
         view.agent.display
     )];
     let update = match &view.update {
-        Some((state, to)) => format!(" → {} {state}", short(to)),
+        Some((state, to)) => match &waits_why {
+            Some(why) => format!(" → {} {state}: {why}", short(to)),
+            None => format!(" → {} {state}", short(to)),
+        },
         None => String::new(),
     };
     lines.push(format!(

@@ -485,3 +485,53 @@ fn a_crash_before_moving_the_bookmark_is_finished_by_the_next_catch_up() {
 fn a_crash_after_moving_the_bookmark_is_finished_by_the_next_catch_up() {
     crash_while_moving_the_bookmark("chain.move_bookmark:after");
 }
+
+#[test]
+fn a_diverged_child_gets_no_update_until_its_chain_is_straight_again() {
+    let (home, repo, repo_id) = setup();
+    home.write_config("[update]\nquiet_period = \"0s\"\n");
+    let auth = home.add_thread(&repo, &repo_id, "auth");
+    let a1 = home.finish(&auth, "a1.txt", "A1");
+    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
+    let b1 = home.finish(&tests, "b1.txt", "B1");
+    let a2 = home.finish(&auth, "a2.txt", "A2");
+    home.kk_in(&repo, &["ls"]).expect_ok();
+    assert_eq!(home.base_updates(&tests.id)[0]["to_commit"], json!(a2));
+
+    // `tests` makes a merge with a revision off trunk: it is diverged.
+    home.jj(&repo, &["new", "main", "-m", "Side work"]);
+    std::fs::write(repo.join("side.txt"), "side\n").unwrap();
+    home.jj(&repo, &["new"]);
+    let side = home.commit(&repo, "@-");
+    home.jj(&tests.workspace, &["new", &b1, &side, "-m", "Merge side"]);
+    std::fs::write(tests.workspace.join("m.txt"), "m\n").unwrap();
+    home.jj(&tests.workspace, &["new"]);
+    let merge = home.commit(&tests.workspace, "@-");
+    assert!(conditions(&status(&home, &repo, "tests")).contains(&"diverged".to_string()));
+
+    // The waiting update does not run, and a newer base does not move it.
+    let due = home.drive(&["due", "tests"]);
+    due.expect_ok();
+    assert_eq!(due.json()["state"], "waits", "{}", due.stdout);
+    assert!(
+        due.json()["why"].as_str().unwrap().contains("diverged"),
+        "{}",
+        due.stdout
+    );
+    let a3 = home.finish(&auth, "a3.txt", "A3");
+    home.kk_in(&repo, &["ls"]).expect_ok();
+    let updates = home.base_updates(&tests.id);
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["to_commit"], json!(a2));
+    assert_eq!(updates[0]["state"], "waiting");
+    assert!(!tests.workspace.join("a2.txt").exists());
+
+    // Once the chain is straight, the update goes to the newest tip.
+    home.jj(&tests.workspace, &["rebase", "-s", &merge, "-d", &b1]);
+    home.kk_in(&repo, &["ls"]).expect_ok();
+    assert_eq!(home.base_updates(&tests.id)[0]["to_commit"], json!(a3));
+    let done = home.drive(&["due", "tests"]);
+    done.expect_ok();
+    assert_eq!(done.json()["state"], "done", "{}", done.stdout);
+    assert!(tests.workspace.join("a3.txt").is_file());
+}

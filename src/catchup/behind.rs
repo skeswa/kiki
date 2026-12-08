@@ -57,25 +57,28 @@ pub(crate) fn record(
     trunk: Option<&str>,
 ) -> Result<(), Failure> {
     follow_trunk(tx, repo_id, now, chains, trunk)?;
-    let children: Vec<(String, String, String)> = {
+    let children: Vec<(String, String, String, String)> = {
         let mut statement = tx
             .prepare(
-                "SELECT thread_id, parent_id, synced_base FROM threads
-                 WHERE repo_id = ?1 AND parent_id IS NOT NULL
-                   AND lifecycle IN ('active','proposed')
-                 ORDER BY created_at, thread_id",
+                "SELECT t.thread_id, t.parent_id, t.synced_base, p.slug
+                 FROM threads t JOIN threads p ON p.thread_id = t.parent_id
+                 WHERE t.repo_id = ?1 AND t.lifecycle IN ('active','proposed')
+                 ORDER BY t.created_at, t.thread_id",
             )
             .map_err(db("list the child threads"))?;
         statement
-            .query_map([repo_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .query_map([repo_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
             .map_err(db("list the child threads"))?
             .collect::<Result<_, _>>()
             .map_err(db("list the child threads"))?
     };
-    for (thread_id, parent_id, synced_base) in children {
+    for (thread_id, parent_id, synced_base, parent_slug) in children {
         let (Some(child), Some(parent)) = (chains.get(&thread_id), chains.get(&parent_id)) else {
             continue;
         };
+        set_held(tx, &thread_id, None)?;
         // A diverged chain cannot be read safely, so kiki waits for
         // `kk repair` (`05-cascade.md#what-starts-an-update`). A parent
         // whose remembered tip is above its `@`, as after `jj edit`, keeps
@@ -94,18 +97,33 @@ pub(crate) fn record(
         // A child that sits above its parent's finished tip, as when a
         // revision beneath it now has a conflict, waits until the parent
         // fixes it (`05-cascade.md#a-conflict-in-the-middle`). Moving it down
-        // would take work out from under it.
+        // would take work out from under it. jj rebuilt it already, so it
+        // shows as `behind`, with the reason that `kk status` and `kk sync`
+        // give.
         let tip_at = parent
             .revisions
             .iter()
             .position(|revision| revision.commit == *target)
             .unwrap_or(parent.revisions.len());
-        if parent
+        let sits_at = parent
             .revisions
             .iter()
-            .position(|revision| revision.commit == *on)
-            .is_some_and(|at| at < tip_at)
-        {
+            .position(|revision| revision.commit == *on);
+        if let Some(at) = sits_at.filter(|at| *at < tip_at) {
+            let below = &parent.revisions[at..];
+            let why = match below.iter().find(|revision| revision.conflict) {
+                Some(_) => format!("it waits for {parent_slug} to fix its conflict"),
+                None => format!(
+                    "it waits for {parent_slug} to finish {} again",
+                    crate::chain::short(on)
+                ),
+            };
+            set_held(tx, &thread_id, Some(&why))?;
+            let due = (*on != synced_base || child.stale).then(|| Due {
+                shape: "rewritten",
+                to: on.clone(),
+            });
+            settle(tx, repo_id, &thread_id, &synced_base, due, now)?;
             continue;
         }
         let due = if on != target {
@@ -128,6 +146,24 @@ pub(crate) fn record(
         settle(tx, repo_id, &thread_id, &synced_base, due, now)?;
     }
     Ok(())
+}
+
+/// The `meta` key that says why a child waits for its parent, if it does.
+/// [`crate::update::due`] reads it and holds the update back.
+pub fn held_key(thread_id: &str) -> String {
+    format!("held.{thread_id}")
+}
+
+/// Writes down, or forgets, why a child waits for its parent.
+fn set_held(tx: &Transaction<'_>, thread_id: &str, why: Option<&str>) -> Result<(), Failure> {
+    match why {
+        Some(why) => crate::store::set_meta(tx, &held_key(thread_id), why),
+        None => {
+            tx.execute("DELETE FROM meta WHERE key = ?1", [held_key(thread_id)])
+                .map_err(db("forget why a child waits"))?;
+            Ok(())
+        }
+    }
 }
 
 /// Writes, changes, or drops the waiting trunk update of each root thread.

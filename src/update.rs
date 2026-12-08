@@ -883,6 +883,18 @@ pub fn run_checked(
             }
         };
         let thread = find_thread(store, word)?;
+        if matches!(start.target, Target::Waiting)
+            && let Some(why) = crate::store::meta(
+                store.reader(),
+                &crate::catchup::behind::held_key(&thread.thread_id),
+            )?
+        {
+            return Err(Failure::new(
+                4,
+                "update_waiting",
+                format!("the update of {} waits: {why}", thread.slug),
+            ));
+        }
         if let Some(why) = &thread.diverged {
             return Err(Failure::new(
                 4,
