@@ -483,6 +483,11 @@ impl Look {
         conn: &Connection,
         ids: &[String],
     ) -> Result<Vec<View>, Failure> {
+        // One read transaction, so every view comes from one moment. A
+        // `Stop` hook writes the turn and the last message together; read
+        // apart, the turn could be new and the message old.
+        let snapshot = conn.unchecked_transaction().map_err(db("begin a read"))?;
+        let conn: &Connection = &snapshot;
         let mut views = Vec::new();
         for id in ids {
             let row = view::row(conn, id)?
