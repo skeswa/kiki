@@ -46,10 +46,10 @@ A fast end-to-end test checks results through the same surfaces a user has: outp
 
 ### Speed rules
 
-Slow tests do not get run, so speed is part of the test's job. These are starting budgets on a developer's laptop. Nothing has been measured yet; the first working suite must measure them.
+Slow tests do not get run, so speed is part of the test's job. These are the budgets on the owner's Mac.
 
 - One fast [end-to-end test](appendix-a-glossary.md#ext-end-to-end) finishes within 1 second.
-- The whole fast suite, with its unit tests, finishes within 30 seconds. Build time is not counted.
+- The whole fast suite, with its unit tests, finishes within 2 minutes ([D-0039](https://github.com/skeswa/kiki/blob/main/journal/decisions/0039-give-the-fast-suite-a-two-minute-budget.md)). Build time is not counted.
 
 To stay inside them:
 

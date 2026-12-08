@@ -4,7 +4,7 @@
 - Decided by: owner, 2026-11-30, for the preference; source: the instruction "Update the docs in the repo to prefer super fast end to end integration testing and only to use unit testing for really complicated difficult to understand logic". The agent carrying it out chose the details listed under "Agent choices" below.
 - Topic: Testing
 - Supersedes: —
-- Superseded by: [D-0025](0025-replace-the-daemon-with-a-watcher.md) for the startup rule only
+- Superseded by: [D-0025](0025-replace-the-daemon-with-a-watcher.md) for the startup rule only; [D-0039](0039-give-the-fast-suite-a-two-minute-budget.md) for the suite budget only
 
 ## Decision
 
