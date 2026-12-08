@@ -12,7 +12,8 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 
 use super::model::{RowModel, Tone};
 use super::theme::Palette;
-use super::{Focus, Overlay, Tui};
+use super::{Approval, Focus, FormKind, Overlay, Tui};
+use crate::cli::threads::short;
 
 /// How much fits, by the terminal's width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -302,15 +303,19 @@ fn attention_lines(tui: &Tui<'_>, palette: &Palette, room: Room) -> Vec<Line<'st
             let mark = if selected { '>' } else { ' ' };
             let text = if room >= Room::Medium {
                 format!(
-                    " {mark} {}  {:<14} {:<28} {}",
-                    item.glyph, item.thread, item.words, item.help
+                    " {mark} {}  {:<14} {:<32} {:>4}   {}",
+                    item.glyph,
+                    cut_middle(&item.thread, 14),
+                    item.words,
+                    item.age,
+                    item.help
                 )
             } else {
                 format!(
                     " {mark} {} {}   {}",
                     item.glyph,
                     cut_middle(&item.thread, room.name_room()),
-                    item.words
+                    item.short
                 )
             };
             let line = Line::from(text);
@@ -359,7 +364,7 @@ fn bottom_lines(tui: &Tui<'_>, width: usize, room: Room, palette: &Palette) -> V
     };
     let keys = match room {
         Room::Full | Room::Medium => {
-            " enter show  n new  N child  x close  o reopen  s restart  ? help  q quit"
+            " enter show  n new  N child  p prompt  x close  a approve  ? help  q quit"
         }
         _ => " ? keys   q quit",
     };
@@ -373,24 +378,39 @@ fn overlay(tui: &Tui<'_>, frame: &mut Frame<'_>, area: Rect, palette: &Palette) 
         Overlay::None => return,
         Overlay::Help => ("keys".to_string(), help_lines(), false),
         Overlay::Form(form) => {
-            let title = match &form.base {
-                Some((_, name)) => format!("new thread on {name}"),
-                None => "new thread on trunk".to_string(),
-            };
             let cursor = |field: usize| if form.field == field { "▏" } else { "" };
             let mark = |field: usize| if form.field == field { '>' } else { ' ' };
-            let mut lines = vec![
-                format!("{} name    {}{}", mark(0), form.name, cursor(0)),
-                format!("{} prompt  {}{}", mark(1), form.prompt, cursor(1)),
-            ];
+            let (title, mut lines, keys) = match &form.kind {
+                FormKind::New(base) => (
+                    match base {
+                        Some((_, name)) => format!("new thread on {name}"),
+                        None => "new thread on trunk".to_string(),
+                    },
+                    vec![
+                        format!("{} name    {}{}", mark(0), form.name, cursor(0)),
+                        format!("{} prompt  {}{}", mark(1), form.prompt, cursor(1)),
+                    ],
+                    "tab next field   enter create   esc cancel",
+                ),
+                FormKind::Prompt(_, name) => (
+                    format!("prompt {name}"),
+                    vec![format!("> message  {}{}", form.prompt, cursor(1))],
+                    "enter send   esc cancel",
+                ),
+            };
             if let Some(error) = &form.error {
                 lines.push(String::new());
                 lines.extend(error.lines().map(str::to_string));
             }
             lines.push(String::new());
-            lines.push("tab next field   enter create   esc cancel".to_string());
+            lines.push(keys.to_string());
             (title, lines, true)
         }
+        Overlay::Approve(approval) => (
+            format!("approve {}", approval.card.name),
+            approval_lines(approval),
+            false,
+        ),
         Overlay::Confirm {
             title,
             plan,
@@ -480,6 +500,71 @@ fn overlay(tui: &Tui<'_>, frame: &mut Frame<'_>, area: Rect, palette: &Palette) 
     frame.render_widget(Paragraph::new(text).block(block), card);
 }
 
+/// The approval card: where the work goes, its exact tip, its revisions
+/// and changes, its checks, and how to see it, as the spec draws it
+/// (`docs/reference/book/10-interface/spec.md#approvals`).
+fn approval_lines(approval: &Approval) -> Vec<String> {
+    let card = &approval.card;
+    let mut lines = Vec::new();
+    if let Some(refused) = &approval.refused {
+        lines.push(refused.clone());
+        lines.push(String::new());
+    }
+    lines.push(format!("into       {}", card.into));
+    // "recorded": the tip is the one kiki stored for this approval, so a
+    // yes covers exactly it.
+    lines.push(format!("tip        {} (recorded)", short(&card.tip)));
+    for (at, title) in card.revisions.iter().enumerate() {
+        if at == 0 {
+            lines.push(format!("revisions  {:<3} {title}", card.revisions.len()));
+        } else {
+            lines.push(format!("               {title}"));
+        }
+    }
+    if card.revisions.is_empty() {
+        lines.push("revisions  0".to_string());
+    }
+    lines.push(format!(
+        "changes    {}  +{} -{}",
+        plural(card.files, "file"),
+        card.added,
+        card.removed
+    ));
+    if card.checks.is_empty() {
+        lines.push("checks     none".to_string());
+    }
+    for (at, (command, state)) in card.checks.iter().enumerate() {
+        let lead = if at == 0 { "checks" } else { "" };
+        lines.push(format!("{lead:<10} {command}  {state}"));
+    }
+    lines.push(String::new());
+    lines.push(format!(
+        "see it:  jj diff --from {} --to {}",
+        short(&card.base),
+        short(&card.tip)
+    ));
+    if card.approval == "pr" {
+        lines.push(match &card.pr_url {
+            Some(url) => format!("decide on GitHub:  {url}"),
+            None => "decide on GitHub, once its pull request is open".to_string(),
+        });
+    }
+    lines.push(String::new());
+    match &approval.reason {
+        Some(reason) => {
+            lines.push(format!("> reason  {reason}▏"));
+            lines.push(String::new());
+            lines.push("enter reject      esc back".to_string());
+        }
+        None if card.approval == "pr" => {
+            lines.push("r reject with a reason      esc leave it waiting".to_string());
+        }
+        None => lines
+            .push("a approve      r reject with a reason      esc leave it waiting".to_string()),
+    }
+    lines
+}
+
 /// Every key and the command it runs
 /// (`docs/reference/book/10-interface/spec.md#keys`).
 fn help_lines() -> Vec<String> {
@@ -493,6 +578,8 @@ fn help_lines() -> Vec<String> {
             "new child of the selected thread",
             "kk new --base <thread>",
         ),
+        ("p", "send the agent a prompt", "kk prompt"),
+        ("a", "open the approval card", "kk approve"),
         ("x", "close the thread", "kk close"),
         ("o", "reopen a closed thread", "kk reopen"),
         ("s", "restart a stopped agent", "kk restart"),

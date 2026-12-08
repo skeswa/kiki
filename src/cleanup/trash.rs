@@ -659,7 +659,7 @@ pub fn disk_low_now(conn: &Connection) -> Result<Option<String>, Failure> {
 }
 
 /// A size in bytes for people, such as `14 GB`.
-fn human(bytes: u64) -> String {
+pub fn human(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
     let mut size = bytes as f64;
     let mut unit = 0;

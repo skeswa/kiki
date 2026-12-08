@@ -582,7 +582,7 @@ fn repo_status(cx: &Context<'_>, store: &Store, repo: &Repo) -> Result<Output, F
     let settings = Config::load()?.settings(Some(&repo.root_path));
     let views = views(cx, conn, &settings, repo, false)?;
     let (repo_json, lines) = repo_listing(cx, conn, &settings, repo, &views, None)?;
-    let attention = attention(cx, store, repo, &views)?;
+    let attention = super::attention::attention(cx, store, repo, &views)?;
 
     let watcher = crate::watch::status(cx, conn)?;
     let mut text = vec![
@@ -598,74 +598,18 @@ fn repo_status(cx: &Context<'_>, store: &Store, repo: &Repo) -> Result<Output, F
     for item in &attention {
         text.push(format!(
             "  attention {}  {}",
-            item["thread"].as_str().unwrap_or("kiki"),
-            item["kind"].as_str().unwrap_or_default()
+            item.thread.as_deref().unwrap_or("kiki"),
+            item.kind
         ));
     }
     Ok(Output {
         json: json!({
             "repo": repo_json,
             "watcher": super::watch::status_json(&watcher),
-            "attention": attention,
+            "attention": attention.iter().map(super::attention::Item::json).collect::<Vec<_>>(),
         }),
         text: text.join("\n"),
     })
-}
-
-/// What waits for a person in one repo, as `kk status` lists it and the
-/// TUI's attention list shows it: each cause of an attention event that is
-/// still there (`docs/reference/book/12-observability.md#attention-events`).
-///
-/// Most come from `kk repair`'s list, so the two never disagree. A blocked
-/// agent and a usage limit are not repair problems, so they are added here.
-/// An item that belongs to no thread, such as a bad Rex server, has a null
-/// `thread`.
-pub(crate) fn attention(
-    cx: &Context<'_>,
-    store: &Store,
-    repo: &Repo,
-    views: &[View],
-) -> Result<Vec<Value>, Failure> {
-    let mut attention = Vec::new();
-    for view in views {
-        let why = if view.row.lifecycle == "failed" {
-            Some("failed")
-        } else if view.agent.display == "blocked" && view.agent.limited {
-            Some("usage_limit")
-        } else if view.agent.display == "blocked" {
-            Some("agent_blocked")
-        } else if view.has("diverged") {
-            Some("diverged")
-        } else {
-            None
-        };
-        if let Some(kind) = why {
-            attention.push(
-                json!({ "thread": view.name(), "thread_id": view.row.thread_id, "kind": kind }),
-            );
-        }
-    }
-    for problem in crate::thread::repair::problems(cx, store, std::slice::from_ref(repo), None)? {
-        // A failed create and a diverged chain are listed above already.
-        if matches!(problem.kind, "creation_failed" | "diverged") {
-            continue;
-        }
-        attention.push(json!({
-            "thread": problem.thread_name,
-            "thread_id": problem.thread_id,
-            "kind": problem.kind,
-            "detail": problem.what,
-        }));
-    }
-    if let Some(low) = crate::cleanup::trash::disk_low_now(store.reader())? {
-        attention.push(json!({
-            "thread": null,
-            "thread_id": null,
-            "kind": "trash_disk_low",
-            "detail": low,
-        }));
-    }
-    Ok(attention)
 }
 
 /// One thread's view and its repo.

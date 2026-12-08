@@ -14,6 +14,7 @@
 //! | `type fix-ui`  | Types each character of the text.                         |
 //! | `refresh`      | Acts as if a second passed with no key.                   |
 //! | `clock 1796…`  | Sets the fake clock, as if time passed between two keys.  |
+//! | `run jj …`     | Runs a shell command and waits, as if someone else acted. |
 //! | `snap`         | Prints the screen's text.                                 |
 //! | `colors`       | Prints every color on the screen, one per line.           |
 //!
@@ -84,6 +85,18 @@ impl Screen for ScriptedScreen {
                 "clock" => {
                     let ms: i64 = rest.parse().map_err(|_| bad_step(format!("{line:?}")))?;
                     std::fs::write(self.layout.clock(), ms.to_string()).map_err(bad_step)?;
+                }
+                "run" => {
+                    // Something that happens while the person reads the
+                    // screen, such as an agent finishing a new revision.
+                    let done = std::process::Command::new("/bin/sh")
+                        .args(["-c", rest])
+                        .stdout(std::process::Stdio::null())
+                        .status()
+                        .map_err(bad_step)?;
+                    if !done.success() {
+                        return Err(bad_step(format!("{line:?} ended with {done}")));
+                    }
                 }
                 "snap" | "colors" => {
                     terminal.draw(|frame| app.draw(frame)).map_err(bad_step)?;

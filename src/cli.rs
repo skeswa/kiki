@@ -18,6 +18,7 @@ use crate::outside::Outside;
 use crate::store::Store;
 
 mod account;
+pub(crate) mod attention;
 pub(crate) mod confirm;
 pub(crate) mod events;
 mod finish;
@@ -26,7 +27,7 @@ mod repo;
 mod settings;
 pub(crate) mod switch;
 pub(crate) mod threads;
-mod wait;
+pub(crate) mod wait;
 mod watch;
 
 #[derive(Parser)]
@@ -592,7 +593,7 @@ pub fn run(outside: Outside) -> ExitCode {
             thread,
             reject,
             message,
-        }) => lifecycle::approve(&outside, &thread, reject.then_some(message).flatten()),
+        }) => lifecycle::approve(&outside, &thread, reject.then_some(message).flatten(), None),
         Some(Command::Reopen { thread, over_limit }) => {
             lifecycle::reopen(&outside, &thread, over_limit)
         }
@@ -756,7 +757,7 @@ pub(crate) fn tilde(path: &Path) -> String {
 /// While the TUI is open, text on standard error would land in the middle
 /// of its screen. So the TUI holds warnings instead ([`hold_warnings`]),
 /// and shows them itself.
-fn warn(warnings: &[String]) {
+pub(crate) fn warn(warnings: &[String]) {
     let held = HELD.with(|held| {
         let mut held = held.borrow_mut();
         match held.as_mut() {

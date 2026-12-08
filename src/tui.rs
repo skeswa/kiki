@@ -9,12 +9,9 @@
 //! It keeps no state. It reads the database when it opens, after each
 //! action, and when no key came for a second. Quitting stops nothing.
 //!
-//! Not built yet: the `p` and `a` keys and the approval card, because
-//! `kk prompt` and `kk approve` do not exist yet, and nothing in the TUI
-//! ships before its command (`docs/reference/book/15-build-sequencing.md#rules-for-every-stage`).
-//! The attention list shows only what `kk status` finds so far: failed
-//! creates, blocked agents, diverged threads, and stuck operations, with
-//! no age. The rest comes with Stage 3.
+//! The attention list is the one `kk status` prints
+//! ([`crate::cli::attention`]). The approval card runs `kk approve` with
+//! the tip it shows, so a yes covers only the work the person saw.
 
 mod draw;
 mod model;
@@ -86,8 +83,10 @@ enum Focus {
 enum Overlay {
     None,
     Help,
-    /// The form for `n` and `N`. `base` is the thread for `N`.
+    /// The form for `n`, `N`, and `p`.
     Form(Form),
+    /// The card for `a`: proposed work that waits for the owner's yes.
+    Approve(Approval),
     /// The plan of a command that asks before it acts, such as `kk close`.
     Confirm {
         thread_id: String,
@@ -111,13 +110,31 @@ enum Overlay {
 }
 
 struct Form {
-    base: Option<(String, String)>,
+    kind: FormKind,
     name: String,
     prompt: String,
-    /// 0 for the name, 1 for the prompt.
+    /// 0 for the name, 1 for the prompt. The `p` form has only the prompt.
     field: usize,
     /// Why kiki refused, if it did. The text stays.
     error: Option<String>,
+}
+
+/// What a form's Enter runs, with the thread it acts on as `(id, name)`.
+enum FormKind {
+    /// `kk new --base trunk`, or with a thread, `kk new --base <thread>`.
+    New(Option<(String, String)>),
+    /// `kk prompt <thread> -m <text>`.
+    Prompt(String, String),
+}
+
+/// The approval card and what the person is doing on it.
+struct Approval {
+    card: crate::thread::approve::Card,
+    /// Why the last key changed nothing, such as a tip that changed while
+    /// the person read the card. The card above it is the new one.
+    refused: Option<String>,
+    /// The reason being typed after `r`, or `None` before `r`.
+    reason: Option<String>,
 }
 
 struct Tui<'a> {
@@ -153,6 +170,10 @@ impl App for Tui<'_> {
             Overlay::None => self.key_on_screen(key),
             Overlay::Form(_) => {
                 self.key_in_form(key);
+                Flow::Stay
+            }
+            Overlay::Approve(_) => {
+                self.key_on_approval(key);
                 Flow::Stay
             }
             _ => {
@@ -243,11 +264,22 @@ impl Tui<'_> {
     }
 
     /// Shows what a command printed, or why it refused, then reads again.
+    ///
+    /// It catches up first. A command saves what jj looked like before it
+    /// acted, so without a new look the tree would show jj from before the
+    /// action, such as a bookmark that kiki itself just moved.
     fn finish(&mut self, result: Result<Output, Failure>) {
         let mut said = match result {
             Ok(output) => output.text,
             Err(failure) => failure_text(&failure),
         };
+        let scope = crate::catchup::Scope::Command {
+            cwd: self.cwd.clone(),
+        };
+        match crate::catchup::catch_up(&self.cx, &mut self.store, &scope) {
+            Ok(report) => cli::warn(&report.warnings),
+            Err(failure) => said.push_str(&format!("\n{}", failure_text(&failure))),
+        }
         for warning in cli::held_warnings() {
             said.push_str(&format!("\nkk: {warning}"));
         }
@@ -272,10 +304,20 @@ impl Tui<'_> {
                 self.show_closed = !self.show_closed;
                 self.reread();
             }
-            Key::Char('n') => self.open_form(None),
+            Key::Char('n') => self.open_form(FormKind::New(None)),
             Key::Char('N') => {
                 if let Some(target) = self.target() {
-                    self.open_form(Some(target));
+                    self.open_form(FormKind::New(Some(target)));
+                }
+            }
+            Key::Char('p') => {
+                if let Some((id, name)) = self.target() {
+                    self.open_form(FormKind::Prompt(id, name));
+                }
+            }
+            Key::Char('a') => {
+                if let Some((id, _)) = self.target() {
+                    self.open_approval(&id, None);
                 }
             }
             Key::Enter => {
@@ -346,12 +388,16 @@ impl Tui<'_> {
         }
     }
 
-    fn open_form(&mut self, base: Option<(String, String)>) {
+    fn open_form(&mut self, kind: FormKind) {
+        let field = match kind {
+            FormKind::New(_) => 0,
+            FormKind::Prompt(..) => 1,
+        };
         self.overlay = Overlay::Form(Form {
-            base,
+            kind,
             name: String::new(),
             prompt: String::new(),
-            field: 0,
+            field,
             error: None,
         });
     }
@@ -367,7 +413,11 @@ impl Tui<'_> {
         };
         match key {
             Key::Esc => self.overlay = Overlay::None,
-            Key::Tab | Key::BackTab | Key::Up | Key::Down => form.field = 1 - form.field,
+            Key::Tab | Key::BackTab | Key::Up | Key::Down => {
+                if matches!(form.kind, FormKind::New(_)) {
+                    form.field = 1 - form.field;
+                }
+            }
             Key::Backspace => {
                 field.pop();
             }
@@ -377,13 +427,30 @@ impl Tui<'_> {
                     let text = text.trim();
                     (!text.is_empty()).then(|| text.to_string())
                 };
+                let base = match &form.kind {
+                    FormKind::New(base) => base,
+                    FormKind::Prompt(id, _) => {
+                        // `p` is `kk prompt <thread> -m <text>`.
+                        match cli::wait::prompt(self.outside, id, &form.prompt) {
+                            Ok(output) => {
+                                self.overlay = Overlay::None;
+                                self.finish(Ok(output));
+                            }
+                            Err(failure) => {
+                                form.error = Some(failure_text(&failure));
+                                let _ = cli::held_warnings();
+                                self.reread();
+                            }
+                        }
+                        return;
+                    }
+                };
                 // `n` is `kk new --base trunk`; `N` is `kk new --base <thread>`.
                 let request = crate::thread::create::Request {
                     name: filled(&form.name),
                     prompt: filled(&form.prompt),
                     base: Some(
-                        form.base
-                            .as_ref()
+                        base.as_ref()
                             .map_or("trunk".to_string(), |(id, _)| id.clone()),
                     ),
                     ..Default::default()
@@ -459,6 +526,85 @@ impl Tui<'_> {
             }
             // Help and events close on any key.
             _ => {}
+        }
+    }
+
+    /// `a`: reads the approval card for the thread, after a catch-up. If
+    /// nothing waits for the owner, it says why, as `kk approve` would.
+    /// `refused` says why the last key on a card changed nothing.
+    fn open_approval(&mut self, thread_id: &str, refused: Option<String>) {
+        match cli::lifecycle::approval_card(self.outside, thread_id) {
+            Ok(card) => {
+                let _ = cli::held_warnings();
+                self.overlay = Overlay::Approve(Approval {
+                    card,
+                    refused,
+                    reason: None,
+                });
+                self.reread();
+            }
+            Err(failure) => {
+                self.finish(Err(failure));
+                if let Some(refused) = refused {
+                    let said = self.message.take().unwrap_or_default();
+                    self.message = Some(format!("kk: {refused}\n{said}"));
+                }
+            }
+        }
+    }
+
+    /// Keys on the approval card: `a` approves, `r` starts a reason and
+    /// Enter rejects with it, and `esc` leaves the work waiting.
+    fn key_on_approval(&mut self, key: Key) {
+        let Overlay::Approve(approval) = &mut self.overlay else {
+            return;
+        };
+        if let Some(reason) = &mut approval.reason {
+            match key {
+                Key::Esc => approval.reason = None,
+                Key::Backspace => {
+                    reason.pop();
+                }
+                Key::Char(typed) => reason.push(typed),
+                Key::Enter if reason.trim().is_empty() => {
+                    approval.refused = Some("type a reason first".to_string());
+                }
+                Key::Enter => {
+                    let reason = reason.trim().to_string();
+                    self.decide(Some(reason));
+                }
+                _ => {}
+            }
+            return;
+        }
+        match key {
+            Key::Esc | Key::Char('q') => self.overlay = Overlay::None,
+            // With `pr`, the decision is made on GitHub, so there is no `a`.
+            Key::Char('a') if approval.card.approval != "pr" => self.decide(None),
+            Key::Char('r') => {
+                approval.reason = Some(String::new());
+                approval.refused = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs `kk approve` for the tip on the card, or with `reject`,
+    /// `kk approve --reject -m <reason>`. If the tip changed, kiki
+    /// refuses and changes nothing, and the card is drawn again.
+    fn decide(&mut self, reject: Option<String>) {
+        let Overlay::Approve(approval) = std::mem::replace(&mut self.overlay, Overlay::None) else {
+            return;
+        };
+        let card = &approval.card;
+        let result =
+            cli::lifecycle::approve(self.outside, &card.thread_id, reject, Some(&card.tip));
+        match result {
+            Err(failure) if failure.reason == "tip_changed" => {
+                let _ = cli::held_warnings();
+                self.open_approval(&card.thread_id, Some(failure.message));
+            }
+            result => self.finish(result),
         }
     }
 

@@ -2,12 +2,13 @@
 //! drawing, so that a draw never reads anything.
 //!
 //! The rows come from the same code as `kk ls` and `kk status`:
-//! [`crate::thread::view`] for each thread, [`crate::cli::threads::attention`]
+//! [`crate::thread::view`] for each thread, [`crate::cli::attention`]
 //! for the attention list, and [`crate::watch::status`] for the watcher.
 
 use std::path::Path;
 
 use crate::catchup::{self, Repo};
+use crate::cli::attention::Item;
 use crate::cli::threads::{self as commands, plural, short, span};
 use crate::cli::tilde;
 use crate::config::{Config, Theme};
@@ -79,6 +80,11 @@ pub(super) struct AttentionModel {
     pub thread: String,
     pub glyph: &'static str,
     pub words: String,
+    /// One or two words for a narrow screen, such as `prompt` for
+    /// `waiting on a permission prompt`.
+    pub short: &'static str,
+    /// How long ago the cause began, such as `6m`, or empty if unknown.
+    pub age: String,
     /// The key that helps, and what it does.
     pub help: &'static str,
 }
@@ -122,9 +128,9 @@ impl Model {
                 .filter(|view| view.row.lifecycle != "closed")
                 .cloned()
                 .collect();
-            let attention = commands::attention(cx, store, repo, &open)?
+            let attention = crate::cli::attention::attention(cx, store, repo, &open)?
                 .iter()
-                .filter_map(|item| attention_line(item, &open))
+                .map(|item| attention_line(item, cx.now()))
                 .collect();
             let tree = view::tree(&views);
             let leads = view::tree_leads(&tree, true, ["├─ ", "└─ ", "│  ", "   "]);
@@ -285,36 +291,96 @@ fn details(cx: &Context<'_>, view: &View, agent_word: &str) -> Vec<String> {
     ]
 }
 
-/// An attention item from `kk status`, in the TUI's words
-/// (`docs/reference/book/10-interface/spec.md#attention-list`).
-fn attention_line(item: &serde_json::Value, views: &[View]) -> Option<AttentionModel> {
-    // An item that belongs to no thread, such as a bad Rex server or a low
-    // disk, has an empty id, and no key acts on it.
-    let thread_id = item["thread_id"].as_str().unwrap_or_default();
-    let crashed = views
-        .iter()
-        .any(|view| view.row.thread_id == thread_id && !view.agent.live);
-    let (glyph, words, help) = match item["kind"].as_str()? {
-        "failed" => ("!", "creating it failed", "f: repair"),
-        "agent_blocked" if crashed => ("◐", "agent crashed", "s: restart"),
-        "agent_blocked" => ("◐", "agent blocked", "enter: show"),
-        "usage_limit" => ("◐", "usage limit", "enter: show"),
-        "diverged" => ("!", "diverged", "f: repair"),
-        "operation_stuck" => ("!", "stuck operation", "f: repair"),
-        "two_harnesses" => ("!", "two harnesses", "f: repair"),
-        "agent_outlived_server" => ("!", "agent outlived Rex", "f: repair"),
-        "folder_missing" => ("!", "folder missing", "f: repair"),
-        "rex_server_bad" => ("!", "Rex server not answering", "kk repair"),
-        "rex_restarted" => ("!", "Rex restarted", "f: repair"),
-        "trash_late_edit" => ("!", "late edit in trash", "kk trash ls"),
-        "trash_disk_low" => ("!", "trash disk nearly full", "kk trash empty"),
-        _ => ("!", "needs you", "f: repair"),
+/// An attention item in the TUI's words, with the key that helps. The
+/// words and keys follow the table in
+/// `docs/reference/book/10-interface/spec.md#attention-list`.
+fn attention_line(item: &Item, now: i64) -> AttentionModel {
+    let about = item.about.as_deref();
+    let (glyph, words, short, help) = match (item.kind, item.why) {
+        ("agent_crashed", _) => ("◐", "agent crashed".to_string(), "crashed", "s: restart"),
+        ("rex_restarted", _) => (
+            "·",
+            format!("Rex restarted, {}", about.unwrap_or("agents stopped")),
+            "Rex restarted",
+            "kk restart --all",
+        ),
+        ("rex_server_bad", _) => ("!", "Rex server".to_string(), "Rex server", "kk repair"),
+        ("operation_stuck", _) => ("!", "stuck operation".to_string(), "stuck", "f: repair"),
+        ("trash_late_edit", _) => (
+            "!",
+            "late edit in trash".to_string(),
+            "late edit",
+            "kk trash restore",
+        ),
+        ("agent_blocked", Some("gave_up")) | ("delivery_failed", _) => (
+            "◐",
+            "could not continue".to_string(),
+            "gave up",
+            "p: prompt",
+        ),
+        ("agent_blocked", _) => (
+            "◐",
+            "waiting on a permission prompt".to_string(),
+            "prompt",
+            "enter: show",
+        ),
+        ("conflicted", _) => (
+            "✗",
+            about.map_or("conflict".to_string(), |file| format!("conflict in {file}")),
+            "conflict",
+            "enter: show",
+        ),
+        ("recovery", _) => ("!", "recovery".to_string(), "recovery", "f: repair"),
+        ("diverged", _) => ("!", "diverged".to_string(), "diverged", "f: repair"),
+        ("gate_failed", _) => ("◐", "checks failed".to_string(), "checks", "p: prompt"),
+        ("approval_wanted", _) => ("⇡", "approval wanted".to_string(), "approval", "a: approve"),
+        ("trash_disk_low", _) => (
+            "!",
+            about.map_or("trash disk low".to_string(), |free| {
+                format!("trash disk low, {free}")
+            }),
+            "disk low",
+            "kk trash empty",
+        ),
+        ("failed", _) => ("!", "creating it failed".to_string(), "failed", "f: repair"),
+        ("usage_limit", _) => ("◐", "usage limit".to_string(), "limit", "enter: show"),
+        ("two_harnesses", _) => ("!", "two harnesses".to_string(), "two agents", "f: repair"),
+        ("agent_outlived_server", _) => (
+            "!",
+            "agent outlived Rex".to_string(),
+            "outlived Rex",
+            "f: repair",
+        ),
+        ("folder_missing", _) => ("!", "folder missing".to_string(), "no folder", "f: repair"),
+        ("bookmark_moved", _) => ("!", "bookmark moved".to_string(), "bookmark", "f: repair"),
+        ("reopen_left_edits", _) => (
+            "!",
+            "reopen left edits".to_string(),
+            "left edits",
+            "f: repair",
+        ),
+        _ => ("!", "needs you".to_string(), "needs you", "f: repair"),
     };
-    Some(AttentionModel {
-        thread_id: thread_id.to_string(),
-        thread: item["thread"].as_str().unwrap_or("kiki").to_string(),
+    AttentionModel {
+        // An item that belongs to no thread, such as a bad Rex server or a
+        // low disk, has an empty id, and no key acts on it.
+        thread_id: item.thread_id.clone().unwrap_or_default(),
+        thread: item.thread.clone().unwrap_or_else(|| "kiki".to_string()),
         glyph,
-        words: words.to_string(),
+        words,
+        short,
+        age: item.since.map(|at| age(now - at)).unwrap_or_default(),
         help,
-    })
+    }
+}
+
+/// A short age for a narrow column: `40s`, `6m`, `3h`, or `2d`.
+fn age(ms: i64) -> String {
+    let seconds = (ms / 1000).max(0);
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3_600 => format!("{}m", seconds / 60),
+        3_600..86_400 => format!("{}h", seconds / 3_600),
+        _ => format!("{}d", seconds / 86_400),
+    }
 }

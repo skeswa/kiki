@@ -169,14 +169,19 @@ fn arriving(closed: &close::Closed) -> Output {
 }
 
 /// `kk approve`, or `kk approve --reject -m <reason>`.
+///
+/// The TUI passes `shown`, the tip on its card, so that a yes covers only
+/// the work the person saw. `kk approve` passes `None`.
 pub(crate) fn approve(
     outside: &Outside,
     thread: &str,
     reject: Option<String>,
+    shown: Option<&str>,
 ) -> Result<Output, Failure> {
     caller::require_owner("kk approve")?;
     let Started { cx, mut store, cwd } = begin(outside)?;
-    let done = crate::thread::approve::approve(&cx, &mut store, &cwd, thread, reject.as_deref())?;
+    let done =
+        crate::thread::approve::approve(&cx, &mut store, &cwd, thread, reject.as_deref(), shown)?;
     let mut lines = vec![format!(
         "{}  {}  {} revision(s), {} file(s), +{} −{}",
         done.name,
@@ -207,6 +212,17 @@ pub(crate) fn approve(
         }),
         text: lines.join("\n"),
     })
+}
+
+/// The TUI's approval card for a thread, read after a catch-up like any
+/// command. Only the owner may approve, so the card is the owner's too.
+pub(crate) fn approval_card(
+    outside: &Outside,
+    thread_id: &str,
+) -> Result<crate::thread::approve::Card, Failure> {
+    caller::require_owner("kk approve")?;
+    let Started { cx, store, .. } = begin(outside)?;
+    crate::thread::approve::card(&cx, &store, thread_id)
 }
 
 /// `kk reopen`.

@@ -246,15 +246,24 @@ fn the_tree_shows_children_under_parents_with_the_header_details_and_keys() {
     assert!(lines[6].starts_with("    └─ fix-login"), "{}", lines[6]);
     assert!(lines[3].contains("── ●  working") && lines[3].ends_with("claude-code"));
     assert!(lines[6].contains("── ◐  blocked"));
-    // The attention list names the blocked agent.
+    // The attention list names the blocked agent. Its run says nothing of
+    // an error, so it waits on a permission prompt.
     assert!(lines[7].starts_with("─ needs you (1) ─"));
-    assert!(lines[8].contains("◐  fix-login") && lines[8].contains("agent blocked"));
+    assert!(
+        lines[8].contains("◐  fix-login") && lines[8].contains("waiting on a permission prompt"),
+        "{}",
+        lines[8]
+    );
     // The details are the selected thread's.
     assert!(lines[9].starts_with("─ sync-screen ─"));
     assert!(lines[10].contains("base offline-sync ("));
     assert!(lines[11].contains("autonomous, reviewed   claude-code   ~/kestrel-kiki-sync-screen"));
     assert!(lines[12].contains("active, agent stopped"));
-    assert!(lines[14].starts_with(" enter show  n new  N child  x close"));
+    assert!(
+        lines[14].starts_with(" enter show  n new  N child  p prompt  x close  a approve"),
+        "{}",
+        lines[14]
+    );
     assert!(lines[14].contains("? help  q quit"));
 
     // Moving the selection changes the details. A working agent shows the
@@ -390,16 +399,16 @@ fn narrow_and_short_screens_drop_parts_cut_names_and_scroll() {
     assert!(small.contains(" ? keys   q quit"));
     // Under 40: only the attention list.
     assert!(tiny.starts_with("─ needs you (1) ─"), "{tiny}");
-    assert!(tiny.contains("◐ eight   agent blocked"), "{tiny}");
+    assert!(tiny.contains("◐ eight   prompt"), "{tiny}");
     assert!(!tiny.contains("two"));
     // On a short screen the attention list keeps its line and the tree
     // scrolls to keep the selected row in sight.
-    assert!(short.contains("◐ eight   agent blocked"), "{short}");
+    assert!(short.contains("◐ eight   prompt"), "{short}");
     assert!(short.contains(" >  ├─ sync-…network"), "{short}");
     assert!(!short.contains("└─ eight"), "{short}");
     assert!(scrolled.contains(" >  └─ eight"), "{scrolled}");
     assert!(!scrolled.contains("sync-…network"), "{scrolled}");
-    assert!(scrolled.contains("◐ eight   agent blocked"));
+    assert!(scrolled.contains("◐ eight   prompt"));
 }
 
 #[test]
@@ -413,6 +422,8 @@ fn help_lists_every_key_with_its_command() {
         ("enter", "kk switch"),
         ("n ", "kk new --base trunk"),
         ("N ", "kk new --base <thread>"),
+        ("p ", "kk prompt"),
+        ("a ", "kk approve"),
         ("x ", "kk close"),
         ("o ", "kk reopen"),
         ("s ", "kk restart"),
@@ -667,7 +678,7 @@ fn s_n_and_tab_act_like_kk_restart_kk_new_base_and_the_attention_list() {
     // Tab moves the keys to the attention list; the details follow, and
     // `f` repairs that line's thread, as `kk repair stuck` does.
     assert!(
-        focused.contains(" > !  stuck          creating it failed           f: repair"),
+        focused.contains(" > !  stuck          creating it failed                 0s   f: repair"),
         "{focused}"
     );
     assert!(focused.contains("─ stuck ─"), "{focused}");
@@ -772,4 +783,495 @@ fn outside_any_repo_it_shows_every_registered_repo_under_its_own_heading() {
         kestrel_at < nest_at && nest_at < heron_at && heron_at < wings_at,
         "{text}"
     );
+}
+
+/// Records an attention event `ago_ms` before now, as kiki would have
+/// raised it. `thread` is `None` for one that belongs to no thread.
+fn event(home: &Home, thread: Option<&str>, kind: &str, ago_ms: i64, detail: serde_json::Value) {
+    let at = home.now_ms() - ago_ms;
+    home.write_db(|tx| {
+        tx.execute(
+            "INSERT INTO events (at, repo_id, thread_id, actor, kind, level, detail)
+             VALUES (?1, (SELECT repo_id FROM threads WHERE thread_id = ?2), ?2, 'kiki', ?3,
+               'loud', ?4)",
+            rusqlite::params![at, thread, kind, detail.to_string()],
+        )
+        .unwrap();
+    });
+}
+
+/// Gives a thread an open arrival in `state`, without jj, for the list.
+/// Catch-up leaves a `wanted` arrival alone once its checks have failed
+/// `tries` times, so only that one is safe without a real tip.
+fn arrival(home: &Home, thread: &str, id: &str, state: &str, tries: i64) {
+    let now = home.now_ms();
+    home.write_db(|tx| {
+        tx.execute(
+            "INSERT INTO arrivals (arrival_id, thread_id, tip, base, state, approval,
+               check_tries, created_at)
+             VALUES (?1, ?2, 'c1', 'c0', ?3, 'human', ?4, ?5)",
+            rusqlite::params![id, thread, state, tries, now],
+        )
+        .unwrap();
+    });
+}
+
+/// The attention list's lines: everything under its rule, up to the
+/// details or the keys.
+fn attention_of(screen: &str) -> Vec<&str> {
+    screen
+        .lines()
+        .skip_while(|line| !line.starts_with("─ needs you"))
+        .skip(1)
+        .take_while(|line| !line.starts_with('─') && !line.starts_with(" enter show"))
+        .collect()
+}
+
+const MINUTE: i64 = 60_000;
+
+#[test]
+fn the_attention_list_names_each_cause_newest_first_with_its_age_and_key() {
+    let (home, repo, repo_id) = setup();
+    let row = |name: &str| home.add_thread_row(&repo_id, name, "active");
+
+    let crashed = row("crashed");
+    agent(&home, &crashed, "ended", None, Some("crashed"));
+    event(&home, Some(&crashed), "agent_crashed", MINUTE, json!({}));
+
+    let asking = row("asking");
+    agent(&home, &asking, "planned", Some("blocked"), None);
+    event(&home, Some(&asking), "agent_blocked", 2 * MINUTE, json!({}));
+
+    // A turn that ended with an error gave up.
+    let gave_up = row("gave-up");
+    agent(&home, &gave_up, "planned", Some("blocked"), None);
+    home.write_db(|tx| {
+        tx.execute(
+            "UPDATE sessions SET stop_error = 'server_error' WHERE thread_id = ?1",
+            [&gave_up],
+        )
+        .unwrap();
+    });
+    event(
+        &home,
+        Some(&gave_up),
+        "agent_blocked",
+        3 * MINUTE,
+        json!({}),
+    );
+
+    let tangled = row("tangled");
+    set(&home, &tangled, "conflicted = 1");
+    let conflicts = json!({"conflicts": ["src/queue.ts"]});
+    event(&home, Some(&tangled), "conflicted", 6 * MINUTE, conflicts);
+
+    let split = row("split");
+    set(&home, &split, "diverged = 'two heads'");
+    event(&home, Some(&split), "diverged", 10 * MINUTE, json!({}));
+
+    // Kiki stopped proposing it after its last failed check.
+    let failing = row("failing");
+    arrival(&home, &failing, "a-2", "wanted", 2);
+    let failed = json!({"arrival_id": "a-2", "attempts": 2, "command": "bun test"});
+    event(&home, Some(&failing), "gate_failed", 120 * MINUTE, failed);
+
+    // Every try to wake it was used, and no one tried again since.
+    let unwoken = row("unwoken");
+    agent(&home, &unwoken, "planned", Some("finished"), None);
+    home.write_db(|tx| {
+        tx.execute(
+            "UPDATE sessions SET created_at = created_at - 86400000 WHERE thread_id = ?1",
+            [&unwoken],
+        )
+        .unwrap();
+    });
+    event(
+        &home,
+        Some(&unwoken),
+        "delivery_failed",
+        180 * MINUTE,
+        json!({}),
+    );
+
+    // The Rex server restarted: one agent ended with it.
+    let restarted = row("restarted");
+    agent(&home, &restarted, "ended", None, Some("server_restart"));
+    event(&home, None, "rex_restarted", 300 * MINUTE, json!({}));
+
+    // The trash's disk has been low for a day, so catch-up says nothing new.
+    let (free, total) = (14_000_000_000_u64, 500_000_000_000_u64);
+    std::fs::write(
+        home.layout().processes(),
+        json!({ "disk": { "free": free, "total": total } }).to_string(),
+    )
+    .unwrap();
+    let low = json!({"free": free, "total": total, "text": "nearly full"});
+    event(&home, None, "trash_disk_low", 1440 * MINUTE, low);
+
+    // A cause that is gone leaves no line: this agent works again.
+    let fine = row("fine");
+    agent(&home, &fine, "planned", Some("working"), None);
+    event(&home, Some(&fine), "agent_blocked", 4 * MINUTE, json!({}));
+
+    let shown = home.kk_on_screen(&repo, "size 120 50\nsnap\nsize 50 50\nsnap\nkey q\n");
+    shown.run.expect_ok();
+    let wide = &shown.screens[0];
+    println!("{wide}");
+    assert!(wide.contains("─ needs you (9) ─"), "{wide}");
+    let expected = [
+        ("◐  crashed", "agent crashed", "1m", "s: restart"),
+        (
+            "◐  asking",
+            "waiting on a permission prompt",
+            "2m",
+            "enter: show",
+        ),
+        ("◐  gave-up", "could not continue", "3m", "p: prompt"),
+        (
+            "✗  tangled",
+            "conflict in src/queue.ts",
+            "6m",
+            "enter: show",
+        ),
+        ("!  split", "diverged", "10m", "f: repair"),
+        ("◐  failing", "checks failed", "2h", "p: prompt"),
+        ("◐  unwoken", "could not continue", "3h", "p: prompt"),
+        (
+            "·  kiki",
+            "Rex restarted, 1 stopped",
+            "5h",
+            "kk restart --all",
+        ),
+        (
+            "!  kiki",
+            "trash disk low, 14 GB free",
+            "1d",
+            "kk trash empty",
+        ),
+    ];
+    let lines = attention_of(wide);
+    assert_eq!(lines.len(), expected.len(), "{wide}");
+    for (line, (who, words, age, key)) in lines.iter().zip(expected) {
+        let parts: Vec<&str> = line.split("  ").map(str::trim).collect();
+        assert!(line.contains(who), "{who}: {line}");
+        assert!(parts.contains(&words), "{words}: {line}");
+        assert!(parts.contains(&age), "{age}: {line}");
+        assert!(line.ends_with(key), "{key}: {line}");
+    }
+
+    // A narrow screen keeps a short word for each.
+    let narrow = attention_of(&shown.screens[1]);
+    assert!(narrow[1].contains("◐ asking   prompt"), "{narrow:?}");
+    assert!(narrow[2].contains("◐ gave-up   gave up"), "{narrow:?}");
+    assert!(narrow[3].contains("✗ tangled   conflict"), "{narrow:?}");
+
+    // `kk status` lists the same causes in the same order.
+    let status = home.kk_in(&repo, &["status", "--json"]);
+    status.expect_ok();
+    let kinds: Vec<String> = status.json()["attention"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["kind"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "agent_crashed",
+            "agent_blocked",
+            "agent_blocked",
+            "conflicted",
+            "diverged",
+            "gate_failed",
+            "delivery_failed",
+            "rex_restarted",
+            "trash_disk_low"
+        ]
+    );
+    let first = &status.json()["attention"][3];
+    assert_eq!(first["about"], "src/queue.ts");
+    assert!(first["since"].is_string(), "{first}");
+}
+
+#[test]
+fn p_sends_a_prompt_as_kk_prompt_does_and_the_could_not_continue_line_leaves() {
+    let (home, repo, repo_id) = setup();
+    let login = home.add_thread_row(&repo_id, "login", "active");
+    agent(&home, &login, "planned", Some("finished"), None);
+    // The agent's run began 2 minutes ago, and a wake failed after that.
+    event(&home, Some(&login), "delivery_failed", MINUTE, json!({}));
+    home.add_thread_row(&repo_id, "asleep", "active");
+
+    // From the attention list: tab, then `p` on its line.
+    let shown = home.kk_on_screen(
+        &repo,
+        "size 100 30\nsnap\nkey tab\nkey p\ntype Also cover an empty cart\nsnap\nkey enter\nsnap\nkey q\n",
+    );
+    shown.run.expect_ok();
+    let [before, form, sent] = shown.screens.as_slice() else {
+        panic!("three screens: {:?}", shown.screens);
+    };
+    assert!(
+        attention_of(before)[0].contains("could not continue"),
+        "{before}"
+    );
+    assert!(form.contains("╭ prompt login"), "{form}");
+    assert!(
+        form.contains("> message  Also cover an empty cart"),
+        "{form}"
+    );
+    // Enter ran `kk prompt login -m ...`: the message and its wake are
+    // saved, and the person tried again, so the line left the list.
+    assert!(!sent.contains("╭ prompt"), "{sent}");
+    let notes = home.rows(&format!(
+        "SELECT note_id, text FROM notes WHERE thread_id = '{login}' AND kind = 'prompt'"
+    ));
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["text"], "Also cover an empty cart");
+    let id = notes[0]["note_id"].as_str().unwrap();
+    assert!(
+        sent.contains(&format!(" message {id} saved for login")),
+        "{sent}"
+    );
+    assert_eq!(home.rows("SELECT * FROM wakes").len(), 1);
+    assert!(sent.contains("─ needs you (0) ─"), "{sent}");
+
+    // A stopped agent takes no message. Kiki refuses as `kk prompt` does,
+    // and the form stays open with the reason and the text.
+    let shown = home.kk_on_screen(
+        &repo,
+        "size 100 30\nkey j\nkey p\ntype hello\nkey enter\nsnap\nkey esc\nsnap\nkey q\n",
+    );
+    shown.run.expect_ok();
+    let [refused, left] = shown.screens.as_slice() else {
+        panic!("two screens: {:?}", shown.screens);
+    };
+    let direct = home.kk_in(&repo, &["prompt", "asleep", "-m", "hello"]);
+    direct.expect_code(4);
+    assert!(refused.contains("╭ prompt asleep"), "{refused}");
+    assert!(refused.contains("> message  hello"), "{refused}");
+    assert!(
+        refused.contains("asleep's agent is not running"),
+        "{refused}"
+    );
+    assert!(refused.contains("try: kk restart asleep"), "{refused}");
+    assert!(direct.stderr.contains("asleep's agent is not running"));
+    assert!(!left.contains("╭ prompt"), "{left}");
+}
+
+/// A repo with trunk, a thread `auth`, and its helper `helper`, which
+/// `auth`'s agent made and closed. The helper's one revision waits for
+/// the owner's approval. `auth` has unfinished work and no agent, so a
+/// fold can happen at once. Returns the home, repo, helper, trunk, and tip.
+fn waiting_helper() -> (Home, PathBuf, support::Thread, String, String) {
+    let (home, repo, repo_id) = setup();
+    home.write_config("[update]\nquiet_period = \"0s\"\n[arrive.parent]\napproval = \"human\"\n");
+    let trunk = home.commit(&repo, "main");
+    let auth = home.add_thread(&repo, &repo_id, "auth");
+    home.add_bookmark(&repo, &auth);
+    let helper = home.add_child(&repo, &repo_id, "helper", &auth, &trunk);
+    set(&home, &helper.id, &format!("created_by = '{}'", auth.id));
+    home.add_bookmark(&repo, &helper);
+    std::fs::write(auth.workspace.join("wip.txt"), "half done\n").unwrap();
+    let tip = home.finish(&helper, "helper.txt", "Add the helper");
+    home.kk_env(
+        &auth.workspace,
+        &["close", "helper"],
+        &[("KIKI_THREAD", &auth.id)],
+    )
+    .expect_ok();
+    (home, repo, helper, trunk, tip)
+}
+
+fn arrival_row(home: &Home, thread: &str) -> serde_json::Value {
+    home.rows(&format!(
+        "SELECT * FROM arrivals WHERE thread_id = '{thread}' ORDER BY created_at DESC"
+    ))
+    .remove(0)
+}
+
+#[test]
+fn a_opens_the_approval_card_esc_leaves_it_waiting_and_a_approves_as_kk_approve_does() {
+    let (home, repo, helper, trunk, tip) = waiting_helper();
+    assert_eq!(arrival_row(&home, &helper.id)["state"], "waiting_approval");
+
+    let shown = home.kk_on_screen(
+        &repo,
+        "size 100 30\nsnap\nkey tab\nkey a\nsnap\nkey esc\nsnap\nkey a\nkey a\nsnap\nkey q\n",
+    );
+    shown.run.expect_ok();
+    let [listed, card, left, approved] = shown.screens.as_slice() else {
+        panic!("four screens: {:?}", shown.screens);
+    };
+    let line = attention_of(listed)[0];
+    assert!(line.contains("⇡  helper"), "{line}");
+    assert!(line.contains("approval wanted"), "{line}");
+    assert!(line.ends_with("a: approve"), "{line}");
+
+    // The card shows the exact tip and how to see the change.
+    println!("{card}");
+    assert!(card.contains("╭ approve helper"), "{card}");
+    assert!(card.contains("into       auth"), "{card}");
+    assert!(
+        card.contains(&format!("tip        {} (recorded)", &tip[..8])),
+        "{card}"
+    );
+    assert!(card.contains("revisions  1   Add the helper"), "{card}");
+    assert!(card.contains("changes    1 file  +1 -0"), "{card}");
+    assert!(card.contains("checks     none"), "{card}");
+    assert!(
+        card.contains(&format!(
+            "see it:  jj diff --from {} --to {}",
+            &trunk[..8],
+            &tip[..8]
+        )),
+        "{card}"
+    );
+    assert!(
+        card.contains("a approve      r reject with a reason      esc leave it waiting"),
+        "{card}"
+    );
+
+    // Esc leaves it waiting.
+    assert!(!left.contains("╭ approve"), "{left}");
+    assert!(attention_of(left)[0].contains("approval wanted"), "{left}");
+
+    // `a` on the card approves that tip: the helper folds into auth, and
+    // the line leaves the list.
+    assert!(approved.contains("approved; folded"), "{approved}");
+    assert!(approved.contains("─ needs you (0) ─"), "{approved}");
+    let arrival = arrival_row(&home, &helper.id);
+    assert_eq!(arrival["approved_tip"], json!(tip));
+    assert_eq!(arrival["state"], "arrived");
+    assert_eq!(lifecycle(&home, "helper"), "closed");
+
+    // `a` on a thread that waits for nothing says why, as `kk approve` does.
+    let shown = home.kk_on_screen(&repo, "size 100 30\nkey a\nsnap\nkey q\n");
+    shown.run.expect_ok();
+    let direct = home.kk_in(&repo, &["approve", "auth"]);
+    direct.expect_code(4);
+    assert!(
+        shown
+            .last()
+            .contains("auth is not waiting for your approval"),
+        "{}",
+        shown.last()
+    );
+    assert!(!shown.last().contains("╭ approve"));
+}
+
+#[test]
+fn r_rejects_with_a_reason_as_kk_approve_reject_does() {
+    let (home, repo, helper, _, _) = waiting_helper();
+    let shown = home.kk_on_screen(
+        &repo,
+        "size 100 30\nkey tab\nkey a\nkey r\nkey enter\nsnap\ntype no tests\nsnap\nkey enter\nsnap\nkey q\n",
+    );
+    shown.run.expect_ok();
+    let [empty, typed, rejected] = shown.screens.as_slice() else {
+        panic!("three screens: {:?}", shown.screens);
+    };
+    // A rejection needs a reason, as `--reject` needs `-m`.
+    assert!(empty.contains("type a reason first"), "{empty}");
+    assert!(typed.contains("> reason  no tests"), "{typed}");
+    assert!(typed.contains("enter reject      esc back"), "{typed}");
+    assert!(!rejected.contains("╭ approve"), "{rejected}");
+    assert!(
+        rejected.contains("rejected; helper is active again"),
+        "{rejected}"
+    );
+    assert_eq!(lifecycle(&home, "helper"), "active");
+    assert_eq!(arrival_row(&home, &helper.id)["state"], "returned");
+    let notes = home.rows(&format!(
+        "SELECT text FROM notes WHERE thread_id = '{}' AND kind = 'returned'",
+        helper.id
+    ));
+    assert!(
+        notes[0]["text"].as_str().unwrap().contains("no tests"),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn when_the_tip_changes_while_the_card_is_open_nothing_is_approved_and_a_new_card_is_drawn() {
+    let (home, repo, helper, _, tip) = waiting_helper();
+    // While the person reads the card, the helper finishes more work.
+    let jj = home.layout().program("jj");
+    let more = format!(
+        "run cd {} && echo more > more.txt && {} commit -m 'More work'",
+        helper.workspace.display(),
+        jj.display()
+    );
+    let shown = home.kk_on_screen(
+        &repo,
+        &format!("size 100 30\nkey tab\nkey a\nsnap\n{more}\nkey a\nsnap\nkey a\nsnap\nkey q\n"),
+    );
+    shown.run.expect_ok();
+    let [first, redrawn, approved] = shown.screens.as_slice() else {
+        panic!("three screens: {:?}", shown.screens);
+    };
+    let newer = home.rows(&format!(
+        "SELECT tip FROM arrivals WHERE thread_id = '{}'",
+        helper.id
+    ))[0]["tip"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(newer, tip);
+    assert!(
+        first.contains(&format!("tip        {}", &tip[..8])),
+        "{first}"
+    );
+    // Kiki refused and changed nothing, then drew the new card.
+    println!("{redrawn}");
+    assert!(
+        redrawn.contains(&format!(
+            "the tip of helper changed from {} to {}",
+            &tip[..8],
+            &newer[..8]
+        )),
+        "{redrawn}"
+    );
+    assert!(
+        redrawn.contains(&format!("tip        {} (recorded)", &newer[..8])),
+        "{redrawn}"
+    );
+    assert!(
+        redrawn.contains("revisions  2   Add the helper"),
+        "{redrawn}"
+    );
+    assert!(redrawn.contains("More work"), "{redrawn}");
+    // The second `a` approves the tip the new card shows.
+    assert!(approved.contains("approved; folded"), "{approved}");
+    assert_eq!(arrival_row(&home, &helper.id)["approved_tip"], json!(newer));
+}
+
+#[test]
+fn with_the_pr_setting_the_card_shows_the_pull_request_and_has_no_a_key() {
+    let (home, repo, helper, _, _) = waiting_helper();
+    home.write_db(|tx| {
+        tx.execute(
+            "UPDATE arrivals SET approval = 'pr', pr_url = 'https://github.com/o/r/pull/7'
+             WHERE thread_id = ?1",
+            [&helper.id],
+        )
+        .unwrap();
+    });
+    let shown = home.kk_on_screen(
+        &repo,
+        "size 100 30\nkey j\nkey j\nkey a\nsnap\nkey a\nsnap\nkey q\n",
+    );
+    shown.run.expect_ok();
+    let [card, still] = shown.screens.as_slice() else {
+        panic!("two screens: {:?}", shown.screens);
+    };
+    assert!(card.contains("╭ approve helper"), "{card}");
+    assert!(
+        card.contains("decide on GitHub:  https://github.com/o/r/pull/7"),
+        "{card}"
+    );
+    assert!(!card.contains("a approve"), "{card}");
+    // `a` does nothing here: the decision is made on GitHub.
+    assert!(still.contains("╭ approve helper"), "{still}");
+    assert_eq!(arrival_row(&home, &helper.id)["approved_tip"], json!(null));
 }

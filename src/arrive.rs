@@ -953,8 +953,20 @@ fn give_back(
 /// Approves the tip that waits for the owner. Approving the same tip
 /// again does nothing more. Refuses with exit code 4 if nothing waits, or
 /// if the tip changed since the gates judged it.
-pub fn approve(store: &mut Store, thread: &Thread, now: i64) -> Result<Arrival, Failure> {
+///
+/// `shown` is the tip the person saw, as on the TUI's card. An approval
+/// covers only that tip, so if the arrival now has another, nothing
+/// changes (`docs/reference/book/10-interface/spec.md#approvals`).
+pub fn approve(
+    store: &mut Store,
+    thread: &Thread,
+    shown: Option<&str>,
+    now: i64,
+) -> Result<Arrival, Failure> {
     let arrival = open_of(store.reader(), &thread.thread_id)?.ok_or_else(|| not_waiting(thread))?;
+    if let Some(shown) = shown {
+        same_tip(thread, &arrival, shown)?;
+    }
     if let Some(tip) = &thread.tip_commit
         && *tip != arrival.tip
     {
@@ -999,10 +1011,21 @@ pub fn approve(store: &mut Store, thread: &Thread, now: i64) -> Result<Arrival, 
 /// Rejects the proposed work: the thread is `active` again, the wish to
 /// arrive is dropped, and the reason reaches the agent with its next
 /// prompt, without waking it.
-pub fn reject(store: &mut Store, thread: &Thread, why: &str, now: i64) -> Result<Arrival, Failure> {
+///
+/// `shown` is the tip the person saw, as for [`approve`].
+pub fn reject(
+    store: &mut Store,
+    thread: &Thread,
+    why: &str,
+    shown: Option<&str>,
+    now: i64,
+) -> Result<Arrival, Failure> {
     let arrival = open_of(store.reader(), &thread.thread_id)?
         .filter(|arrival| arrival.state != "moving")
         .ok_or_else(|| not_waiting(thread))?;
+    if let Some(shown) = shown {
+        same_tip(thread, &arrival, shown)?;
+    }
     give_back(
         store,
         &arrival,
@@ -1014,7 +1037,25 @@ pub fn reject(store: &mut Store, thread: &Thread, why: &str, now: i64) -> Result
     Ok(arrival)
 }
 
-fn not_waiting(thread: &Thread) -> Failure {
+/// Refuses with exit code 4 if the arrival's tip is not the one the
+/// person was shown.
+fn same_tip(thread: &Thread, arrival: &Arrival, shown: &str) -> Result<(), Failure> {
+    if arrival.tip == shown {
+        return Ok(());
+    }
+    Err(Failure::new(
+        4,
+        "tip_changed",
+        format!(
+            "the tip of {} changed from {} to {} while you read it, so nothing was done",
+            thread.slug,
+            crate::chain::short(shown),
+            crate::chain::short(&arrival.tip)
+        ),
+    ))
+}
+
+pub(crate) fn not_waiting(thread: &Thread) -> Failure {
     Failure::new(
         4,
         "not_waiting",

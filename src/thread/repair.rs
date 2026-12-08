@@ -35,7 +35,7 @@
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
 use super::{close, view};
@@ -430,16 +430,7 @@ pub fn problems(
 
     // Agents that a Rex restart ended.
     if thread.is_none() {
-        let ended: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM threads t
-                 WHERE t.lifecycle IN ('active','proposed','arrived')
-                   AND (SELECT s.end_reason FROM sessions s WHERE s.thread_id = t.thread_id
-                        ORDER BY s.attempt DESC LIMIT 1) = 'server_restart'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(db("look for a Rex restart"))?;
+        let ended = stopped_by_rex_restart(conn)?;
         if ended > 0 {
             found.push(Problem {
                 key: "rex_restarted".to_string(),
@@ -453,6 +444,21 @@ pub fn problems(
         }
     }
     Ok(found)
+}
+
+/// How many open threads have an agent that ended because the Rex server
+/// restarted, and that no one has started again. The attention list shows
+/// the number, as in `Rex restarted, 3 stopped`.
+pub fn stopped_by_rex_restart(conn: &Connection) -> Result<i64, Failure> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM threads t
+         WHERE t.lifecycle IN ('active','proposed','arrived')
+           AND (SELECT s.end_reason FROM sessions s WHERE s.thread_id = t.thread_id
+                ORDER BY s.attempt DESC LIMIT 1) = 'server_restart'",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(db("look for a Rex restart"))
 }
 
 /// What applying a choice did.

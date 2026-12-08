@@ -128,6 +128,10 @@ pub struct Agent {
     pub live: bool,
     /// Whether a usage limit ended its newest turn.
     pub limited: bool,
+    /// Whether its newest turn ended with some other error, so the agent
+    /// gave up and waits for a person. A live `blocked` agent with neither
+    /// waits on a permission prompt.
+    pub gave_up: bool,
 }
 
 /// Reads the agent display state (`03-threads.md#agent-display`).
@@ -168,6 +172,7 @@ pub fn agent(conn: &Connection, thread_id: &str) -> Result<Agent, Failure> {
             last_hook_at: None,
             live: false,
             limited: false,
+            gave_up: false,
         });
     };
     let live = matches!(state.as_str(), "planned" | "claimed" | "running");
@@ -188,6 +193,10 @@ pub fn agent(conn: &Connection, thread_id: &str) -> Result<Agent, Failure> {
         last_hook_at,
         live,
         limited: display == "blocked" && stop_error.as_deref() == Some("rate_limit"),
+        gave_up: live
+            && display == "blocked"
+            && stop_error.is_some()
+            && stop_error.as_deref() != Some("rate_limit"),
     })
 }
 
