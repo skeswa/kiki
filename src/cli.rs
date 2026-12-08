@@ -808,6 +808,34 @@ fn hook_steps(
         return Ok(());
     };
     let cx = Context::new(outside, state_dir.clone());
+    // `kk hook wait` runs in the background and waits for a wake. It does
+    // not catch up: it records nothing until it hands a wake over
+    // (`harness-adapter.md#the-native-route`).
+    if event == Some("wait") {
+        let thread_id = std::env::var("KIKI_THREAD").unwrap_or_default();
+        if thread_id.is_empty() {
+            return Ok(());
+        }
+        let harness = cx
+            .outside
+            .harness(crate::outside::harness::HarnessKind::ClaudeCode);
+        if let Some(text) = crate::note::wake::wait_at_stop(&cx, &mut store, &thread_id) {
+            let event = crate::outside::harness::HookEvent {
+                session_id: None,
+                cwd: None,
+                permission_mode: None,
+                agent_id: None,
+                kind: crate::outside::harness::HookKind::Stopped {
+                    last_message: None,
+                    background_tasks: None,
+                    continued: false,
+                },
+                raw: serde_json::Value::Null,
+            };
+            print(&harness.reply(&event, &crate::outside::harness::HookReply::Wake(text)));
+        }
+        return Ok(());
+    }
     // A harness runs its hooks in the agent's folder, so the repo is the
     // one around the current folder.
     let here = std::env::current_dir()

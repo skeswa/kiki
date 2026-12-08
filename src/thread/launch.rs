@@ -123,6 +123,21 @@ pub fn start_agent_as(
     account: Option<&str>,
     over_limit: bool,
 ) -> Result<Started, Failure> {
+    start_agent_for(cx, store, thread_id, reason, account, over_limit, None)
+}
+
+/// [`start_agent_as`] for a wake: the new run resumes the conversation
+/// with the message of `resume_wake`, which the session row names
+/// (`docs/reference/book/13-architecture/harness-adapter.md#the-fallback`).
+pub fn start_agent_for(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    reason: &str,
+    account: Option<&str>,
+    over_limit: bool,
+    resume_wake: Option<&str>,
+) -> Result<Started, Failure> {
     let thread = read_thread(store.reader(), thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
     if matches!(thread.lifecycle.as_str(), "closed" | "failed") {
@@ -191,8 +206,8 @@ pub fn start_agent_as(
             .map_err(db("number the attempt"))?;
         tx.execute(
             "INSERT INTO sessions (session_id, thread_id, attempt, account, reason, state,
-               rex_instance, deadline, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'planned', ?6, ?7, ?8)",
+               rex_instance, deadline, created_at, resume_wake)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'planned', ?6, ?7, ?8, ?9)",
             params![
                 session_id,
                 thread_id,
@@ -201,7 +216,8 @@ pub fn start_agent_as(
                 reason,
                 server.instance_id,
                 now + LAUNCH_DEADLINE_MS,
-                now
+                now,
+                resume_wake
             ],
         )
         .map_err(db("plan the attempt"))?;
@@ -501,10 +517,11 @@ fn claim(outside: &Outside, thread_id: &str, attempt: i64) -> Result<Claimed, Fa
 
     let thread = read_thread(store.reader(), thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
-    let row: Option<(String, String, String, String, i64)> = store
+    type Attempt = (String, String, String, String, i64, Option<String>);
+    let row: Option<Attempt> = store
         .reader()
         .query_row(
-            "SELECT session_id, state, reason, account, deadline FROM sessions
+            "SELECT session_id, state, reason, account, deadline, resume_wake FROM sessions
              WHERE thread_id = ?1 AND attempt = ?2",
             params![thread_id, attempt],
             |row| {
@@ -514,12 +531,13 @@ fn claim(outside: &Outside, thread_id: &str, attempt: i64) -> Result<Claimed, Fa
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
         .optional()
         .map_err(db("read the attempt"))?;
-    let Some((session_id, state, reason, account, deadline)) = row else {
+    let Some((session_id, state, reason, account, deadline, resume_wake)) = row else {
         return Err(Failure::new(
             2,
             "no_attempt",
@@ -676,7 +694,22 @@ fn claim(outside: &Outside, thread_id: &str, attempt: i64) -> Result<Claimed, Fa
                 .map_err(db("read the attempt"))?;
             return Err(taken(&thread.slug, attempt, &state));
         }
-        let prompt = give_prompt(tx, thread_id, &session_id, now)?;
+        // A resumed conversation carries the thread's wake, if one waits,
+        // so its messages arrive once (`crate::note::wake::for_resume`).
+        let woken = match reason.as_str() {
+            "new" => None,
+            _ => crate::note::wake::for_resume(
+                tx,
+                thread_id,
+                &session_id,
+                resume_wake.as_deref(),
+                now,
+            )?,
+        };
+        let prompt = match woken {
+            Some(text) => Some(text),
+            None => give_prompt(tx, thread_id, &session_id, now)?,
+        };
         record_event(
             tx,
             &Event {
@@ -730,7 +763,8 @@ fn claim(outside: &Outside, thread_id: &str, attempt: i64) -> Result<Claimed, Fa
 }
 
 /// Gives the thread's oldest waiting `prompt` note to this session, in the
-/// claim's transaction, so a prompt reaches exactly one harness.
+/// claim's transaction, so a prompt reaches exactly one harness. A note in
+/// an open wake is left out: that wake delivers it.
 fn give_prompt(
     tx: &Transaction<'_>,
     thread_id: &str,
@@ -742,6 +776,8 @@ fn give_prompt(
             "SELECT note_id, text FROM notes
              WHERE thread_id = ?1 AND kind = 'prompt'
                AND given_at IS NULL AND gave_up_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM wakes w WHERE w.wake_id = notes.wake_id
+                 AND w.state IN ('waiting','sent'))
              ORDER BY created_at, note_id LIMIT 1",
             [thread_id],
             |row| Ok((row.get(0)?, row.get(1)?)),

@@ -1145,13 +1145,14 @@ impl Step for StartAgent {
         _locks: &[RawFd],
     ) -> Result<Value, Failure> {
         let mut store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
-        let started = launch::start_agent_as(
+        let started = launch::start_agent_for(
             cx,
             &mut store,
             &op.thread_id,
             op.plan["reason"].as_str().unwrap_or("new"),
             op.plan["account"].as_str(),
             op.plan["over_limit"].as_bool().unwrap_or(false),
+            op.plan["wake_id"].as_str(),
         )?;
         Ok(json!({
             "session_id": started.session_id,

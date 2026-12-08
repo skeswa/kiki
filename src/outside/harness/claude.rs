@@ -171,7 +171,12 @@ impl Harness for ClaudeCode {
         }
     }
 
-    fn wake(&self, _session: &str, _message: &str) -> Result<WakeRoute, OutsideError> {
+    fn wake(
+        &self,
+        _folder: Option<&Path>,
+        _session: &str,
+        _message: &str,
+    ) -> Result<WakeRoute, OutsideError> {
         Ok(WakeRoute::WaitingHook)
     }
 

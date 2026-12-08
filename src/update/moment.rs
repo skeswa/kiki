@@ -140,7 +140,7 @@ pub fn check(
     }
     let moment = match runs.iter().find(|run| run.state == "running") {
         Some(run) => {
-            if let Some(why) = not_idle(cx, store, run)? {
+            if let Some(why) = not_idle(cx, store, run, false)? {
                 return Ok(Verdict::Wait(why));
             }
             "idle"
@@ -157,6 +157,37 @@ pub fn check(
     match quiet(cx, store, thread_id, &workspace, period)? {
         Some(why) => Ok(Verdict::Wait(why)),
         None => Ok(Verdict::Safe(moment)),
+    }
+}
+
+/// Whether a wake may end `thread_id`'s harness and resume it: its agent
+/// runs and is idle, quiet period included
+/// (`13-architecture/harness-adapter.md#the-fallback`). With
+/// `after_limit`, a turn that a usage limit ended counts as over, for a
+/// handoff.
+pub fn wake_check(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    after_limit: bool,
+) -> Result<Verdict, Failure> {
+    let Some((workspace, root)) = thread_folders(store, thread_id)? else {
+        return Ok(Verdict::Wait("the thread is not open".to_string()));
+    };
+    let runs = runs(store, thread_id)?;
+    let Some(run) = runs.iter().find(|run| run.state == "running") else {
+        return Ok(Verdict::Wait("no harness runs".to_string()));
+    };
+    if runs.len() > 1 {
+        return Ok(Verdict::Wait("a launch of its agent is under way".into()));
+    }
+    if let Some(why) = not_idle(cx, store, run, after_limit)? {
+        return Ok(Verdict::Wait(why));
+    }
+    let period = settings(&root).quiet_period.as_millis() as i64;
+    match quiet(cx, store, thread_id, &workspace, period)? {
+        Some(why) => Ok(Verdict::Wait(why)),
+        None => Ok(Verdict::Safe("idle")),
     }
 }
 
@@ -216,16 +247,28 @@ fn runs(store: &Store, thread_id: &str) -> Result<Vec<Run>, Failure> {
 
 /// Why a running agent is not idle, or `None` if it is
 /// (`05-cascade.md#idle-agents`).
-fn not_idle(cx: &Context<'_>, store: &Store, run: &Run) -> Result<Option<String>, Failure> {
+///
+/// `after_limit` lets a turn that a usage limit ended count as over: a
+/// handoff applies the idle rules with that `StopFailure` in the place of
+/// `Stop` (`13-architecture/harness-adapter.md#at-a-usage-limit`).
+fn not_idle(
+    cx: &Context<'_>,
+    store: &Store,
+    run: &Run,
+    after_limit: bool,
+) -> Result<Option<String>, Failure> {
+    let limited = after_limit
+        && run.last_hook.as_deref() == Some("StopFailure")
+        && run.turn.as_deref() == Some("blocked");
     // The last hook was `Stop`, or `SessionStart` with no prompt since.
     // A `SessionStart` after a compaction leaves the turn as it was, so
     // the turn check below catches that one.
-    if !matches!(run.last_hook.as_deref(), Some("Stop" | "SessionStart")) {
+    if !limited && !matches!(run.last_hook.as_deref(), Some("Stop" | "SessionStart")) {
         return Ok(Some("its agent is in a turn".to_string()));
     }
     // Kiki records `working` before it continues or wakes a turn, so a
     // last `Stop` alone is not enough.
-    if !matches!(run.turn.as_deref(), Some("idle" | "finished")) {
+    if !limited && !matches!(run.turn.as_deref(), Some("idle" | "finished")) {
         return Ok(Some("its agent is in a turn".to_string()));
     }
     if run

@@ -17,7 +17,8 @@
 //! 5. Start work that is due, if this caller may. So far that is moving
 //!    kiki's own bookmarks forward to their finished tips, and, in the
 //!    watcher only, base updates at an idle moment
-//!    ([`crate::update::due`]) and deleting trash entries past their day.
+//!    ([`crate::update::due`]), wakes ([`crate::note::wake`]), and
+//!    deleting trash entries past their day.
 //! 6. Start the watcher if it is missing ([`crate::watch::start_if_missing`]).
 //!    Only a command or a hook does this; the watcher is already running.
 //!
@@ -182,6 +183,14 @@ pub fn catch_up_only(
             Err(failure) => report
                 .warnings
                 .push(format!("could not run due updates: {}", failure.message)),
+        }
+        // Wakes come after updates, so a wake for an update's conflicts
+        // goes out in the same pass (`crate::note::wake`).
+        match crate::note::wake::run_all(cx, store) {
+            Ok(warnings) => report.warnings.extend(warnings),
+            Err(failure) => report
+                .warnings
+                .push(format!("could not send wakes: {}", failure.message)),
         }
     }
 

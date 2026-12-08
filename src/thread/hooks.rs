@@ -160,21 +160,37 @@ pub fn record(
     // then. A mistake in the file must not lose this record, so the
     // settings are read the forgiving way, with defaults for bad values.
     // The other accounts listed are named in the `usage_limit` event.
-    let (limited_for, accounts) = match &event.kind {
+    //
+    // With `[accounts] handoff = "auto"`, kiki also chooses the account to
+    // hand the thread to. That asks the harness about logins, so it runs
+    // here, before the write. A second report of the same cut-off turn
+    // hands nothing off again.
+    let (limited_for, accounts, handoff) = match &event.kind {
         HookKind::StopFailed { error } if error.as_deref() == Some("rate_limit") => {
             match config::Config::read() {
                 Ok(config) => {
                     let settings = config.settings(Some(&live.workspace));
+                    let handoff = match live.turn.as_deref() {
+                        Some("blocked") => None,
+                        _ => note::wake::handoff_target(
+                            cx,
+                            store.reader(),
+                            &settings,
+                            live.harness,
+                            &live.account,
+                        ),
+                    };
                     (
                         settings.accounts.limited_for.as_millis() as i64,
                         super::accounts::listed(&settings, live.harness).to_vec(),
+                        handoff,
                     )
                 }
                 // No home folder: the documented default of 5 hours.
-                Err(_) => (5 * 60 * 60 * 1000, Vec::new()),
+                Err(_) => (5 * 60 * 60 * 1000, Vec::new(), None),
             }
         }
-        _ => (0, Vec::new()),
+        _ => (0, Vec::new(), None),
     };
     let folder_found = std::env::var_os(harness.account_variable()).map(PathBuf::from);
     store.write(|tx| {
@@ -189,6 +205,7 @@ pub fn record(
             Limit {
                 lasts: limited_for,
                 accounts: &accounts,
+                handoff: handoff.as_deref(),
             },
             folder_found.as_deref(),
         )
@@ -673,6 +690,24 @@ fn save(
     if went_on(event) {
         note::mark_seen(tx, session, now)?;
     }
+    // A hook of a new turn shows that a sent wake arrived
+    // (`harness-adapter.md#knowing-that-it-arrived`).
+    if !in_subagent {
+        match &event.kind {
+            HookKind::PromptSubmitted { prompt } => {
+                note::wake::confirm(tx, &live.thread_id, session, Some(prompt), now)?;
+            }
+            HookKind::ToolBatchEnded { .. }
+            | HookKind::ToolUsed { .. }
+            | HookKind::Stopped { .. }
+            | HookKind::StopFailed { .. }
+            | HookKind::PermissionRequested
+            | HookKind::Notified { .. } => {
+                note::wake::confirm(tx, &live.thread_id, session, None, now)?;
+            }
+            _ => {}
+        }
+    }
 
     match &event.kind {
         HookKind::SessionStarted { source } => {
@@ -796,6 +831,11 @@ fn save(
                     ],
                 )
                 .map_err(db("save a limit mark"))?;
+                if let Some(account) = limit.handoff
+                    && live.turn.as_deref() != Some("blocked")
+                {
+                    note::wake::save_handoff(tx, &live.thread_id, account, now)?;
+                }
             }
         }
         // The last hook is enough: catch-up reads it when the process is
@@ -811,6 +851,8 @@ struct Limit<'a> {
     lasts: i64,
     /// The accounts listed for the thread's harness.
     accounts: &'a [String],
+    /// The account to hand the thread to, if kiki hands it off.
+    handoff: Option<&'a str>,
 }
 
 /// Raises an attention event once when a turn ends with an error: a
@@ -818,9 +860,11 @@ struct Limit<'a> {
 /// (`docs/reference/book/12-observability.md#attention-events`). A second
 /// report of the same cut-off turn raises nothing.
 ///
-/// This build never hands a thread to another account, so a usage limit
-/// always says "kiki did not move the thread". It names the command that
-/// would, for each other listed account with no limit mark.
+/// When kiki hands the thread to another account, the limit is only
+/// recorded, as the silent `usage_limit_seen`; the restart raises the soft
+/// `handed_off`. Otherwise `usage_limit` says "kiki did not move the
+/// thread", and names the command that would, for each other listed
+/// account with no limit mark (`harness-adapter.md#at-a-usage-limit`).
 fn stopped_by_error(
     tx: &Transaction<'_>,
     live: &Live,
@@ -831,7 +875,18 @@ fn stopped_by_error(
     if live.turn.as_deref() == Some("blocked") {
         return Ok(());
     }
-    let (kind, detail) = if error == Some("rate_limit") {
+    let (kind, detail) = if error == Some("rate_limit")
+        && let Some(account) = limit.handoff
+    {
+        (
+            "usage_limit_seen",
+            json!({
+                "session_id": live.session_id,
+                "account": live.account,
+                "handing_to": account,
+            }),
+        )
+    } else if error == Some("rate_limit") {
         let mut next = Vec::new();
         for account in limit.accounts {
             if *account == live.account {
@@ -875,7 +930,11 @@ fn stopped_by_error(
             thread_id: Some(&live.thread_id),
             actor: "kiki",
             kind,
-            level: "loud",
+            level: if kind == "usage_limit_seen" {
+                "silent"
+            } else {
+                "loud"
+            },
             detail,
         },
     )?;

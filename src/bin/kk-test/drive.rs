@@ -13,6 +13,8 @@
 //! | `kk-test drive start <thread> <reason> <account>` | `thread::launch::start_agent_as` |
 //! | `kk-test drive update <thread> <revset>` | `update::run`: a base update now |
 //! | `kk-test drive due <thread>` | `update::due::run`: the watcher's step for one thread |
+//! | `kk-test drive due-all` | `update::due::run_all`: the watcher's update step |
+//! | `kk-test drive wakes` | `note::wake::run_all`: the watcher's wake step |
 //!
 //! Each prints one JSON object, or a failure with `kk`'s exit codes.
 //! Move a test to the real command once it exists, and remove its line.
@@ -22,6 +24,8 @@
 //! check, so a test of one update's steps, such as a crash test, can aim
 //! it exactly. `due` runs the watcher's step once, without a watcher loop
 //! to wait for. Tests of when an update starts use the real commands.
+//! `due-all` and `wakes` are the watcher's steps too, one pass each, so a
+//! test moves the fake clock between passes and sees each one.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -43,10 +47,12 @@ pub fn main(outside: Outside, args: &[String]) -> ExitCode {
         ["start", thread, reason, account] => start(&outside, thread, reason, Some(account)),
         ["update", thread, to] => update(&outside, thread, to),
         ["due", thread] => due(&outside, thread),
+        ["due-all"] => steps(&outside, kiki::update::due::run_all),
+        ["wakes"] => steps(&outside, kiki::note::wake::run_all),
         _ => {
             eprintln!(
                 "kk-test drive: use `server`, `start <thread> [reason [account]]`, \
-                 `update <thread> <revset>`, or `due <thread>`"
+                 `update <thread> <revset>`, `due <thread>`, `due-all`, or `wakes`"
             );
             return ExitCode::from(2);
         }
@@ -137,4 +143,17 @@ fn start(
         "reply_lost": started.reply_lost,
         "warnings": started.warnings,
     }))
+}
+
+/// Runs one of the watcher's steps once, as the watcher does after its
+/// catch-up, and prints its warnings.
+fn steps(
+    outside: &Outside,
+    step: impl FnOnce(&Context<'_>, &mut Store) -> Result<Vec<String>, Failure>,
+) -> Result<Value, Failure> {
+    let state_dir = config::state_dir()?;
+    let mut store = Store::open(&state_dir, outside.stops.as_ref())?;
+    let cx = Context::new(outside, state_dir);
+    let warnings = step(&cx, &mut store)?;
+    Ok(json!({ "warnings": warnings }))
 }

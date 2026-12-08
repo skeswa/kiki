@@ -59,7 +59,53 @@ pub fn restart(
     crate::caller::require_owner_flag(over_limit, "--over-limit")?;
     crate::caller::require_descendant(store, &thread_id, "kk restart")?;
     check(cx, store, &thread_id, over_limit)?;
-    one(cx, store, &thread_id, account, over_limit)
+    one(cx, store, &thread_id, account, over_limit, Why::Asked)
+}
+
+/// Why a restart runs.
+#[derive(Debug, Clone, Copy)]
+enum Why<'a> {
+    /// Someone ran `kk restart`.
+    Asked,
+    /// A wake that its harness's own route could not deliver, or a
+    /// handoff to another account after a usage limit. The new run
+    /// resumes the conversation with the wake's message
+    /// (`13-architecture/harness-adapter.md#the-fallback`).
+    Wake {
+        wake_id: &'a str,
+        /// `wake` or `handoff`.
+        reason: &'static str,
+        /// The account the old run used.
+        from: &'a str,
+    },
+}
+
+/// Restarts a thread's agent for a wake: ends the idle harness and resumes
+/// the same conversation with the wake's message as its prompt. The
+/// caller has checked that the agent is idle. A handoff names the new
+/// `account`. Like any restart, the steps are in the journal, so a crash
+/// cannot start two agents.
+pub fn for_wake(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    wake_id: &str,
+    reason: &'static str,
+    account: Option<&str>,
+    from: &str,
+) -> Result<Restarted, Failure> {
+    one(
+        cx,
+        store,
+        thread_id,
+        account,
+        false,
+        Why::Wake {
+            wake_id,
+            reason,
+            from,
+        },
+    )
 }
 
 /// What `kk restart --all` did: those restarted, those left at the cap,
@@ -113,7 +159,7 @@ pub fn restart_all(
                 continue;
             }
         }
-        match one(cx, store, &thread_id, account, over_limit) {
+        match one(cx, store, &thread_id, account, over_limit, Why::Asked) {
             Ok(done) => all.restarted.push(done),
             Err(failure) => all.failed.push((name, failure.message)),
         }
@@ -196,6 +242,7 @@ fn one(
     thread_id: &str,
     account: Option<&str>,
     over_limit: bool,
+    why: Why<'_>,
 ) -> Result<Restarted, Failure> {
     let row = view::row(store.reader(), thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
@@ -203,7 +250,10 @@ fn one(
     let warnings = server.warnings.clone();
     drop(server);
     let now = cx.now();
-    let actor = create::caller_name();
+    let actor = match why {
+        Why::Asked => create::caller_name(),
+        Why::Wake { .. } => "kiki".to_string(),
+    };
     // Hold the thread's lock while the operation is written, so it never
     // starts while another kk, such as a close, works on the thread. The
     // lock is let go before the wait for the agent: catch-up leaves the
@@ -219,13 +269,23 @@ fn one(
                 |found| found.get(0),
             )
             .map_err(db("read the attempts"))?;
-        let plan = json!({
+        let mut plan = json!({
             "reason": "restart",
             "account": account,
             "over_limit": over_limit,
             "deadline": now + create::REPORT_DEADLINE_MS,
             "min_attempt": min_attempt,
         });
+        if let Why::Wake {
+            wake_id,
+            reason,
+            from,
+        } = why
+        {
+            plan["reason"] = json!(reason);
+            plan["wake_id"] = json!(wake_id);
+            plan["from_account"] = json!(from);
+        }
         let busy: bool = tx
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM operations WHERE thread_id = ?1
@@ -339,9 +399,34 @@ impl OperationKind for Restart {
                 actor: &op.actor,
                 kind: "agent_restarted",
                 level: "silent",
-                detail: json!({ "operation_id": op.operation_id, "account": op.plan["account"] }),
+                detail: json!({
+                    "operation_id": op.operation_id,
+                    "account": op.plan["account"],
+                    "reason": op.plan["reason"],
+                    "wake_id": op.plan["wake_id"],
+                }),
             },
         )?;
+        // A handoff is soft news: kiki moved the thread to another account
+        // after a usage limit (`12-observability.md#attention-events`).
+        if op.plan["reason"] == "handoff" {
+            record_event(
+                tx,
+                &Event {
+                    at: now,
+                    repo_id: Some(&op.repo_id),
+                    thread_id: Some(&op.thread_id),
+                    actor: "kiki",
+                    kind: "handed_off",
+                    level: "soft",
+                    detail: json!({
+                        "from": op.plan["from_account"],
+                        "to": op.plan["account"],
+                        "wake_id": op.plan["wake_id"],
+                    }),
+                },
+            )?;
+        }
         Ok(())
     }
 

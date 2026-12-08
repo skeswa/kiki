@@ -50,7 +50,8 @@
 //! each, from the test or from the fake `codex queue`. A wake from an
 //! `asyncRewake` hook starts a turn without a prompt event. The files
 //! `drop-wake` and `double-wake` in `$HOME/fakes/harness/faults/` lose or
-//! repeat the next wake. Everything it does is logged to
+//! repeat the next wake; `queue-fail` and `queue-drop` fail or lose the
+//! next `codex queue`. Everything it does is logged to
 //! `$HOME/fakes/harness/log.jsonl`.
 
 use std::collections::{HashMap, VecDeque};
@@ -199,7 +200,8 @@ fn sign_in(layout: &Layout, plays: Plays) -> ExitCode {
 
 /// `codex queue --thread <id> --message <text>`: leaves the message in that
 /// session's inbox. The file `queue-fail` in the faults folder makes the
-/// next one fail.
+/// next one fail, and `queue-drop` makes the next one say it worked and
+/// lose the message. Each call is logged, with its account.
 fn queue(layout: &Layout, args: &[&str]) -> ExitCode {
     let value = |name: &str| {
         args.iter()
@@ -210,11 +212,26 @@ fn queue(layout: &Layout, args: &[&str]) -> ExitCode {
         eprintln!("codex queue: --thread and --message are required");
         return ExitCode::from(2);
     };
-    if take_once(&layout.harness().join("faults/queue-fail")) {
+    let failed = take_once(&layout.harness().join("faults/queue-fail"));
+    let dropped = !failed && take_once(&layout.harness().join("faults/queue-drop"));
+    append_line(
+        &layout.harness().join("log.jsonl"),
+        &json!({
+            "kind": "queue",
+            "thread": thread,
+            "message": message,
+            "account": account_key(Plays::Codex),
+            "failed": failed,
+            "dropped": dropped,
+        }),
+    );
+    if failed {
         eprintln!("codex queue: failed on purpose");
         return ExitCode::FAILURE;
     }
-    deliver(layout, thread, message);
+    if !dropped {
+        deliver(layout, thread, message);
+    }
     ExitCode::SUCCESS
 }
 

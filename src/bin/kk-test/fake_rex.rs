@@ -43,6 +43,9 @@
 //! it fails. If `viewer-on-open.json` exists, its list of viewers becomes
 //! `viewers.json`, as if the app had started and attached.
 //!
+//! A terminal whose block id is listed in `shown.json` has an owner in
+//! `session.list_blocks`, as a terminal that Rex.app shows does.
+//!
 //! `client.list` answers with the viewers in `viewers.json`, a list such
 //! as `[{"client_id": "client:1", "kind": "app", "name": "Rex"}]`.
 //! `client.perform` succeeds for a listed viewer, unless a fault fails it,
@@ -339,16 +342,22 @@ impl Server {
                 )
             }
             "session.list_blocks" | "session.view" => {
+                let shown = shown(&self.layout);
                 let state = self.state.lock().unwrap();
                 let session = find_session(&state, &text("session_id"))?;
                 Ok(json!({"blocks": session.windows.iter().flat_map(|window| {
-                    window.blocks.iter().map(|block| json!({
+                    let shown = &shown;
+                    window.blocks.iter().map(move |block| json!({
                         "block_id": block.id,
                         "window_id": window.id,
                         "window_label": window.label,
                         "label": block.label,
                         "flavor": "com.superlogical.terminal.shell",
-                        "owner": null,
+                        "owner": if shown.contains(&block.id) {
+                            json!("client:1")
+                        } else {
+                            Value::Null
+                        },
                     }))
                 }).collect::<Vec<_>>()}))
             }
@@ -656,6 +665,17 @@ fn open_app(layout: &Layout, app: &str) -> ExitCode {
         let _ = std::fs::rename(&partial, dir.join("viewers.json"));
     }
     ExitCode::SUCCESS
+}
+
+/// Terminals that a test says Rex.app shows, from
+/// `$HOME/fakes/rex/shown.json`: a list of block ids. A shown terminal has
+/// an owner, as a viewed one does in the real server (measured with a test
+/// client; `docs/reference/book/13-architecture/terminal-runtime.md#showing-a-thread`).
+fn shown(layout: &Layout) -> Vec<String> {
+    std::fs::read(layout.rex().join("shown.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// Viewers that a test says are attached, from `$HOME/fakes/rex/viewers.json`.

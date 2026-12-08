@@ -228,8 +228,14 @@ pub trait Harness: Send + Sync {
     /// Turns kiki's answer into what this harness reads.
     fn reply(&self, event: &HookEvent, reply: &HookReply) -> HookOutput;
 
-    /// Starts a turn in an idle agent by the harness's own route.
-    fn wake(&self, session: &str, message: &str) -> Result<WakeRoute, OutsideError>;
+    /// Starts a turn in an idle agent by the harness's own route. `folder`
+    /// is the account's folder, or `None` for the harness's own.
+    fn wake(
+        &self,
+        folder: Option<&Path>,
+        session: &str,
+        message: &str,
+    ) -> Result<WakeRoute, OutsideError>;
 
     /// The command that signs in to an account, for `kk account login`.
     fn login(&self, folder: Option<&Path>) -> ProgramCall;

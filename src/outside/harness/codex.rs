@@ -156,14 +156,24 @@ impl Harness for Codex {
         }
     }
 
-    fn wake(&self, session: &str, message: &str) -> Result<WakeRoute, OutsideError> {
-        let call = ProgramCall::new(&self.program).args([
-            "queue",
-            "--thread",
-            session,
-            "--message",
-            message,
-        ]);
+    fn wake(
+        &self,
+        folder: Option<&Path>,
+        session: &str,
+        message: &str,
+    ) -> Result<WakeRoute, OutsideError> {
+        // The queue lives with the account's conversations, so the call
+        // gets the same folder as the run it wakes.
+        let call = with_home(
+            without_overrides(ProgramCall::new(&self.program).args([
+                "queue",
+                "--thread",
+                session,
+                "--message",
+                message,
+            ])),
+            folder,
+        );
         run_program(&call, None, Some(Duration::from_secs(20)))?.check("codex")?;
         Ok(WakeRoute::Queued)
     }

@@ -163,8 +163,24 @@ pub fn run_all(cx: &Context<'_>, store: &mut Store) -> Result<Vec<String>, Failu
     due.sort();
     let mut warnings = Vec::new();
     for (_, thread_id, slug) in due {
-        if let Err(failure) = run(cx, store, &thread_id, None) {
-            warnings.push(format!("could not update {slug}: {}", failure.message));
+        match run(cx, store, &thread_id, None) {
+            // An idle update that left conflicts wakes an autonomous agent
+            // to fix them (`05-cascade.md#conflicts`).
+            Ok(Due::Ran(update)) => {
+                let conflicted = update["conflicts"]
+                    .as_array()
+                    .is_some_and(|conflicts| !conflicts.is_empty());
+                if conflicted
+                    && let Some(note_id) = update["note"]["note_id"].as_str()
+                    && let Err(failure) = crate::note::wake::for_conflict(cx, store, note_id)
+                {
+                    warnings.push(format!("could not wake {slug}: {}", failure.message));
+                }
+            }
+            Ok(_) => {}
+            Err(failure) => {
+                warnings.push(format!("could not update {slug}: {}", failure.message));
+            }
         }
     }
     Ok(warnings)

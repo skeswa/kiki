@@ -555,7 +555,7 @@ fn the_scripted_harness_plays_codex_and_its_account_commands() {
     });
     // A wake by Codex's own route, `codex queue`.
     assert_eq!(
-        adapter.wake(&session, "and the tests").unwrap(),
+        adapter.wake(None, &session, "and the tests").unwrap(),
         WakeRoute::Queued
     );
     assert!(harness.wait().unwrap().success());

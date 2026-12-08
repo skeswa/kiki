@@ -5,10 +5,8 @@
 //! A message from `kk prompt` is a note too, of kind `prompt`
 //! ([`save_message`]). It is not extra text for a hook to carry: it starts
 //! a new turn, as if the person had typed it. So it joins a wake, a row in
-//! the `wakes` table that says "start a turn in this agent". Sending a wake
-//! by each route comes in the next step of Stage 3
-//! (`docs/reference/book/15-build-sequencing.md#stage-3-autonomy`); until
-//! then a message waits, and the next start of the harness gets it.
+//! the `wakes` table that says "start a turn in this agent". [`wake`]
+//! sends wakes.
 //!
 //! A note is a short text that tells an agent what changed, such as the
 //! files that a base update moved. Like a sticky note left on a desk until
@@ -35,11 +33,13 @@
 //! given again. Kiki gives up on it and raises `delivery_failed`, which
 //! sends a notification. `kk status` still counts it.
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Transaction, params};
 use serde_json::json;
 
 use crate::failure::Failure;
 use crate::store::{Event, Store, new_id, record_event};
+
+pub mod wake;
 
 /// A hook that can carry a note's text to the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,35 +379,15 @@ pub fn save_message(
         }
         number += 1;
     };
-    let open: Option<(String, String)> = tx
-        .query_row(
-            "SELECT wake_id, state FROM wakes WHERE thread_id = ?1 AND state IN ('waiting','sent')",
-            [thread_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(db("read the thread's wake"))?;
-    let wake_id = match open {
-        Some((wake_id, state)) if state == "waiting" => Some(wake_id),
-        Some(_) => None,
-        None => {
-            let wake_id = new_id();
-            tx.execute(
-                "INSERT INTO wakes (wake_id, thread_id, state, created_at) VALUES (?1, ?2, 'waiting', ?3)",
-                params![wake_id, thread_id, now],
-            )
-            .map_err(db("save a wake"))?;
-            Some(wake_id)
-        }
-    };
     // The cause is the message's own id, so two equal messages are two
     // notes (`schema.md#notes`).
     tx.execute(
-        "INSERT INTO notes (note_id, thread_id, kind, text, cause, wake_id, created_at)
-         VALUES (?1, ?2, 'prompt', ?3, ?1, ?4, ?5)",
-        params![message_id, thread_id, text, wake_id, now],
+        "INSERT INTO notes (note_id, thread_id, kind, text, cause, created_at)
+         VALUES (?1, ?2, 'prompt', ?3, ?1, ?4)",
+        params![message_id, thread_id, text, now],
     )
     .map_err(db("save a message"))?;
+    let wake_id = wake::join(tx, thread_id, &message_id, now)?;
     Ok(Message {
         message_id,
         wake_id,
