@@ -37,6 +37,14 @@
 //! | `twice`        | do the work twice, reply about the first                |
 //! | `wrong_cwd`    | start the program in the home folder                    |
 //! | `keep_running` | reply that it closed, but leave the program running     |
+//! | `ignore`       | act as if the terminal option named by `"setting"` were |
+//! |                | unknown, and reply as if all went well                  |
+//!
+//! Real Rex accepts unknown parameters silently (measured), so an older
+//! server would ignore a setting it does not know. With `ignore` on
+//! `"shell"`, the fake runs the program through `/bin/sh`, as a login shell
+//! would, instead of as the terminal's own process. Each ignored setting
+//! is recorded in `ignored.jsonl`.
 //!
 //! It also plays macOS's `open -a <app>`, which `kk switch` runs to open
 //! Rex.app. It records each call in `opened.jsonl`. If `open-fails` exists
@@ -263,11 +271,22 @@ impl Server {
             let fault = take_fault(&self.layout.rex().join("faults"), |fault| {
                 fault["method"] == method.as_str()
             });
-            let action = fault
+            let mut action = fault
                 .as_ref()
                 .and_then(|fault| fault["action"].as_str())
                 .unwrap_or("")
                 .to_string();
+            if action == "ignore" {
+                let setting = fault
+                    .as_ref()
+                    .and_then(|fault| fault["setting"].as_str())
+                    .unwrap_or_default();
+                append_line(
+                    &self.layout.rex().join("ignored.jsonl"),
+                    &json!({"method": method, "setting": setting}),
+                );
+                action = format!("ignore:{setting}");
+            }
             let result = if action == "fail" {
                 Err((
                     "internal",
@@ -497,8 +516,12 @@ impl Server {
         let window_id = self.next_id(state, "window");
         let block_id = self.next_id(state, "block");
         let block = &spec["layout"]["block"];
-        let options = &block["options"];
-        let command: Vec<String> = options["command"]
+        let mut options = block["options"].clone();
+        let ignored = action.strip_prefix("ignore:");
+        if let (Some(setting), Some(map)) = (ignored, options.as_object_mut()) {
+            map.remove(setting);
+        }
+        let mut command: Vec<String> = options["command"]
             .as_array()
             .map(|args| {
                 args.iter()
@@ -506,6 +529,17 @@ impl Server {
                     .collect()
             })
             .unwrap_or_else(|| vec!["/bin/sh".to_string()]);
+        // With `shell` ignored, a shell starts the program as its child.
+        if ignored == Some("shell") {
+            let mut wrapped = vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "\"$@\"".to_string(),
+                "sh".to_string(),
+            ];
+            wrapped.append(&mut command);
+            command = wrapped;
+        }
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| "/".into());

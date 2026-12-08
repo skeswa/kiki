@@ -15,7 +15,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use support::{Home, KK_TEST, Run, Thread, finish, process_exists, wait_for};
+use support::{Home, KK_TEST, Run, Thread, finish, process_exists, read_lines, wait_for};
 
 const SOON: Duration = Duration::from_secs(10);
 
@@ -372,4 +372,31 @@ fn a_missing_harness_ends_the_claimed_attempt_at_once() {
     let output = home.rex_block_output(block["block_id"].as_str().unwrap());
     assert!(output.contains("codex was not found"), "{output}");
     assert!(home.harness_starts().is_empty());
+}
+
+/// The row "An ignored unknown setting": a Rex that does not know the
+/// `shell` setting accepts it silently and starts the program through a
+/// shell. Kiki never takes the reply as proof that a setting worked
+/// (`13-architecture/terminal-runtime.md`), so the claim in the database
+/// still starts exactly one harness.
+#[test]
+fn a_setting_rex_ignores_changes_nothing_kiki_relies_on() {
+    let (home, thread) = setup();
+    home.rex_fault(
+        "ignore",
+        json!({"method": "session.create", "action": "ignore", "setting": "shell"}),
+    );
+    home.drive(&["start", &thread.id]).expect_ok();
+    wait_for("the harness to start", SOON, || {
+        (home.harness_starts().len() == 1).then_some(())
+    });
+    let ignored = read_lines(&home.layout().rex().join("ignored.jsonl"));
+    assert_eq!(
+        ignored,
+        [json!({"method": "session.create", "setting": "shell"})]
+    );
+    let rows = session_rows(&home);
+    assert_eq!(rows.len(), 1);
+    assert_claimed(&rows[0]["state"]);
+    assert_eq!(home.rex_blocks().len(), 1);
 }
