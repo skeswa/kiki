@@ -450,6 +450,9 @@ impl OperationKind for Restart {
                 detail: json!({ "operation_id": op.operation_id, "error": error }),
             },
         )?;
+        if let Some(wake_id) = op.plan["wake_id"].as_str() {
+            crate::note::wake::restart_undone(tx, wake_id, now)?;
+        }
         Ok(())
     }
 }

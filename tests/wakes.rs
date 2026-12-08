@@ -405,3 +405,133 @@ fn a_restart_waits_while_rex_app_shows_the_terminal_then_goes_ahead() {
     );
     w.nothing_typed();
 }
+
+#[test]
+fn a_restart_that_fails_gives_up_loudly_and_kk_status_shows_it() {
+    let w = world("claude-code");
+    w.start(json!([]));
+    w.prompt("Start with the login page");
+    w.home.rex_fault(
+        "new-window",
+        json!({"method": "session.new_window", "action": "fail"}),
+    );
+    w.home.rex_fault(
+        "create",
+        json!({"method": "session.create", "action": "fail"}),
+    );
+    w.wakes();
+    let wake = w.wake();
+    assert_eq!(wake["state"], "gave_up");
+    let failed = w.home.events_of("delivery_failed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["level"], "loud");
+    let status = w.home.kk_in(&w.repo, &["status", "login", "--json"]).json();
+    let kinds: Vec<&str> = status["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"delivery_failed"), "{status}");
+    // The message still waits, for the next start of the agent.
+    assert_eq!(status["messages_waiting"], 1, "{status}");
+    w.nothing_typed();
+}
+
+/// A repo `app` with `auth` on trunk, which finished A1, and its child
+/// `tests` on A1, whose agent finished a turn and waits. Then `auth`
+/// finishes A2, which changes the same line of `a1.txt` as `tests`, so
+/// the next update of `tests` leaves a conflict.
+fn conflicted(mode: &str) -> (Home, Thread) {
+    let home = Home::new();
+    let repo = std::fs::canonicalize(home.repo("app")).unwrap();
+    let repo_id = home.register(&repo);
+    let auth = home.add_thread(&repo, &repo_id, "auth");
+    let a1 = home.finish(&auth, "a1.txt", "A1");
+    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
+    home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET mode = ?1 WHERE thread_id = ?2",
+            [mode, tests.id.as_str()],
+        )
+        .unwrap();
+    });
+    home.write_config("[update]\nquiet_period = \"0s\"\n");
+    std::fs::write(tests.workspace.join("a1.txt"), "tests' line\n").unwrap();
+    home.jj(&tests.workspace, &["commit", "-m", "B1"]);
+    home.harness_script(
+        &tests.id,
+        json!({"steps": [
+            {"do": "prompt", "text": "Write the tests"},
+            {"do": "stop", "message": "Wrote the tests"},
+        ], "then": "idle"}),
+    );
+    home.drive(&["start", &tests.id]).expect_ok();
+    wait_for("the first turn to end", SOON, || {
+        home.harness_log()
+            .into_iter()
+            .find(|entry| entry["kind"] == "hook" && entry["event"] == "Stop")
+    });
+    std::fs::write(auth.workspace.join("a1.txt"), "auth's line\n").unwrap();
+    home.jj(&auth.workspace, &["commit", "-m", "A2"]);
+    (home, tests)
+}
+
+/// One pass of the watcher: a catch-up, which notices the new base, then
+/// its steps for updates at an idle moment and for wakes.
+fn watcher_pass(home: &Home) {
+    home.kk(&["ls"]).expect_ok();
+    for step in ["due-all", "wakes"] {
+        let run = home.drive(&[step]);
+        run.expect_ok();
+        assert_eq!(run.json()["warnings"], json!([]), "{}", run.stdout);
+    }
+}
+
+#[test]
+fn an_idle_update_with_conflicts_wakes_an_autonomous_agent_once() {
+    let (home, tests) = conflicted("autonomous");
+    let session_id = home.rows("SELECT session_id FROM sessions")[0]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    wait_for("the waiting hook", SOON, || {
+        home.meta(&format!("wait.{session_id}")).map(|_| ())
+    });
+    watcher_pass(&home);
+    watcher_pass(&home);
+
+    let wakes = home.rows("SELECT * FROM wakes");
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    let woken = wait_for("the woken turn", SOON, || {
+        home.harness_log()
+            .into_iter()
+            .find(|entry| entry["kind"] == "woken")
+    });
+    let text = woken["text"].as_str().unwrap();
+    assert!(text.contains("Conflicts: a1.txt."), "{text}");
+    let notes = home.rows(&format!(
+        "SELECT kind, wake_id FROM notes WHERE thread_id = '{}'",
+        tests.id
+    ));
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["wake_id"], wakes[0]["wake_id"]);
+    assert_eq!(home.events_of("conflicted").len(), 1);
+}
+
+#[test]
+fn an_idle_update_with_conflicts_leaves_a_guarded_agent_asleep_and_tells_the_owner() {
+    let (home, _tests) = conflicted("guarded");
+    watcher_pass(&home);
+    watcher_pass(&home);
+    assert!(home.rows("SELECT * FROM wakes").is_empty());
+    let conflicted = home.events_of("conflicted");
+    assert_eq!(conflicted.len(), 1);
+    assert_eq!(conflicted[0]["level"], "loud");
+    assert!(
+        !home
+            .harness_log()
+            .iter()
+            .any(|entry| entry["kind"] == "woken")
+    );
+}

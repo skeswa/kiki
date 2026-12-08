@@ -26,8 +26,10 @@
 //! A route that says "accepted" proves nothing.
 //!
 //! A wake that shows no new turn within `[wake] timeout` is tried again,
-//! up to `[wake] attempts` times, and then by the fallback. If the
-//! fallback shows nothing either, kiki gives up and raises
+//! up to `[wake] attempts` times, and then by the fallback. Only Codex
+//! tries its own route again: Claude Code's waiting hook ends when it
+//! hands a wake over, so a lost one goes straight to the fallback. If the
+//! fallback shows nothing either, or fails, kiki gives up and raises
 //! `delivery_failed`. A message may so arrive twice, but it never
 //! silently disappears.
 //!
@@ -546,8 +548,9 @@ pub fn run_all(cx: &Context<'_>, store: &mut Store) -> Result<Vec<String>, Failu
 pub fn run(cx: &Context<'_>, store: &mut Store, thread_id: &str) -> Result<(), Failure> {
     let Some(live) = live_session(store.reader(), thread_id)? else {
         // With no harness, the next start of one carries the messages
-        // (`launch::give_prompt`).
-        return Ok(());
+        // (`launch::give_prompt`). The one exception is a restart for a
+        // wake that a crash cut short after it ended the old harness.
+        return again_after_crash(cx, store, thread_id);
     };
     if live.state != "running" {
         return Ok(());
@@ -877,6 +880,117 @@ fn restart(
         )?;
     }
     Ok(())
+}
+
+/// The restart for a wake ends the old harness before it starts the new
+/// one. If kiki dies in between, catch-up undoes the restart and no
+/// harness is left ([`restart_undone`]). This starts the restart once more,
+/// so a handoff still ends with one harness on the new account
+/// (`14-testing.md`, the "Accounts" table).
+fn again_after_crash(cx: &Context<'_>, store: &mut Store, thread_id: &str) -> Result<(), Failure> {
+    let Some(wake) = open(store.reader(), thread_id)? else {
+        return Ok(());
+    };
+    if wake.state != "waiting" || wake.route.as_deref() != Some("restart") {
+        return Ok(());
+    }
+    let (undone, from): (bool, Option<String>) = store
+        .reader()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE kind = 'wake_restart_undone'
+                      AND json_extract(detail, '$.wake_id') = ?1),
+                    (SELECT account FROM sessions WHERE thread_id = ?2
+                      ORDER BY attempt DESC LIMIT 1)",
+            params![wake.wake_id, thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(db("read an undone restart"))?;
+    let Some(from) = from.filter(|_| undone) else {
+        return Ok(());
+    };
+    if !claim(store, &wake, "restart", cx.now())? {
+        return Ok(());
+    }
+    let reason = if wake.account.is_some() {
+        "handoff"
+    } else {
+        "wake"
+    };
+    let restarted = crate::thread::restart::for_wake(
+        cx,
+        store,
+        thread_id,
+        &wake.wake_id,
+        reason,
+        wake.account.as_deref(),
+        &from,
+    );
+    if let Err(failure) = restarted {
+        give_up(
+            cx,
+            store,
+            &wake,
+            &format!("the restart failed: {}", failure.message),
+        )?;
+    }
+    Ok(())
+}
+
+/// Called when a restart for a wake is undone. The first time, the wake
+/// waits again, so [`again_after_crash`] can start the restart once more.
+/// The second time, kiki gives up and says so loudly.
+pub fn restart_undone(tx: &Transaction<'_>, wake_id: &str, now: i64) -> Result<(), Failure> {
+    let wake = tx
+        .query_row(
+            "SELECT wake_id, thread_id, state, route, account, attempts, sent_at, restart_ok
+             FROM wakes WHERE wake_id = ?1",
+            [wake_id],
+            read_open,
+        )
+        .optional()
+        .map_err(db("read a wake"))?;
+    let Some(wake) = wake else {
+        return Ok(());
+    };
+    if wake.state != "sent" {
+        return Ok(());
+    }
+    let before: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE kind = 'wake_restart_undone'
+               AND json_extract(detail, '$.wake_id') = ?1)",
+            [wake_id],
+            |row| row.get(0),
+        )
+        .map_err(db("read an undone restart"))?;
+    if before {
+        tx.execute(
+            "UPDATE wakes SET state = 'gave_up', ended_at = ?2 WHERE wake_id = ?1",
+            params![wake_id, now],
+        )
+        .map_err(db("give up on a wake"))?;
+        return event(
+            tx,
+            &wake,
+            "delivery_failed",
+            "loud",
+            json!({"wake_id": wake_id, "attempts": wake.attempts, "why": "the restart was undone twice"}),
+            now,
+        );
+    }
+    tx.execute(
+        "UPDATE wakes SET state = 'waiting' WHERE wake_id = ?1",
+        [wake_id],
+    )
+    .map_err(db("take back a wake"))?;
+    event(
+        tx,
+        &wake,
+        "wake_restart_undone",
+        "silent",
+        json!({"wake_id": wake_id, "attempt": wake.attempts}),
+        now,
+    )
 }
 
 /// Whether Rex.app shows the agent's terminal: `Some(true)` when the
