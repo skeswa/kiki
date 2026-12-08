@@ -263,12 +263,14 @@ fn with_folder(call: ProgramCall, folder: Option<&Path>) -> ProgramCall {
 /// The book says `PostToolBatch` lists each call with its input, such as
 /// `run_in_background`, but not the list's name. Kiki reads `tool_calls`,
 /// and is ready for `tools`. Observation 1 checks this
-/// (`docs/reference/book/15-build-sequencing.md#observations`).
-fn background_calls(raw: &Value) -> usize {
+/// (`docs/reference/book/15-build-sequencing.md#observations`). With
+/// neither list, the answer is `None`: kiki cannot tell, and a batch it
+/// cannot read is never a safe moment.
+fn background_calls(raw: &Value) -> Option<usize> {
     raw.get("tool_calls")
         .or_else(|| raw.get("tools"))
         .and_then(Value::as_array)
-        .map_or(0, |calls| {
+        .map(|calls| {
             calls
                 .iter()
                 .filter(|call| {

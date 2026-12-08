@@ -129,8 +129,10 @@ pub enum HookKind {
     },
     /// Claude Code's `PostToolBatch`: every call in a batch ended.
     ToolBatchEnded {
-        /// Calls in the batch that asked to run in the background.
-        background_calls: usize,
+        /// Calls in the batch that may go on working after it, or `None`
+        /// when the payload has no list kiki can read. Unknown counts as
+        /// background work (`05-cascade.md#safe-moments`).
+        background_calls: Option<usize>,
     },
     /// Codex's `PostToolUse`.
     ToolUsed {

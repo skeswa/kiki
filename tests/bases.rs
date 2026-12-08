@@ -323,16 +323,17 @@ fn sync_refuses_an_agent_with_background_work_and_another_thread() {
     let as_tests = [("KIKI_THREAD", tests.id.as_str())];
     home.kk_env(&repo, &["sync", "auth", "--json"], &as_tests)
         .expect_code(3);
-    let now = home.now_ms();
-    home.write_db(|tx| {
-        tx.execute(
-            "INSERT INTO sessions (session_id, thread_id, attempt, reason, state, pid,
-               start_time, background, deadline, created_at)
-             VALUES ('s1', ?1, 1, 'new', 'running', 1, 1, 1, ?2, ?2)",
-            rusqlite::params![tests.id, now],
-        )
-        .unwrap();
-    });
+    // A stand-in agent whose batch started a background command.
+    let agent = home.live_agent(&tests, "claude-code");
+    home.agent_hook(&agent, "UserPromptSubmit", json!({"prompt": "go"}))
+        .expect_ok();
+    home.agent_hook(
+        &agent,
+        "PostToolBatch",
+        json!({"tool_calls": [{"tool_name": "Bash",
+            "tool_input": {"command": "npm test", "run_in_background": true}}]}),
+    )
+    .expect_ok();
     home.finish(&auth, "a1.txt", "A1");
     let run = home.kk_env(&tests.workspace, &["sync", "--json"], &as_tests);
     run.expect_code(4);

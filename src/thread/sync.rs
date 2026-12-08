@@ -24,7 +24,7 @@ use crate::failure::Failure;
 use crate::operations::Context;
 use crate::store::Store;
 use crate::update::due::{self, Due};
-use crate::update::moment::{self, Moment};
+use crate::update::moment::{self, Moment, Verdict};
 
 /// What `kk sync` found or did.
 #[derive(Debug, Clone)]
@@ -99,7 +99,6 @@ pub fn sync(
         Some(_) => {}
         None => {}
     }
-    refuse_background(cx, store, &row)?;
     let base_name = parent_name(store, &row)?;
     let cut_short = crate::update::due::cut_short(store, &thread_id)?;
     let waiting = waiting(store, &thread_id)?;
@@ -115,7 +114,8 @@ pub fn sync(
     if waiting.is_some() {
         refuse_conflicted_parent(cx, store, &repo, &row)?;
     }
-    match due::run(cx, store, &thread_id, Some(Moment::Sync))? {
+    let at = moment_for(cx, store, &row)?;
+    match due::run(cx, store, &thread_id, Some(at))? {
         Due::Ran(update) => {
             // The output is the note. When the thread's own agent ran
             // `kk sync`, it has the note now (`05-cascade.md#notes`).
@@ -188,52 +188,41 @@ pub fn waiting(store: &Store, thread_id: &str) -> Result<Option<Waiting>, Failur
         .map_err(db("read the waiting update"))
 }
 
-/// An agent's `kk sync` is a safe moment only when no other work of its
-/// turn may still change files. A background task or a subagent that the
-/// hooks reported is such work (`05-cascade.md#background-tasks-and-subagents`).
-/// So is another program that the harness started, apart from its tool
-/// servers and kiki itself, such as `npm test &`
-/// (`05-cascade.md#kk-sync-inside-a-turn`).
-fn refuse_background(cx: &Context<'_>, store: &Store, row: &view::Row) -> Result<(), Failure> {
-    if !crate::caller::is_agent() {
-        return Ok(());
+/// Whether this `kk sync` may move files now.
+///
+/// The thread's own agent makes moment 5, which is safe only when no
+/// other work of its turn may still change files: a background task or a
+/// subagent, known or unknown, or another program that the harness
+/// started, such as `npm test &` (`05-cascade.md#kk-sync-inside-a-turn`).
+///
+/// Anyone else, such as the owner at a terminal, does not make moment 5.
+/// Then the agent must be idle, or no harness may run, as at moments 3
+/// and 4, so files never move under a working agent
+/// (`02-invariants.md`, "Files change only at safe moments"). The update
+/// itself checks again under the lock.
+fn moment_for(
+    cx: &Context<'_>,
+    store: &mut Store,
+    row: &view::Row,
+) -> Result<Moment, Failure> {
+    let own_agent = std::env::var("KIKI_THREAD").is_ok_and(|id| id == row.thread_id);
+    if own_agent && crate::caller::is_agent() {
+        if let Some(why) = moment::agent_sync_waits(cx, store, &row.thread_id)? {
+            return Err(Failure::new(4, "background_work", why));
+        }
+        return Ok(Moment::Sync);
     }
-    let live: Option<(String, Option<i64>, Option<i32>)> = store
-        .reader()
-        .query_row(
-            "SELECT session_id, background, pid FROM sessions
-             WHERE thread_id = ?1 AND state IN ('claimed','running')
-             ORDER BY attempt DESC LIMIT 1",
-            [&row.thread_id],
-            |found| Ok((found.get(0)?, found.get(1)?, found.get(2)?)),
-        )
-        .optional()
-        .map_err(db("read the agent's session"))?;
-    let Some((session_id, background, pid)) = live else {
-        return Ok(());
-    };
-    if background.is_some_and(|count| count > 0) {
+    if let Verdict::Wait(why) = moment::check(cx, store, &row.thread_id, Some(Moment::OwnerSync))? {
         return Err(Failure::new(
             4,
-            "background_work",
-            "a background task or subagent of this turn may still change files; \
-             the update waits for the end of the turn",
-        ));
-    }
-    if let Some(pid) = pid
-        && let Some(other) = moment::new_processes(cx, store, &session_id, pid)?.first()
-    {
-        return Err(Failure::new(
-            4,
-            "background_work",
+            "agent_busy",
             format!(
-                "the harness runs another program (process {}) that may still change files; \
-                 the update waits for the end of the turn",
-                other.pid
+                "the update of {} waits: {why}; it runs at the agent's next safe moment",
+                row.slug
             ),
         ));
     }
-    Ok(())
+    Ok(Moment::OwnerSync)
 }
 
 /// A parent whose own revisions have a conflict holds its children back:

@@ -464,7 +464,7 @@ fn the_scripted_harness_plays_claude_code_through_the_real_adapter() {
     assert_eq!(
         parsed[2],
         HookKind::ToolBatchEnded {
-            background_calls: 1
+            background_calls: Some(1)
         }
     );
     assert_eq!(hooks[3].1["agent_id"], "sub-1");

@@ -47,8 +47,14 @@ pub enum Moment {
     Batch,
     /// 2: the turn ended with no background task listed.
     Stop,
-    /// 5: the agent ran `kk sync`, with no other tool of its turn running.
+    /// 5: the agent ran `kk sync`. [`check`] still makes sure that no
+    /// other work of its turn may change files.
     Sync,
+    /// The owner ran `kk sync`. That is not moment 5, which only the
+    /// thread's own agent can make. The agent must be idle, or no harness
+    /// may run (moments 3 and 4). The quiet period does not apply: it
+    /// guards against the owner's own edits, and the owner asked.
+    OwnerSync,
 }
 
 impl Moment {
@@ -56,7 +62,7 @@ impl Moment {
         match self {
             Moment::Batch => "batch",
             Moment::Stop => "stop",
-            Moment::Sync => "sync",
+            Moment::Sync | Moment::OwnerSync => "sync",
         }
     }
 }
@@ -92,18 +98,34 @@ pub const CONTINUED_ELSEWHERE: &str = "turn_continued_elsewhere";
 
 /// Decides whether `thread_id`'s files may change now.
 ///
-/// With `given`, a hook or `kk sync` has already checked its own moment,
-/// so the answer is yes. Without it, the thread must be idle (moment 3) or
-/// have no harness (moment 4), and its folder must be quiet.
+/// At a batch or `Stop`, the hook has already checked its own moment, so
+/// the answer is yes. At the agent's `kk sync`, no other work of its turn
+/// may be known or unknown ([`agent_sync`]). Otherwise the thread must be
+/// idle (moment 3) or have no harness (moment 4). Its folder must also be
+/// quiet, unless the owner asked with `kk sync`.
 pub fn check(
     cx: &Context<'_>,
     store: &mut Store,
     thread_id: &str,
     given: Option<Moment>,
 ) -> Result<Verdict, Failure> {
-    if let Some(moment) = given {
-        return Ok(Verdict::Safe(moment.as_str()));
-    }
+    let need_quiet = match given {
+        Some(moment @ (Moment::Batch | Moment::Stop)) => return Ok(Verdict::Safe(moment.as_str())),
+        Some(Moment::Sync) => {
+            let runs = runs(store, thread_id)?;
+            return Ok(match runs.iter().find(|run| run.state == "running") {
+                Some(run) => match agent_sync(cx, store, run)? {
+                    Some(why) => Verdict::Wait(why),
+                    None => Verdict::Safe("sync"),
+                },
+                // No harness runs, so whoever ran `kk sync`, it is not
+                // inside a turn.
+                None => check(cx, store, thread_id, Some(Moment::OwnerSync))?,
+            });
+        }
+        Some(Moment::OwnerSync) => false,
+        None => true,
+    };
     let Some((workspace, root)) = thread_folders(store, thread_id)? else {
         return Ok(Verdict::Wait("the thread is not open".to_string()));
     };
@@ -125,6 +147,12 @@ pub fn check(
         }
         None => "no_harness",
     };
+    if !need_quiet {
+        return Ok(Verdict::Safe(match moment {
+            "idle" => "sync",
+            other => other,
+        }));
+    }
     let period = settings(&root).quiet_period.as_millis() as i64;
     match quiet(cx, store, thread_id, &workspace, period)? {
         Some(why) => Ok(Verdict::Wait(why)),
@@ -229,16 +257,94 @@ fn not_idle(cx: &Context<'_>, store: &Store, run: &Run) -> Result<Option<String>
         }
         _ => {}
     }
-    if let Some(pid) = run.pid {
-        let new = new_processes(cx, store, &run.session_id, pid)?;
-        if let Some(first) = new.first() {
-            return Ok(Some(format!(
-                "its harness runs another program (process {})",
-                first.pid
-            )));
+    // Before the first prompt the agent has run no tool, so nothing new
+    // can run below its harness. After it, a missing process number or a
+    // missing list of tool servers means kiki cannot tell, and waits.
+    let prompted = run.turn.as_deref() != Some("idle");
+    let new = match run.pid {
+        Some(pid) => new_processes(cx, store, &run.session_id, pid)?,
+        None => None,
+    };
+    match new {
+        Some(new) => {
+            if let Some(first) = new.first() {
+                return Ok(Some(format!(
+                    "its harness runs another program (process {})",
+                    first.pid
+                )));
+            }
         }
+        None if prompted => {
+            return Ok(Some(
+                "kiki cannot tell which programs its harness runs".to_string(),
+            ));
+        }
+        None => {}
     }
     Ok(None)
+}
+
+/// Why the agent's own `kk sync` of `thread_id` must wait, if it must.
+/// `None` also when no harness runs.
+pub fn agent_sync_waits(
+    cx: &Context<'_>,
+    store: &Store,
+    thread_id: &str,
+) -> Result<Option<String>, Failure> {
+    match runs(store, thread_id)?
+        .iter()
+        .find(|run| run.state == "running")
+    {
+        Some(run) => agent_sync(cx, store, run),
+        None => Ok(None),
+    }
+}
+
+/// Why the agent's own `kk sync` is not a safe moment, or `None` if it is
+/// (`05-cascade.md#kk-sync-inside-a-turn`). Any work of its turn that may
+/// still change files makes it wait: a background task or subagent that
+/// is known, or may exist, or a program below the harness that was not
+/// there at the first prompt. Anything kiki cannot tell counts as work.
+fn agent_sync(cx: &Context<'_>, store: &Store, run: &Run) -> Result<Option<String>, Failure> {
+    match (run.harness.as_str(), run.background) {
+        (_, Some(count)) if count > 0 => {
+            return Ok(Some(
+                "a background task or subagent of this turn may still change files; \
+                 the update waits for the end of the turn"
+                    .to_string(),
+            ));
+        }
+        // Codex lists no background tasks; the process rule stands in.
+        ("claude-code", None) => {
+            return Ok(Some(
+                "background work of this turn may still run, and kiki cannot tell; \
+                 the update waits for the end of the turn"
+                    .to_string(),
+            ));
+        }
+        _ => {}
+    }
+    let Some(pid) = run.pid else {
+        return Ok(Some(
+            "kiki does not know the harness's process, so it cannot tell what else runs; \
+             the update waits for the end of the turn"
+                .to_string(),
+        ));
+    };
+    Ok(match new_processes(cx, store, &run.session_id, pid)? {
+        None => Some(
+            "kiki has no list of what the harness ran at its first prompt, so it cannot tell \
+             what else runs; the update waits for the end of the turn"
+                .to_string(),
+        ),
+        Some(new) => new.first().map(|other| {
+            format!(
+                "the harness runs another program (process {}) that may still change files; \
+                 the update waits for the end of the turn",
+                other.pid
+            )
+        }),
+    })
 }
 
 fn plural(count: i64) -> &'static str {
@@ -291,22 +397,28 @@ pub fn note_tool_servers(
 }
 
 /// Processes below the harness that appeared since the session's first
-/// prompt, apart from kiki's own. Before the first prompt, nothing has
-/// appeared: the agent has run no tool yet.
+/// prompt, apart from kiki's own. `None` when kiki has no list from that
+/// prompt: none came yet, or its hook failed before writing one. Each
+/// caller decides what that means, and after a prompt it means "cannot
+/// tell".
 pub fn new_processes(
     cx: &Context<'_>,
     store: &Store,
     session_id: &str,
     harness_pid: i32,
-) -> Result<Vec<ProcessId>, Failure> {
+) -> Result<Option<Vec<ProcessId>>, Failure> {
     let Some(text) = store::meta(store.reader(), &tools_key(session_id))? else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
-    let known: Vec<ProcessId> = serde_json::from_str(&text).unwrap_or_default();
-    Ok(below_harness(cx, harness_pid)
-        .into_iter()
-        .filter(|process| !known.contains(process))
-        .collect())
+    let Ok(known) = serde_json::from_str::<Vec<ProcessId>>(&text) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        below_harness(cx, harness_pid)
+            .into_iter()
+            .filter(|process| !known.contains(process))
+            .collect(),
+    ))
 }
 
 /// Every process below `harness_pid`, leaving out kiki's own programs and

@@ -81,7 +81,7 @@ pub fn run(
     // leaves the update waiting for the next chance
     // (`docs/reference/book/13-architecture/harness-adapter.md#hooks-never-block`).
     let wait = match at {
-        Some(Moment::Sync) => COMMAND_WAIT,
+        Some(Moment::Sync | Moment::OwnerSync) => COMMAND_WAIT,
         _ => CATCH_UP_WAIT,
     };
     let start = super::Start {

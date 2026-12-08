@@ -304,7 +304,9 @@ fn safe_moment(
         // programs that its harness started since the first prompt.
         (HookKind::Stopped { .. }, HarnessKind::Codex) => {
             let quiet = match live.pid {
-                Some(pid) => moment::new_processes(cx, store, &live.session_id, pid)?.is_empty(),
+                // No list from the first prompt means kiki cannot tell.
+                Some(pid) => moment::new_processes(cx, store, &live.session_id, pid)?
+                    .is_some_and(|new| new.is_empty()),
                 None => false,
             };
             quiet.then_some(Moment::Stop)
@@ -680,7 +682,9 @@ fn save(
                     &[],
                 )?;
             } else {
-                let calls = *background_calls as i64;
+                // A batch kiki cannot read makes the count unknown until a
+                // `Stop` lists the tasks again.
+                let calls = background_calls.map(|calls| calls as i64);
                 set("turn = 'working', background = background + ?2", &[&calls])?;
             }
         }

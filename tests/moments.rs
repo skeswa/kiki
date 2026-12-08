@@ -927,3 +927,137 @@ fn run_watcher_until<T>(
         None
     })
 }
+
+#[test]
+fn the_owners_sync_waits_while_the_agent_works_and_runs_once_it_is_idle() {
+    let w = quiet_world();
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(prompt(&w.home, &agent), None);
+    // The batch starts a background command, so no batch is safe.
+    batch(
+        &w.home,
+        &agent,
+        json!([{"tool_name": "Bash", "tool_input": {"command": "npm test", "run_in_background": true}}]),
+    )
+    .expect_ok();
+    w.home.finish(&w.auth, "a2.txt", "A2");
+
+    // The owner runs `kk sync tests` from a terminal. That is not moment
+    // 5, and the agent is in a turn, so nothing moves.
+    let refused = w.home.kk_in(&w.repo, &["sync", "tests", "--json"]);
+    refused.expect_code(4);
+    let error = &refused.json()["error"];
+    assert_eq!(error["reason"], "agent_busy", "{error}");
+    assert!(
+        error["message"].as_str().unwrap().contains("in a turn"),
+        "{error}"
+    );
+    assert_eq!(w.state(), "waiting");
+    assert!(!w.tests.workspace.join("a2.txt").exists());
+
+    // The turn ends with the task still listed: the `Stop` is no safe
+    // moment, and the agent is not idle either.
+    stop(&w.home, &agent, json!([{"id": "tests"}])).expect_ok();
+    w.home
+        .kk_in(&w.repo, &["sync", "tests"])
+        .expect_code(4);
+    // Once a `Stop` lists nothing, the agent is idle, and that `Stop`
+    // already ran the update.
+    stop(&w.home, &agent, json!([])).expect_ok();
+    assert_eq!(w.state(), "done");
+}
+
+#[test]
+fn the_owners_sync_of_an_idle_agent_needs_no_quiet_period() {
+    let w = world();
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(prompt(&w.home, &agent), None);
+    stop(&w.home, &agent, json!([])).expect_ok();
+    let a2 = w.home.finish(&w.auth, "a2.txt", "A2");
+    // A file changed just now, but the owner asked.
+    std::fs::write(w.tests.workspace.join("draft.txt"), "draft\n").unwrap();
+    w.home.kk_in(&w.repo, &["sync", "tests"]).expect_ok();
+    assert_eq!(w.state(), "done");
+    assert!(w.tests_on(&a2));
+}
+
+#[test]
+fn an_agents_sync_waits_when_background_work_is_unknown() {
+    let w = quiet_world();
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(prompt(&w.home, &agent), None);
+    // A `Stop` that leaves the list out makes the count unknown, and the
+    // next turn does not make it known again.
+    stop(&w.home, &agent, Value::Null).expect_ok();
+    assert_eq!(prompt(&w.home, &agent), None);
+    w.home.finish(&w.auth, "a2.txt", "A2");
+    let refused = w.home.kk_env(
+        &w.tests.workspace,
+        &["sync", "--json"],
+        &[("KIKI_THREAD", &w.tests.id)],
+    );
+    refused.expect_code(4);
+    let error = &refused.json()["error"];
+    assert_eq!(error["reason"], "background_work");
+    assert!(
+        error["message"].as_str().unwrap().contains("cannot tell"),
+        "{error}"
+    );
+    assert_eq!(w.state(), "waiting");
+}
+
+#[test]
+fn without_its_first_prompts_list_of_programs_codex_is_never_taken_as_quiet() {
+    let w = quiet_world();
+    let agent = w.home.live_agent(&w.tests, "codex");
+    assert_eq!(prompt(&w.home, &agent), None);
+    // The prompt hook's list of programs below the harness is gone, as if
+    // that hook had failed before it wrote one.
+    w.home.write_db(|tx| {
+        tx.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            [format!("tools.{}", agent.session_id)],
+        )
+        .unwrap();
+    });
+    w.home.finish(&w.auth, "a2.txt", "A2");
+    stop(&w.home, &agent, Value::Null).expect_ok();
+    assert_eq!(w.state(), "waiting");
+    let waits = w.due();
+    assert!(
+        waits["why"].as_str().unwrap().contains("cannot tell"),
+        "{waits}"
+    );
+    let refused = w.home.kk_env(
+        &w.tests.workspace,
+        &["sync", "--json"],
+        &[("KIKI_THREAD", &w.tests.id)],
+    );
+    refused.expect_code(4);
+    assert_eq!(w.state(), "waiting");
+}
+
+#[test]
+fn a_batch_whose_call_list_kiki_cannot_read_counts_as_background_work() {
+    let w = quiet_world();
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(prompt(&w.home, &agent), None);
+    w.home.finish(&w.auth, "a2.txt", "A2");
+    // A payload that names its list differently, or drops it, may hide a
+    // `run_in_background` call. Kiki cannot tell, so nothing moves.
+    let unread = w
+        .home
+        .agent_hook(&agent, "PostToolBatch", json!({"calls": [edit()]}));
+    assert_eq!(context(&unread), None);
+    assert_eq!(w.state(), "waiting");
+    assert_eq!(context(&batch(&w.home, &agent, json!([edit()]))), None);
+    assert_eq!(w.state(), "waiting");
+    let session = w.home.rows(&format!(
+        "SELECT background FROM sessions WHERE session_id = '{}'",
+        agent.session_id
+    ));
+    assert_eq!(session[0]["background"], Value::Null);
+    // A `Stop` that lists nothing makes it known again.
+    stop(&w.home, &agent, json!([])).expect_ok();
+    assert_eq!(w.state(), "done");
+}
