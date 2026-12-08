@@ -1,2 +1,876 @@
-//! Base updates: save the files, move the revisions, then prove that no
-//! edit was lost. See `docs/reference/book/05-cascade.md`. Not built yet.
+//! Base updates: save every edit, move the thread's files, then prove that
+//! no edit was lost. See `docs/reference/book/05-cascade.md`, sections
+//! "Saving before moving", "Moving", and "Proving nothing was lost".
+//!
+//! Like someone who changes a tablecloth between courses, kiki lifts every
+//! plate (saves), changes the cloth (moves), puts the plates back, and
+//! counts them (proves). If the count is off, it stops and keeps every
+//! copy: the thread goes to `recovery`, the agent is told to wait, and you
+//! get a notification.
+//!
+//! One update is one operation in the [operations journal](crate::operations),
+//! with these steps:
+//!
+//! 1. `save`: jj takes a [snapshot] in the thread's folder, and kiki copies
+//!    the folder to a recovery folder, `<state>/recovery/<id>`, one for each try.
+//!    The copy also holds what jj does not save: unsaved files and ignored
+//!    files ([`save`]).
+//! 2. `prepare`: kiki copies the folder again, and jj records the newest
+//!    save in the copy. In a [stale] folder, `jj workspace update-stale`
+//!    runs there. jj then has two commits for `@`: a clean one and one
+//!    with the edits. Either one may become the working revision.
+//! 3. `restore`: if the clean one did, kiki brings each edited path back
+//!    from the other with `jj restore`.
+//! 4. `rebase`: if the thread does not sit on the new base yet, jj moves
+//!    the thread's own revisions onto it.
+//! 5. `swap`: kiki swaps each file that jj changed into the thread's
+//!    folder, and jj's record of the files with it ([`moving`]).
+//! 6. `prove`: every saved file is the same, merged by jj, or held in a
+//!    conflict that jj recorded ([`prove`]).
+//! 7. `drop_copy`: only after the proof passes, the commit for `@` that is
+//!    not the working revision goes.
+//!
+//! Steps 2 to 5 run jj in the copy, never in the thread's own folder. So a
+//! program that writes a file while jj works cannot lose bytes: its write
+//! lands in a file that kiki swaps out and can still see. This is the
+//! provisional answer to issue #4 ("move by swapping"), from
+//! `journal/investigations/2026/2026-11-30-cascade-probe.md`. When the disk
+//! cannot clone a folder, kiki falls back to the book's plan: copy what jj
+//! does not save, move in place, and prove.
+//!
+//! Before step 2 begins, a crash undoes the update: it waits again and
+//! nothing moved. From step 2 on, kiki only goes forward, as the crash
+//! table in `05-cascade.md#when-something-crashes` asks.
+//!
+//! Not built here: when an update starts (safe moments), and the note that
+//! tells the agent what changed. Catch-up finishes an interrupted update at
+//! any command for now, not only at a safe moment (Stage 2, step 4 of
+//! `docs/reference/book/15-build-sequencing.md`).
+//!
+//! [snapshot]: https://docs.jj-vcs.dev/latest/working-copy/
+//! [stale]: https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::fd::RawFd;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
+
+use crate::chain;
+use crate::failure::Failure;
+use crate::operations::locks::{COMMAND_WAIT, Held, Taken};
+use crate::operations::{self, Context, Mode, OperationKind, OperationRow, Outcome, Point, Step};
+use crate::store::{Event, Store, new_id, record_event};
+
+pub mod entry;
+pub mod moving;
+pub mod prove;
+pub mod save;
+
+pub use entry::Entry;
+
+/// The update operation, for [`crate::operations::kind`].
+pub struct Update;
+
+pub static UPDATE: Update = Update;
+
+const STEPS: &[&str] = &[
+    "save",
+    "prepare",
+    "restore",
+    "rebase",
+    "swap",
+    "prove",
+    "drop_copy",
+];
+
+/// A stop point in the middle of the swap, after the first file moved, so
+/// a crash test can check that a second try finishes a half-done swap.
+pub const SWAP_HALF: &str = "update.swap:half";
+
+impl OperationKind for Update {
+    fn name(&self) -> &'static str {
+        "update"
+    }
+
+    fn steps(&self) -> &'static [&'static str] {
+        STEPS
+    }
+
+    /// Once jj starts recording the move, kiki only goes forward.
+    fn point(&self) -> Point {
+        Point::StepStarted("prepare")
+    }
+
+    fn step(&self, name: &str) -> Option<&'static dyn Step> {
+        match name {
+            "save" => Some(&save::Save),
+            "prepare" => Some(&save::Prepare),
+            "restore" => Some(&moving::Restore),
+            "rebase" => Some(&moving::Rebase),
+            "swap" => Some(&moving::Swap),
+            "prove" => Some(&prove::Prove),
+            "drop_copy" => Some(&prove::DropCopy),
+            _ => None,
+        }
+    }
+
+    fn finish(&self, tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failure> {
+        let plan = Plan::of(op)?;
+        let proof: Value = tx
+            .query_row(
+                "SELECT result FROM operation_steps WHERE operation_id = ?1 AND kind = 'prove'",
+                [&op.operation_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .map_err(db("read the proof"))?
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null);
+        let proven = proof["proven"] == json!(true);
+        let state = if proven { "done" } else { "recovery" };
+        let changed = tx
+            .execute(
+                "UPDATE base_updates SET state = ?1, saved_commit = ?2, recovery_path = ?3,
+                   changed_paths = ?4, conflicts = ?5, skipped_paths = ?6, ended_at = ?7
+                 WHERE update_id = ?8 AND state = 'updating'",
+                params![
+                    state,
+                    proof["saved_commit"].as_str(),
+                    plan.recovery.to_string_lossy(),
+                    proof["changed"].to_string(),
+                    proof["conflicts"].to_string(),
+                    proof["skipped"].to_string(),
+                    now,
+                    plan.update_id
+                ],
+            )
+            .map_err(db("record the update"))?;
+        if changed == 0 {
+            return Ok(());
+        }
+        // jj moved the thread's revisions whether or not the proof passed,
+        // so the thread now sits on the new base either way.
+        tx.execute(
+            "UPDATE threads SET synced_base = ?1, base_change = ?2 WHERE thread_id = ?3",
+            params![plan.to_commit, plan.to_change, op.thread_id],
+        )
+        .map_err(db("record the new base"))?;
+        let event = |kind: &str, level: &str, detail: Value| {
+            record_event(
+                tx,
+                &Event {
+                    at: now,
+                    repo_id: Some(&op.repo_id),
+                    thread_id: Some(&op.thread_id),
+                    actor: "kiki",
+                    kind,
+                    level,
+                    detail,
+                },
+            )
+        };
+        if proven {
+            event(
+                "update_done",
+                "silent",
+                json!({
+                    "update_id": plan.update_id,
+                    "from": plan.from_commit,
+                    "to": plan.to_commit,
+                    "changed": proof["changed"],
+                    "conflicts": proof["conflicts"],
+                    "skipped": proof["skipped"],
+                }),
+            )?;
+            // The recovery copy is kept as long as trash is
+            // (`docs/reference/book/13-architecture/schema.md#trash`).
+            keep_as_trash(tx, op, &plan, now)?;
+        } else {
+            event(
+                "recovery",
+                "loud",
+                json!({
+                    "update_id": plan.update_id,
+                    "failures": proof["failures"],
+                    "recovery_path": plan.recovery.to_string_lossy(),
+                }),
+            )?;
+            tx.execute(
+                "INSERT INTO notes (note_id, thread_id, kind, text, cause, created_at)
+                 VALUES (?1, ?2, 'recovery', ?3, ?4, ?5)
+                 ON CONFLICT (thread_id, kind, cause) DO NOTHING",
+                params![
+                    new_id(),
+                    op.thread_id,
+                    recovery_note(&plan, &proof),
+                    plan.update_id,
+                    now
+                ],
+            )
+            .map_err(db("store the recovery note"))?;
+        }
+        Ok(())
+    }
+
+    /// Cut short before anything moved: the update waits again, and the
+    /// reason is in the `update_waiting` event.
+    fn undone(&self, tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failure> {
+        let plan = Plan::of(op)?;
+        let newer: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM base_updates
+                   WHERE thread_id = ?1 AND state = 'waiting' AND update_id <> ?2)",
+                params![op.thread_id, plan.update_id],
+                |row| row.get(0),
+            )
+            .map_err(db("look for a newer update"))?;
+        if newer {
+            tx.execute(
+                "DELETE FROM base_updates WHERE update_id = ?1 AND state = 'updating'",
+                [&plan.update_id],
+            )
+            .map_err(db("drop the cut-short update"))?;
+        } else {
+            tx.execute(
+                "UPDATE base_updates SET state = 'waiting', started_at = NULL
+                 WHERE update_id = ?1 AND state = 'updating'",
+                [&plan.update_id],
+            )
+            .map_err(db("put the update back to waiting"))?;
+        }
+        let error: Option<String> = tx
+            .query_row(
+                "SELECT error FROM operations WHERE operation_id = ?1",
+                [&op.operation_id],
+                |row| row.get(0),
+            )
+            .map_err(db("read why the update stopped"))?;
+        record_event(
+            tx,
+            &Event {
+                at: now,
+                repo_id: Some(&op.repo_id),
+                thread_id: Some(&op.thread_id),
+                actor: "kiki",
+                kind: "update_waiting",
+                level: "silent",
+                detail: json!({ "update_id": plan.update_id, "reason": error }),
+            },
+        )?;
+        if plan.recovery.exists() {
+            keep_as_trash(tx, op, &plan, now)?;
+        }
+        Ok(())
+    }
+}
+
+/// Makes the recovery folder a `recovery` trash entry, kept for
+/// `[cleanup] trash_days`.
+fn keep_as_trash(
+    tx: &Transaction<'_>,
+    op: &OperationRow,
+    plan: &Plan,
+    now: i64,
+) -> Result<(), Failure> {
+    let path = plan.recovery.to_string_lossy();
+    tx.execute(
+        "INSERT INTO trash (entry_id, repo_id, thread_id, kind, original_path, trash_path,
+           state, moved_at, delete_after, created_at)
+         VALUES (?1, ?2, ?3, 'recovery', ?4, ?4, 'held', ?5, ?6, ?5)
+         ON CONFLICT (trash_path) DO NOTHING",
+        params![
+            new_id(),
+            op.repo_id,
+            op.thread_id,
+            path,
+            now,
+            now + i64::from(plan.trash_days) * crate::cleanup::trash::DAY_MS
+        ],
+    )
+    .map_err(db("keep the recovery copy"))?;
+    Ok(())
+}
+
+/// The note that tells the agent to wait. It states facts, as notes do
+/// (`docs/reference/book/05-cascade.md#notes`).
+fn recovery_note(plan: &Plan, proof: &Value) -> String {
+    let id = &plan.update_id[plan.update_id.len().saturating_sub(4)..];
+    let files: Vec<String> = proof["failures"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .take(20)
+                .map(|failure| {
+                    format!(
+                        "{} ({})",
+                        failure["path"].as_str().unwrap_or("?"),
+                        failure["why"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    format!(
+        "[kiki note {id}] An update of this thread could not prove that every edit was kept: {}.\n\
+         Kiki kept copies of the files in {}.\n\
+         The owner was notified and chooses what to keep with `kk repair`. \
+         Changes to files in this thread before then may be lost in that choice.",
+        files.join(", "),
+        plan.recovery.display()
+    )
+}
+
+/// What every step reads from the operation's plan.
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub update_id: String,
+    /// The thread's folder.
+    pub workspace: PathBuf,
+    pub workspace_name: String,
+    /// The recovery folder, `<state>/recovery/<id>`, one for each try.
+    pub recovery: PathBuf,
+    /// The base the thread sat on, and the one it moves to.
+    pub from_commit: String,
+    pub to_commit: String,
+    pub to_change: String,
+    /// The base's change id when the update began, to find the base again
+    /// after a rewrite.
+    pub base_change: String,
+    pub trash_days: u32,
+}
+
+impl Plan {
+    pub fn of(op: &OperationRow) -> Result<Plan, Failure> {
+        let text = |key: &str| -> Result<String, Failure> {
+            op.plan[key].as_str().map(str::to_string).ok_or_else(|| {
+                Failure::failed("bad_plan", format!("the update's plan has no {key}"))
+            })
+        };
+        Ok(Plan {
+            update_id: text("update_id")?,
+            workspace: PathBuf::from(text("workspace")?),
+            workspace_name: text("workspace_name")?,
+            recovery: PathBuf::from(text("recovery")?),
+            from_commit: text("from_commit")?,
+            to_commit: text("to_commit")?,
+            to_change: text("to_change")?,
+            base_change: text("base_change")?,
+            trash_days: op.plan["trash_days"].as_u64().unwrap_or(7) as u32,
+        })
+    }
+
+    /// The revset for the thread's working revision: `"<name>"@`.
+    pub fn at(&self) -> String {
+        format!("{}@", chain::quote(&self.workspace_name))
+    }
+
+    pub fn files(&self) -> PathBuf {
+        self.recovery.join("files")
+    }
+
+    pub fn moving(&self) -> PathBuf {
+        self.recovery.join("move")
+    }
+}
+
+/// Runs a jj command that only reads, from the repo's main folder, and
+/// without saving any folder's files. Its output, as text.
+pub(crate) fn read(cx: &Context<'_>, root: &Path, args: &[&str]) -> Result<String, Failure> {
+    let mut all = vec!["--ignore-working-copy"];
+    all.extend_from_slice(args);
+    cx.outside
+        .jj
+        .run(root, &all, &[])
+        .map(|out| out.stdout_text())
+        .map_err(|error| error.into_failure("jj_failed"))
+}
+
+/// Runs a jj command in `dir` that may save and write files there.
+pub(crate) fn write(
+    cx: &Context<'_>,
+    dir: &Path,
+    args: &[&str],
+    locks: &[RawFd],
+) -> Result<crate::outside::ProgramOutput, Failure> {
+    cx.outside
+        .jj
+        .run(dir, args, locks)
+        .map_err(|error| error.into_failure("jj_failed"))
+}
+
+/// The commit and change id of one revision, or `None` if `revset` names
+/// none. More than one is an error.
+pub(crate) fn commit_of(
+    cx: &Context<'_>,
+    root: &Path,
+    revset: &str,
+) -> Result<Option<(String, String)>, Failure> {
+    let out = read(
+        cx,
+        root,
+        &[
+            "log",
+            "--no-graph",
+            "-r",
+            &format!("present({revset})"),
+            "-T",
+            r#"commit_id ++ " " ++ change_id ++ "\n""#,
+        ],
+    )?;
+    let found: Vec<(String, String)> = out
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(commit, change)| (commit.to_string(), change.to_string()))
+        .collect();
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(found.into_iter().next()),
+        _ => Err(Failure::failed(
+            "jj_unexpected",
+            format!("{revset} names {} revisions, not one", found.len()),
+        )),
+    }
+}
+
+/// The commits that `revset` names, newest first.
+pub(crate) fn commits(cx: &Context<'_>, root: &Path, revset: &str) -> Result<Vec<String>, Failure> {
+    let out = read(
+        cx,
+        root,
+        &[
+            "log",
+            "--no-graph",
+            "-r",
+            revset,
+            "-T",
+            r#"commit_id ++ "\n""#,
+        ],
+    )?;
+    Ok(out.lines().map(str::to_string).collect())
+}
+
+/// Whether `ancestor` is `descendant` or below it.
+pub(crate) fn is_ancestor(
+    cx: &Context<'_>,
+    root: &Path,
+    ancestor: &str,
+    descendant: &str,
+) -> Result<bool, Failure> {
+    Ok(!commits(cx, root, &format!("present({ancestor}) & ::{descendant}"))?.is_empty())
+}
+
+/// Every path that differs between two commits. A renamed file gives both
+/// of its paths.
+pub(crate) fn diff_paths(
+    cx: &Context<'_>,
+    root: &Path,
+    from: &str,
+    to: &str,
+) -> Result<BTreeSet<String>, Failure> {
+    let out = read(
+        cx,
+        root,
+        &[
+            "diff",
+            "--from",
+            from,
+            "--to",
+            to,
+            "-T",
+            r#"source.path() ++ "\x1f" ++ target.path() ++ "\x1e""#,
+        ],
+    )?;
+    Ok(out
+        .split(['\u{1e}', '\u{1f}'])
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Every file in a commit, as jj recorded it.
+pub(crate) fn tree(
+    cx: &Context<'_>,
+    root: &Path,
+    commit: &str,
+) -> Result<BTreeMap<String, Entry>, Failure> {
+    let out = read(
+        cx,
+        root,
+        &[
+            "file",
+            "list",
+            "-r",
+            commit,
+            "-T",
+            r#"path ++ "\x1f" ++ file_type ++ "\x1f" ++ executable ++ "\x1f" ++ normal_value ++ "\x1e""#,
+        ],
+    )?;
+    let mut files = BTreeMap::new();
+    for record in out.split('\u{1e}').filter(|record| !record.is_empty()) {
+        let fields: Vec<&str> = record.split('\u{1f}').collect();
+        let [path, kind, executable, value] = fields[..] else {
+            return Err(Failure::outside(
+                "jj_unreadable",
+                format!("could not read jj's list of files: {record:?}"),
+            ));
+        };
+        files.insert(
+            path.to_string(),
+            Entry::from_jj(kind, executable == "true", value),
+        );
+    }
+    Ok(files)
+}
+
+/// A path as a jj file set that names exactly that one file.
+pub(crate) fn fileset(path: &str) -> String {
+    format!("root-file:{}", chain::quote(path))
+}
+
+/// Starts or restarts a base update of `thread` onto `to` (a revset), and
+/// runs it to the end. This is the library step the cascade calls once a
+/// safe moment comes; `kk-test drive update` reaches it in tests.
+///
+/// The caller must not hold the thread's lock. The answer says what
+/// happened: `nothing` (the thread already sits on `to`), `done`, or
+/// `recovery`.
+pub fn run(cx: &Context<'_>, store: &mut Store, word: &str, to: &str) -> Result<Value, Failure> {
+    let thread = find_thread(store, word)?;
+    let (to_commit, to_change) = commit_of(cx, &thread.root, to)?
+        .ok_or_else(|| Failure::new(2, "no_revision", format!("jj finds no revision {to}")))?;
+    // A thread in recovery waits for `kk repair`, even for its own base.
+    if to_commit == thread.synced_base && !in_recovery(store, &thread.thread_id)? {
+        return Ok(json!({ "thread": thread.slug, "state": "nothing" }));
+    }
+    let depth = operations::depth(store, &thread.thread_id)?;
+    // A save that found the folder changed before the move began lets go
+    // and starts over, a few times
+    // (`docs/reference/book/05-cascade.md#locks`).
+    for _ in 0..3 {
+        let mut held = Held::new(&cx.locks);
+        match held.thread(&thread.thread_id, depth, COMMAND_WAIT) {
+            Ok(()) => {}
+            Err(Taken::Busy) => {
+                return Err(Failure::new(
+                    6,
+                    "thread_lock_busy",
+                    format!("another kk kept the lock of {} for too long", thread.slug),
+                ));
+            }
+            Err(Taken::Failed(failure)) => return Err(failure),
+        }
+        let at = format!("{}@", chain::quote(&thread.workspace_name));
+        let shape = if is_ancestor(cx, &thread.root, &to_commit, &at)? {
+            "rewritten"
+        } else {
+            "move"
+        };
+        let operation_id = begin(cx, store, &thread, &to_commit, &to_change, shape)?;
+        let started = std::time::Instant::now();
+        let outcome = loop {
+            match operations::drive(cx, store, &operation_id, &mut held, Mode::Live)? {
+                Outcome::Busy if started.elapsed() < COMMAND_WAIT => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                outcome => break outcome,
+            }
+        };
+        match outcome {
+            Outcome::Done => return finished(store, &thread, &operation_id),
+            Outcome::Undone => {
+                let error = operation_error(store, &operation_id)?;
+                if error.contains(CHANGED) {
+                    continue;
+                }
+                return Err(Failure::new(
+                    4,
+                    "update_waiting",
+                    format!("the update of {} waits: {error}", thread.slug),
+                ));
+            }
+            Outcome::Failed(failure) => return Err(failure),
+            Outcome::Busy | Outcome::Waiting => {
+                return Err(Failure::new(
+                    6,
+                    "repo_lock_busy",
+                    "another kk kept the repo lock for too long; catch-up finishes this update",
+                ));
+            }
+            Outcome::Stuck => {
+                return Err(Failure::failed(
+                    "update_stuck",
+                    format!(
+                        "the update of {} is stuck: {}",
+                        thread.slug,
+                        operation_error(store, &operation_id)?
+                    ),
+                )
+                .with_next(format!("kk repair {}", thread.slug)));
+            }
+        }
+    }
+    Err(Failure::new(
+        4,
+        "update_waiting",
+        format!(
+            "the files of {} kept changing, so the update waits",
+            thread.slug
+        ),
+    ))
+}
+
+/// The words in a save's failure when the folder changed before the move.
+pub(crate) const CHANGED: &str = "changed since the save";
+
+/// A thread, as an update needs it.
+struct Thread {
+    thread_id: String,
+    slug: String,
+    repo_id: String,
+    root: PathBuf,
+    workspace_name: String,
+    workspace: PathBuf,
+    synced_base: String,
+    base_change: String,
+}
+
+fn in_recovery(store: &Store, thread_id: &str) -> Result<bool, Failure> {
+    store
+        .reader()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM base_updates WHERE thread_id = ?1 AND state = 'recovery')",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .map_err(db("read the thread's updates"))
+}
+
+fn find_thread(store: &Store, word: &str) -> Result<Thread, Failure> {
+    store
+        .reader()
+        .query_row(
+            "SELECT t.thread_id, t.slug, t.repo_id, r.root_path, t.workspace_name,
+                    t.workspace_path, t.synced_base, t.base_change
+             FROM threads t JOIN repos r USING (repo_id)
+             WHERE (t.thread_id = ?1 OR t.slug = ?1)
+               AND t.lifecycle IN ('active','proposed')
+             ORDER BY t.created_at DESC LIMIT 1",
+            [word],
+            |row| {
+                Ok(Thread {
+                    thread_id: row.get(0)?,
+                    slug: row.get(1)?,
+                    repo_id: row.get(2)?,
+                    root: PathBuf::from(row.get::<_, String>(3)?),
+                    workspace_name: row.get(4)?,
+                    workspace: PathBuf::from(row.get::<_, String>(5)?),
+                    synced_base: row.get(6)?,
+                    base_change: row.get(7)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(db("find the thread"))?
+        .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no open thread {word}")))
+}
+
+/// Saves the waiting update, marks it `updating`, and writes the
+/// operation, in one transaction. The thread's lock is held.
+fn begin(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread: &Thread,
+    to_commit: &str,
+    to_change: &str,
+    shape: &str,
+) -> Result<String, Failure> {
+    let trash_days = crate::config::Config::load()
+        .map(|config| config.settings(Some(&thread.root)).cleanup.trash_days)
+        .unwrap_or(7);
+    let now = cx.now();
+    store.write(|tx| {
+        let busy: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM operations WHERE thread_id = ?1
+                   AND state IN ('running','undoing','stuck') AND kind <> 'check')",
+                [&thread.thread_id],
+                |row| row.get(0),
+            )
+            .map_err(db("look for a running operation"))?;
+        if busy {
+            return Err(Failure::new(
+                4,
+                "operation_running",
+                format!("another operation on {} has not ended", thread.slug),
+            )
+            .with_next(format!("kk repair {}", thread.slug)));
+        }
+        let open: Option<String> = tx
+            .query_row(
+                "SELECT state FROM base_updates
+                 WHERE thread_id = ?1 AND state IN ('updating','recovery')",
+                [&thread.thread_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db("look for an open update"))?;
+        if let Some(state) = open {
+            return Err(Failure::new(
+                4,
+                "update_open",
+                format!("{} has an update in {state}", thread.slug),
+            )
+            .with_next(format!("kk repair {}", thread.slug)));
+        }
+        // One waiting row for each thread: a newer base only changes its
+        // target (`docs/reference/book/05-cascade.md#waiting-updates-merge`).
+        let waiting: Option<String> = tx
+            .query_row(
+                "SELECT update_id FROM base_updates WHERE thread_id = ?1 AND state = 'waiting'",
+                [&thread.thread_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db("find the waiting update"))?;
+        let update_id = match waiting {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE base_updates SET to_commit = ?1, from_commit = ?2, shape = ?3
+                     WHERE update_id = ?4",
+                    params![to_commit, thread.synced_base, shape, id],
+                )
+                .map_err(db("aim the waiting update"))?;
+                id
+            }
+            None => {
+                let id = new_id();
+                tx.execute(
+                    "INSERT INTO base_updates (update_id, thread_id, shape, from_commit,
+                       to_commit, state, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'waiting', ?6)",
+                    params![
+                        id,
+                        thread.thread_id,
+                        shape,
+                        thread.synced_base,
+                        to_commit,
+                        now
+                    ],
+                )
+                .map_err(db("save the waiting update"))?;
+                id
+            }
+        };
+        tx.execute(
+            "UPDATE base_updates SET state = 'updating', started_at = ?1
+             WHERE update_id = ?2 AND state = 'waiting'",
+            params![now, update_id],
+        )
+        .map_err(db("start the update"))?;
+        // Each try gets its own recovery folder, so a second save never
+        // writes over the first.
+        let recovery = cx.state_dir.join("recovery").join(new_id());
+        let plan = json!({
+            "update_id": update_id,
+            "workspace": thread.workspace.to_string_lossy(),
+            "workspace_name": thread.workspace_name,
+            "recovery": recovery.to_string_lossy(),
+            "from_commit": thread.synced_base,
+            "to_commit": to_commit,
+            "to_change": to_change,
+            "base_change": thread.base_change,
+            "trash_days": trash_days,
+        });
+        operations::begin(
+            tx,
+            &UPDATE,
+            &thread.repo_id,
+            &thread.thread_id,
+            "kiki",
+            &plan,
+            now,
+        )
+    })
+}
+
+fn operation_error(store: &Store, operation_id: &str) -> Result<String, Failure> {
+    let error: Option<String> = store
+        .reader()
+        .query_row(
+            "SELECT error FROM operations WHERE operation_id = ?1",
+            [operation_id],
+            |row| row.get(0),
+        )
+        .map_err(db("read the operation's error"))?;
+    Ok(error.unwrap_or_else(|| "an unknown error".to_string()))
+}
+
+/// What a finished update did, read back from its row.
+fn finished(store: &Store, thread: &Thread, operation_id: &str) -> Result<Value, Failure> {
+    let conn = store.reader();
+    let plan: String = conn
+        .query_row(
+            "SELECT plan FROM operations WHERE operation_id = ?1",
+            [operation_id],
+            |row| row.get(0),
+        )
+        .map_err(db("read the update's plan"))?;
+    let plan: Value = serde_json::from_str(&plan).unwrap_or(Value::Null);
+    let update_id = plan["update_id"].as_str().unwrap_or_default();
+    let row = conn
+        .query_row(
+            "SELECT state, saved_commit, recovery_path, changed_paths, conflicts, skipped_paths
+             FROM base_updates WHERE update_id = ?1",
+            [update_id],
+            |row| {
+                let parse = |text: Option<String>| -> Value {
+                    text.and_then(|text| serde_json::from_str(&text).ok())
+                        .unwrap_or(Value::Null)
+                };
+                Ok(json!({
+                    "thread": thread.slug,
+                    "update_id": update_id,
+                    "operation_id": operation_id,
+                    "state": row.get::<_, String>(0)?,
+                    "saved_commit": row.get::<_, Option<String>>(1)?,
+                    "recovery_path": row.get::<_, Option<String>>(2)?,
+                    "changed": parse(row.get(3)?),
+                    "conflicts": parse(row.get(4)?),
+                    "skipped": parse(row.get(5)?),
+                }))
+            },
+        )
+        .map_err(db("read the update"))?;
+    Ok(row)
+}
+
+pub(crate) fn db(step: &'static str) -> impl Fn(rusqlite::Error) -> Failure {
+    move |error| {
+        Failure::failed(
+            "database",
+            format!("the state database failed to {step}: {error}"),
+        )
+    }
+}
+
+/// Writes `value` as JSON to `path` whole or not at all: a new file, then a
+/// rename over the old one.
+pub(crate) fn write_json(path: &Path, value: &Value) -> Result<(), Failure> {
+    let next = path.with_extension("json.next");
+    std::fs::write(&next, value.to_string())
+        .and_then(|()| std::fs::rename(&next, path))
+        .map_err(|error| {
+            Failure::failed(
+                "save_failed",
+                format!("could not write {}: {error}", path.display()),
+            )
+        })
+}
+
+/// Reads a JSON file that a step wrote, or `None` if it is not there.
+pub(crate) fn read_json(path: &Path) -> Option<Value> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+}

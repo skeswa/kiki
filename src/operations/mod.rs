@@ -163,6 +163,7 @@ pub fn kind(name: &str) -> Option<&'static dyn OperationKind> {
         "reopen" => Some(&crate::thread::reopen::REOPEN),
         "restart" => Some(&crate::thread::restart::RESTART),
         "repair" => Some(&crate::thread::repair::REPAIR),
+        "update" => Some(&crate::update::UPDATE),
         _ => None,
     }
 }

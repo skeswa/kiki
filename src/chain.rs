@@ -24,8 +24,10 @@
 //! - a change id with two visible copies, after jj rewrote it twice.
 //!
 //! An update that leaves a second copy behind on purpose is the one case
-//! the cascade handles (`05-cascade.md#moving`). Updates are not built
-//! yet, so this module does not know that case.
+//! the cascade handles (`05-cascade.md#moving`). It keeps that copy until
+//! its proof passes, and `recovery` already stops the thread. So while an
+//! update is `updating` or in `recovery`, a second copy of the thread's `@`
+//! does not make it diverged.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::fd::RawFd;
@@ -127,6 +129,9 @@ struct Known {
     bookmark: Option<String>,
     bookmark_commit: Option<String>,
     detached_at_commit: Option<String>,
+    /// A base update is `updating` or in `recovery`, so a second copy of
+    /// `@` is the update's own ([`crate::update`]).
+    open_update: bool,
 }
 
 /// One commit of the graph that [`read_repo`] reads.
@@ -197,7 +202,9 @@ fn known(conn: &Connection, repo_id: &str) -> Result<Vec<Known>, Failure> {
     let mut statement = conn
         .prepare(&format!(
             "SELECT thread_id, slug, parent_id, workspace_name, synced_base, base_change,
-               tip_commit, tip_change, bookmark, bookmark_commit, detached_at_commit
+               tip_commit, tip_change, bookmark, bookmark_commit, detached_at_commit,
+               EXISTS (SELECT 1 FROM base_updates u WHERE u.thread_id = threads.thread_id
+                       AND u.state IN ('updating','recovery'))
              FROM threads WHERE repo_id = ?1 AND lifecycle IN ({OPEN})
              ORDER BY created_at, thread_id"
         ))
@@ -216,6 +223,7 @@ fn known(conn: &Connection, repo_id: &str) -> Result<Vec<Known>, Failure> {
                 bookmark: row.get(8)?,
                 bookmark_commit: row.get(9)?,
                 detached_at_commit: row.get(10)?,
+                open_update: row.get(11)?,
             })
         })
         .map_err(db("list the threads"))?
@@ -575,7 +583,11 @@ fn shape_problem(thread: &Known, graph: &Graph, set: &HashSet<String>) -> Option
         }
     }
     for commit in in_order {
-        if graph.nodes[commit].divergent {
+        let own_copy = thread.open_update
+            && graph.nodes[commit]
+                .workspaces
+                .contains(&thread.workspace_name);
+        if graph.nodes[commit].divergent && !own_copy {
             return Some(format!(
                 "change {} has two visible copies; one is {}",
                 short(&graph.nodes[commit].change),

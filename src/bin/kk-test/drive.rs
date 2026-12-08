@@ -11,6 +11,7 @@
 //! | `kk-test drive server`                  | `thread::rex_server::ensure`         |
 //! | `kk-test drive start <thread> [reason]` | `thread::launch::start_agent`        |
 //! | `kk-test drive start <thread> <reason> <account>` | `thread::launch::start_agent_as` |
+//! | `kk-test drive update <thread> <revset>` | `update::run`: a base update now |
 //!
 //! Each prints one JSON object, or a failure with `kk`'s exit codes.
 //! Move a test to the real command once it exists, and remove its line.
@@ -33,8 +34,12 @@ pub fn main(outside: Outside, args: &[String]) -> ExitCode {
         ["start", thread] => start(&outside, thread, "new", None),
         ["start", thread, reason] => start(&outside, thread, reason, None),
         ["start", thread, reason, account] => start(&outside, thread, reason, Some(account)),
+        ["update", thread, to] => update(&outside, thread, to),
         _ => {
-            eprintln!("kk-test drive: use `server` or `start <thread> [reason [account]]`");
+            eprintln!(
+                "kk-test drive: use `server`, `start <thread> [reason [account]]`, \
+                 or `update <thread> <revset>`"
+            );
             return ExitCode::from(2);
         }
     };
@@ -65,6 +70,17 @@ fn server(outside: &Outside) -> Result<Value, Failure> {
         "pid": server.pid,
         "warnings": server.warnings,
     }))
+}
+
+/// A base update of `thread` onto `to`, as the cascade will start one at
+/// a safe moment. It catches up first, like any command.
+fn update(outside: &Outside, thread: &str, to: &str) -> Result<Value, Failure> {
+    let state_dir = config::state_dir()?;
+    let mut store = Store::open(&state_dir, outside.stops.as_ref())?;
+    let cx = Context::new(outside, state_dir);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    kiki::catchup::catch_up_only(&cx, &mut store, &kiki::catchup::Scope::Command { cwd })?;
+    kiki::update::run(&cx, &mut store, thread, to)
 }
 
 fn start(
