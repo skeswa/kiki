@@ -13,7 +13,7 @@
 //! write the fake `gh`'s pull requests. They check that `gh` was only
 //! asked to read, and that kiki pushed nothing.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 

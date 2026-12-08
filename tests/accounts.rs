@@ -4,7 +4,7 @@
 //! `docs/reference/book/09-commands.md#kk-account`, and the "Accounts"
 //! table in `docs/reference/book/14-testing.md`.
 
-mod support;
+use crate::support;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

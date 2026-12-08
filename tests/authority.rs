@@ -7,7 +7,7 @@
 //! thread needs a running agent, it gets the scripted harness through
 //! `kk new`, or a stand-in process when only the process matters.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

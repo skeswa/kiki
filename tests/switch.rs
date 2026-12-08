@@ -5,7 +5,7 @@
 //! The fake Rex server answers `client.list` from `viewers.json` and
 //! plays macOS's `open -a`. No test opens a real app.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::process::Stdio;

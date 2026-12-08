@@ -11,7 +11,7 @@
 //! `kk-test drive wakes` runs the watcher's wake step once, so each test
 //! moves the fake clock between passes instead of sleeping.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::time::Duration;

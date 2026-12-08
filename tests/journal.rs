@@ -8,7 +8,7 @@
 //! that the next catch-up still gets it right
 //! (`docs/reference/book/14-testing.md#crash-tests`).
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

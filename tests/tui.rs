@@ -7,7 +7,7 @@
 //! database, files, and jj behind it. One test also runs the shipped `kk`
 //! on a real pseudo-terminal.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

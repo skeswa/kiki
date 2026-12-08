@@ -8,7 +8,7 @@
 //! runs, so the proof fails. Everything else is real: `kk`, SQLite, files,
 //! and jj.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 

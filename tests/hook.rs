@@ -7,7 +7,7 @@
 //! and the "database is locked, or kiki's code fails" row in
 //! `docs/reference/book/14-testing.md`.
 
-mod support;
+use crate::support;
 
 use std::ffi::OsString;
 

@@ -6,7 +6,7 @@
 //! owner would, and then runs any `kk` command, whose catch-up notices.
 //! Threads come from [`Home::add_thread`], which starts no agent.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

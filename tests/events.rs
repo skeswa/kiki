@@ -2,7 +2,7 @@
 //! See `docs/reference/book/09-commands.md#kk-events` and
 //! `docs/reference/book/12-observability.md#events`.
 
-mod support;
+use crate::support;
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;

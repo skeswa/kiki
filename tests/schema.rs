@@ -2,7 +2,7 @@
 //! migrations, as `docs/reference/book/13-architecture/schema.md` lists
 //! them.
 
-mod support;
+use crate::support;
 
 use kiki::store::SCHEMA_VERSION;
 use support::Home;

@@ -8,7 +8,7 @@
 //! documentation, as the book reads it; none of it is proven against the
 //! real programs yet.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 

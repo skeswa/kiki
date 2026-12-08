@@ -4,7 +4,7 @@
 //! could see: output, exit codes, and saved rows. See
 //! `docs/reference/book/14-testing.md#end-to-end-first`.
 
-mod support;
+use crate::support;
 
 use std::os::unix::fs::PermissionsExt;
 use std::process::Stdio;

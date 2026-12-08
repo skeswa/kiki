@@ -8,7 +8,7 @@
 //! jj through the shim and the real database. The rows are in
 //! `docs/reference/book/14-testing.md#no-edit-is-lost`.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 

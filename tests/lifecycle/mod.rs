@@ -5,11 +5,9 @@
 //! "Crash tests" section.
 //!
 //! Each test runs the real `kk` with the fake Rex server, the scripted
-//! harness, the fake clock, and real jj in a scratch repo. They are one
-//! test program, so that the runner runs all of them in parallel.
+//! harness, the fake clock, and real jj in a scratch repo.
 
-#[path = "../support/mod.rs"]
-mod support;
+use crate::support;
 
 mod arrive;
 mod autoclean;

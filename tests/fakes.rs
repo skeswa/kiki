@@ -4,7 +4,7 @@
 //! fake through kiki's real adapter for it, so they also cover the
 //! adapters' command lines and parsing.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::time::Duration;

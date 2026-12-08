@@ -7,6 +7,9 @@ description = "Coordinates jj workspaces, Rex terminals, and coding agents"
 license = "MIT"
 repository = "https://github.com/skeswa/kiki"
 publish = false
+# All end-to-end tests are one test program, `tests/main.rs`, so they share
+# one pool of threads. See that file.
+autotests = false
 
 [features]
 # Builds the test program `kk-test` and the fakes it carries. The shipped `kk`
@@ -24,6 +27,10 @@ required-features = ["fakes"]
 
 [lib]
 path = "src/lib.rs"
+
+[[test]]
+name = "suite"
+path = "tests/main.rs"
 
 # Times `kk hook` against its budget. Run it with `mise run bench:hook`.
 [[bench]]

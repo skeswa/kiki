@@ -6,7 +6,7 @@
 //! run the same library steps that `kk new` and `kk resume` run, without
 //! the jj work around them, so each test stays short.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

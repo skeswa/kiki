@@ -10,7 +10,7 @@
 //! skips the safe-moment check and takes any target. Every other part is
 //! real: `kk`, SQLite, files, and jj.
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;

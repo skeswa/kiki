@@ -7,7 +7,7 @@
 //! `kk done` there, with real jj and SQLite. Threads come from
 //! [`Home::add_thread`] and [`Home::add_child`], which start no agent.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

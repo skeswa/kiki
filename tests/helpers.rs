@@ -9,7 +9,7 @@
 //! agent" gets `KIKI_THREAD`, as `kk launch` sets it. Time limits use the
 //! fake clock, so no test sleeps.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

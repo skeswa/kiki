@@ -3,7 +3,7 @@
 //! `docs/reference/book/13-architecture/op-log-watcher.md` and the rows
 //! under "Catch-up and the watcher" in `docs/reference/book/14-testing.md`.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::process::Stdio;

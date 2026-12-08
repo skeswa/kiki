@@ -12,7 +12,7 @@
 //! pushing to the test's own `origin`, as a squash merge on GitHub and a
 //! fetch would. No test runs `gh`.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

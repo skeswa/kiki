@@ -8,7 +8,7 @@
 //! that time. So no test sleeps, and a catch-up happens exactly when the
 //! test lets it.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::time::Duration;

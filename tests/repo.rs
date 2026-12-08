@@ -4,7 +4,7 @@
 //! `docs/reference/book/09-commands.md#kk-repo`, and
 //! `docs/reference/book/09-commands.md#confirmation`.
 
-mod support;
+use crate::support;
 
 use serde_json::json;
 use support::Home;

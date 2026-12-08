@@ -7,7 +7,7 @@
 //! The hook shapes come from each harness's documentation, not from runs
 //! of the real programs, so the scripted harness follows the book.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::time::Duration;

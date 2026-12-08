@@ -10,7 +10,7 @@
 //! programs yet. The watcher's step for one thread is reached with
 //! `kk-test drive due`, and one test runs the real watcher.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::time::Duration;

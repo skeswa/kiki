@@ -9,7 +9,7 @@
 //! row made by the kit. The fake Rex server, the real `kk launch`, and the
 //! scripted harness do the rest. `tests/new.rs` tests `kk new` itself.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::time::Duration;

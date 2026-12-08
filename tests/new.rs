@@ -7,7 +7,7 @@
 //! scripted harness. The harness reports in through the real
 //! `kk hook SessionStart`, unless its script says not to.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

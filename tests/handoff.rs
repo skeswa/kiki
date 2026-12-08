@@ -8,7 +8,7 @@
 //! The scripted harness ends its first turn with the usage-limit error.
 //! `kk-test drive wakes` runs the watcher's wake step once.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::time::Duration;

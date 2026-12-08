@@ -7,7 +7,7 @@
 //! comes from each harness's documentation, as the book reads it; neither
 //! real program has proven it yet.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::time::Duration;

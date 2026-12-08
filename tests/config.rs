@@ -3,7 +3,7 @@
 //! The rules are in `docs/reference/book/11-configuration.md` and
 //! `docs/reference/book/09-commands.md#kk-config`.
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::Home;

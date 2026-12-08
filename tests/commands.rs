@@ -6,7 +6,7 @@
 //! because it starts no agent. One test uses the real `kk new`, to see a
 //! live agent in the list.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 
