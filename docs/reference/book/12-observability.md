@@ -42,6 +42,7 @@ An [attention event](appendix-a-glossary.md#attention-event) is something you ma
 | [`landed`](appendix-a-glossary.md#land)           | `soft` | Work landed and its [thread](appendix-a-glossary.md#thread) was cleaned up                                                                                                                                        | Nothing                                                                                                              |
 | `children_stopped`                                | `soft` | No [helper](appendix-a-glossary.md#helper) of a [parent](appendix-a-glossary.md#parent-thread) is running or proposed any more                                                                                    | Nothing; the parent is told                                                                                          |
 | `base_change_undone`                              | `soft` | A second [`kk done`](09-commands.md#kk-done) finished work that [undoes the last base update](05-cascade.md#edits-that-undo-an-update) in some files. The detail names them                                       | Read the files. It stays in the attention list until the work [lands](appendix-a-glossary.md#land) or you dismiss it |
+| `subagent_assumed_ended`                          | `soft` | No hook carried a [subagent](appendix-a-glossary.md#ext-subagent)'s id for 30 minutes, so kiki [counted it as gone](05-cascade.md#background-tasks-and-subagents) and updated the thread                          | Nothing, unless the subagent was still working                                                                       |
 | `handed_off`                                      | `soft` | Kiki moved a thread to another account after a usage limit                                                                                                                                                        | Nothing                                                                                                              |
 
 - A permission prompt raises `agent_blocked` only when the harness reports it. Kiki never answers the prompt.
@@ -94,7 +95,7 @@ Everything that happens is one row in the [event list](appendix-a-glossary.md#ev
 Kinds cover these areas:
 
 - **threads**: created, failed, finished a [revision](appendix-a-glossary.md#ext-revision), detached, closed, reopened, restarted, settings changed;
-- **[agents](appendix-a-glossary.md#ext-agent)**: turn started, turn ended, crashed, blocked;
+- **[agents](appendix-a-glossary.md#ext-agent)**: turn started, turn ended, crashed, blocked, subagent assumed ended;
 - **[accounts](appendix-a-glossary.md#account)**: usage limit seen, handed off, wrong account folder;
 - **updates**: started, done with the time the clone took (`clone_ms`), conflicted, recovery, [diverged](appendix-a-glossary.md#diverged), moved in place;
 - **[notes](appendix-a-glossary.md#note) and [wakes](appendix-a-glossary.md#wake)**: saved, given, seen, used up;

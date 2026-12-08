@@ -14,7 +14,7 @@ flowchart LR
     E -- no --> G[Stop: recovery]
 ```
 
-Nothing here is built. What this page says about [harnesses](appendix-a-glossary.md#harness) comes from reading their documentation. [What is not proven yet](#what-is-not-proven-yet) lists those claims. [D-0021](https://github.com/skeswa/kiki/blob/main/journal/decisions/0021-follow-finished-revisions.md), [D-0022](https://github.com/skeswa/kiki/blob/main/journal/decisions/0022-deliver-repeatable-notes.md), [D-0031](https://github.com/skeswa/kiki/blob/main/journal/decisions/0031-move-files-by-swapping-a-clone.md), [D-0032](https://github.com/skeswa/kiki/blob/main/journal/decisions/0032-catch-edits-that-undo-a-base-update.md), and [D-0033](https://github.com/skeswa/kiki/blob/main/journal/decisions/0033-give-lost-notes-at-stop.md) record the choices.
+Nothing here is built. What this page says about [harnesses](appendix-a-glossary.md#harness) comes from reading their documentation. [What is not proven yet](#what-is-not-proven-yet) lists those claims. [D-0021](https://github.com/skeswa/kiki/blob/main/journal/decisions/0021-follow-finished-revisions.md), [D-0022](https://github.com/skeswa/kiki/blob/main/journal/decisions/0022-deliver-repeatable-notes.md), [D-0031](https://github.com/skeswa/kiki/blob/main/journal/decisions/0031-move-files-by-swapping-a-clone.md), [D-0032](https://github.com/skeswa/kiki/blob/main/journal/decisions/0032-catch-edits-that-undo-a-base-update.md), [D-0033](https://github.com/skeswa/kiki/blob/main/journal/decisions/0033-give-lost-notes-at-stop.md), and [D-0034](https://github.com/skeswa/kiki/blob/main/journal/decisions/0034-count-subagents-and-assume-quiet-ones-ended.md) record the choices.
 
 ## What starts an update
 
@@ -117,7 +117,12 @@ A [Claude Code](appendix-a-glossary.md#claude-code) [hook](appendix-a-glossary.m
 - a batch contains an `Agent` call; or
 - a batch contains a command with `run_in_background`.
 
-The mark goes away at the next [`Stop`](https://code.claude.com/docs/en/hooks#stop-input) that lists no background tasks. A `Stop` with a running task keeps it, so the update waits. A `Stop` that leaves the list out counts as unknown. So does a task that you sent to the background by hand, which no batch lists. Whether `Stop` lists it, or lists kiki's own [waiting hook](13-architecture/harness-adapter.md#the-native-route), is not known.
+Kiki also counts subagents, as [D-0034](https://github.com/skeswa/kiki/blob/main/journal/decisions/0034-count-subagents-and-assume-quiet-ones-ended.md) decided. `SubagentStart` adds one, and `SubagentStop` takes one away. While the count is above zero, no moment is safe. Two rules keep a lost hook from stopping updates for good:
+
+- **A quiet subagent counts as gone.** If no hook has carried a subagent's `agent_id` for 30 minutes, and the main agent is at `Stop`, kiki drops it from the count. It records the soft event [`subagent_assumed_ended`](12-observability.md#attention-events), and the update goes ahead. A working subagent fires tool hooks, so it is not quiet that long. If kiki is wrong, the [swap](#moving) and the [proof](#proving-nothing-was-lost) still keep every edit. The subagent may then read code that changed under it.
+- **A new or ended session clears the count.** `SessionStart`, after a resume, `/clear`, or a compaction, and `SessionEnd` set it to zero. No subagent outlives its session.
+
+The mark goes away at the next [`Stop`](https://code.claude.com/docs/en/hooks#stop-input) that lists no background tasks and counts no subagent. A `Stop` with a running task keeps it, so the update waits. A `Stop` that leaves the list out counts as unknown. So does a task that you sent to the background by hand, which no batch lists. Whether `Stop` lists it, or lists kiki's own [waiting hook](13-architecture/harness-adapter.md#the-native-route), is not known.
 
 [Codex](appendix-a-glossary.md#codex) does not document such a list. At its `Stop`, kiki looks at [processes](appendix-a-glossary.md#ext-process) instead, with the rules in [Idle agents](#idle-agents).
 
