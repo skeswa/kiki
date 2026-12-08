@@ -94,6 +94,97 @@ not help.
 queue of single tests and was nearly as fast. The 30 second budget is still
 far from met. Fewer program starts in each test is the next idea to try.
 
+## Follow-up: where the time goes, measured in the evening
+
+These runs used `--test-threads=16` on the same Mac, with no other test
+runs at the same time. All 726 tests passed in each run unless a line says
+otherwise. Times are wall time for the test programs, without the build.
+The same run can differ by a few seconds from one try to the next.
+
+### What a test does
+
+- One test of a full story, `arrive::a_full_story_works_with_no_network_and_never_runs_gh`,
+  started about 150 [processes](../../../docs/reference/book/appendix-a-glossary.md#ext-process).
+  143 of them were [jj](../../../docs/reference/book/appendix-a-glossary.md#ext-jj),
+  through the jj shim, which is one more process for each.
+- Over the whole suite, `kk` ran jj 19,358 times, about 29 times per test.
+  The test kit ran it about 6,100 more times to set up repositories.
+- Without a terminal, jj 0.46.0 runs
+  `tput`, a small program
+  that reports terminal settings, twice in
+  each `jj log` to learn the window size. That was about 51,000 more
+  processes.
+- `jj workspace add` in a colocated repository runs `git worktree add`.
+  `/usr/bin/git` is a stub that runs `xcodebuild -license check` when its
+  saved answer under `TMPDIR` is missing. Each test has its own `TMPDIR`.
+
+### A system-wide profile
+
+A 6-second sample of every process during the suite, with Instruments'
+Time Profiler, after the changes below:
+
+| Process                                        | Share of samples |
+| ---------------------------------------------- | ---------------- |
+| jj                                             | 31%              |
+| `kk-test`                                      | 12%              |
+| fseventsd, which tracks file changes for macOS | 11%              |
+| the test program itself                        | 7%               |
+| git                                            | 7%               |
+| xcodebuild                                     | 6%               |
+
+jj's time was mostly in the `open`, `stat`, and `rename` system calls.
+Before the changes, 12% of jj's samples were starting `tput`, and another
+12% were jj's idle worker threads spinning while they waited. jj starts one
+worker per core, 32 here.
+
+### What each change saved
+
+| Change                                                                   | Suite time  |
+| ------------------------------------------------------------------------ | ----------- |
+| Before, 38 test programs one after another                               | 147 s       |
+| The 31-second test moves the fake clock instead                          | about 120 s |
+| All tests in one test program, `tests/main.rs`                           | 112 s       |
+| Trunk read with the graph, and reads at one operation remembered per run | 109 s       |
+| jj with one worker thread, no `tput`, and the real git                   | 104 s       |
+
+The second line is an estimate: that test ran alone at the end of its
+program for about 25 seconds. The changes to `kk` cut its jj runs from
+19,358 to 16,541.
+
+A benchmark of 16 `jj log` runs at once, each in its own repository, shows
+the jj changes on their own. One worker thread cut its time from 1.10 to
+0.84 seconds. With no `tput` as well, it took 0.63 seconds.
+
+### Why more threads do not help
+
+| Threads | Suite time             | User time | System time |
+| ------- | ---------------------- | --------- | ----------- |
+| 8       | 102 s                  | 193 s     | 293 s       |
+| 12      | 95 s                   | 200 s     | 429 s       |
+| 16      | 107 s                  | 211 s     | 628 s       |
+| 32      | 140 s, one test failed | 224 s     | 1,088 s     |
+
+The Mac has 32 cores, but on average only 5 to 9 were busy. More threads
+add system time, the work the operating system does, without adding
+speed. Something in the operating system serves one test at a time.
+
+A guess, not tested here: the tests make and change many small files on
+one volume of APFS, Apple's disk format,, and fseventsd reads every change. A 4 GB RAM disk, a second APFS
+volume, made four test programs about 15% faster. The owner chose not to
+use one.
+
+### Conclusion
+
+The suite is still about three times its 30-second budget. Fewer processes
+helped only a little. To reach the budget, each test must make far fewer
+file changes. The likely places are:
+
+- the operation steps in `kk`, which read a workspace's head with jj again
+  at each step (1,722 of the 16,541 runs);
+- the test kit's own 6,100 jj runs for setup;
+- `jj workspace add` and the working-copy snapshots, which write the most
+  files.
+
 ## Evidence and reproduction
 
 - `mise run test`, timed with the shell's clock, three times.
@@ -109,3 +200,13 @@ unstable-options --report-time`, which prints each test's time.
 
 Each run used its own temporary folders, which the tests delete. No raw output
 is kept.
+
+For the follow-up:
+
+- Programs per test and jj call sites: temporary logging in `kk-test` and
+  in `JjCli`, kept out of the history, then counted by test home.
+- The profile: `xctrace record --template 'Time Profiler' --all-processes`
+  during a suite run, exported with `xctrace export`, and system frames
+  named with `atos`.
+- The thread counts: the merged test program with `--test-threads=N`,
+  timed with `/usr/bin/time`.
