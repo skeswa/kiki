@@ -25,7 +25,7 @@
 //! The `thread_reopened` event names the old revisions, including those
 //! that a landing or a fold carried away. If a step fails before the agent
 //! reports in, the thread is `closed` again. The new folder goes to the
-//! trash only if it has no edits; otherwise it stays, and `kk repair`
+//! trash only if it has no edits; otherwise it stays, and `kk inbox`
 //! lists it.
 
 use std::os::fd::RawFd;
@@ -105,7 +105,7 @@ pub fn reopen(
             "path_taken",
             format!("something else is at {}", row.workspace.display()),
         )
-        .with_next(format!("kk repair {}", row.slug)));
+        .with_next(format!("kk inbox {}", row.slug)));
     }
     if create::workspace_names(cx, &repo.root_path)?.contains(&row.workspace_name) {
         return Err(Failure::new(
@@ -309,7 +309,7 @@ pub fn reopen(
                 ),
             );
             if left {
-                failure = failure.with_next(format!("kk repair {}", row.slug));
+                failure = failure.with_next(format!("kk inbox {}", row.slug));
             }
             return Err(super::launch::as_cap_refusal(failure, error.as_deref()));
         }

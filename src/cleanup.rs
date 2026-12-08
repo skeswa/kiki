@@ -551,7 +551,7 @@ impl Step for RecordFolder {
 }
 
 /// Step 5: renames the folder into the trash. Already done if only the
-/// trash path exists. Both or neither: stop, and `kk repair` lists it.
+/// trash path exists. Both or neither: stop, and `kk inbox` lists it.
 struct RenameToTrash;
 
 impl Step for RenameToTrash {

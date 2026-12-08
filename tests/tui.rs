@@ -159,7 +159,7 @@ fn every_state(home: &Home, repo: &Path, repo_id: &str) -> Vec<Expect> {
         expect("old-idea", "──", "·", "stale", false),
         expect("pitched", "──", "⇡", "proposed", false),
         expect("merged-in", "──", "⤓", "landed", false),
-        expect("broken", "──", "!", "failed: kk repair", true),
+        expect("broken", "──", "!", "failed: kk inbox", true),
         expect("starting", "──", "…", "creating", false),
     ]
 }
@@ -427,7 +427,7 @@ fn help_lists_every_key_with_its_command() {
         ("x ", "kk close"),
         ("o ", "kk resume"),
         ("s ", "kk resume"),
-        ("f ", "kk repair"),
+        ("f ", "kk inbox"),
         ("e ", "kk events --thread"),
         ("z ", "kk ls --all"),
     ] {
@@ -560,7 +560,7 @@ fn lifecycle(home: &Home, slug: &str) -> String {
 }
 
 #[test]
-fn enter_e_and_f_run_kk_switch_kk_events_and_kk_repair() {
+fn enter_e_and_f_run_kk_switch_kk_events_and_kk_inbox() {
     let (home, repo, _) = setup();
     home.kk_in(&repo, &["new", "login", "--json"]).expect_ok();
     std::fs::write(
@@ -594,10 +594,10 @@ fn enter_e_and_f_run_kk_switch_kk_events_and_kk_repair() {
     let first = printed.stdout.lines().next().unwrap();
     assert!(events.contains("╭ events of login"), "{events}");
     assert!(events.contains(&first[..60]), "{first}\n{events}");
-    // `f` with nothing to repair says what `kk repair login` says.
-    assert!(repair.contains("no problems found"), "{repair}");
-    let direct = home.kk_in(&repo, &["repair", "login"]);
-    assert!(direct.stdout.contains("no problems found"));
+    // `f` with nothing to repair says what `kk inbox login` says.
+    assert!(repair.contains("nothing waits for you"), "{repair}");
+    let direct = home.kk_in(&repo, &["inbox", "login"]);
+    assert!(direct.stdout.contains("nothing waits for you"));
 }
 
 #[test]
@@ -639,7 +639,7 @@ fn the_shipped_kk_opens_the_tui_on_a_real_terminal_and_q_quits() {
 }
 
 #[test]
-fn s_n_and_tab_act_like_kk_restart_kk_new_base_and_the_attention_list() {
+fn s_n_and_tab_act_like_kk_resume_kk_new_base_and_the_attention_list() {
     let (home, repo, repo_id) = setup();
     home.kk_in(&repo, &["new", "login"]).expect_ok();
     home.add_thread_row(&repo_id, "stuck", "failed");
@@ -676,18 +676,17 @@ fn s_n_and_tab_act_like_kk_restart_kk_new_base_and_the_attention_list() {
     assert!(line_of(child, "kid").contains("└─ kid"), "{child}");
 
     // Tab moves the keys to the attention list; the details follow, and
-    // `f` repairs that line's thread, as `kk repair stuck` does.
+    // `f` repairs that line's thread, as `kk inbox stuck` does.
     assert!(
         focused.contains(" > !  stuck          creating it failed                 0s   f: repair"),
         "{focused}"
     );
     assert!(focused.contains("─ stuck ─"), "{focused}");
     assert!(!line_of(focused, "login").starts_with(" >"), "{focused}");
-    let direct = home.kk_in(&repo, &["repair", "stuck"]);
-    assert!(
-        repaired.contains(&format!(" {}", direct.stdout.trim())),
-        "{repaired}"
-    );
+    let direct = home.kk_in(&repo, &["inbox", "stuck"]);
+    let first = direct.stdout.lines().next().unwrap();
+    assert_eq!(first, "stuck: creating it failed");
+    assert!(repaired.contains(&format!(" {first}")), "{repaired}");
     // The new child stayed selected in the tree.
     assert!(line_of(back, "kid").starts_with(" >"), "{back}");
 }
@@ -695,11 +694,11 @@ fn s_n_and_tab_act_like_kk_restart_kk_new_base_and_the_attention_list() {
 #[test]
 fn f_shows_the_repair_choices_on_a_card_and_a_number_takes_one() {
     let (home, repo, repo_id) = setup();
-    // A thread whose folder is gone: `kk repair` offers to make it again
+    // A thread whose folder is gone: `kk inbox` offers to make it again
     // or to close it.
     home.add_thread_row(&repo_id, "lost", "active");
     std::fs::remove_dir(home.path().join("lost-folder")).unwrap();
-    let listed = home.kk_in(&repo, &["repair"]);
+    let listed = home.kk_in(&repo, &["inbox"]);
     listed.expect_ok();
 
     let shown = home.kk_on_screen(
@@ -716,14 +715,14 @@ fn f_shows_the_repair_choices_on_a_card_and_a_number_takes_one() {
         "{card}"
     );
     assert!(card.contains("its folder"), "{card}");
-    // The card holds what `kk repair` lists, apart from the long path.
+    // The card holds what `kk inbox` lists, apart from the long path.
     for line in listed.stdout.lines().skip(1) {
         assert!(card.contains(&line.trim()[..40]), "{line}\n{card}");
     }
     // Esc leaves it as it was.
     assert!(!left.contains("╭ repair"), "{left}");
     assert!(left.contains("lost"));
-    // `2` runs `kk repair lost --choose close`.
+    // `2` runs `kk inbox lost --choose close`.
     assert!(taken.contains(" close: "), "{taken}");
     assert_eq!(lifecycle(&home, "lost"), "closed");
 }

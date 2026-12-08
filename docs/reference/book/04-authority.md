@@ -52,7 +52,7 @@ A child that an agent starts gets its parent's mode and [permission setting](app
 | [`kk done`](09-commands.md#kk-done) and [`kk sync`](09-commands.md#kk-sync), on its own [thread](appendix-a-glossary.md#thread) | Yes                                       | Yes                                                             |
 | [`kk new`](09-commands.md#kk-new), below its own thread                                                                         | No                                        | Yes                                                             |
 | [`kk prompt`](09-commands.md#kk-prompt), [`kk close`](09-commands.md#kk-close), [`kk resume`](09-commands.md#kk-resume)         | No                                        | For threads in its reach                                        |
-| [`kk repair`](09-commands.md#kk-repair)                                                                                         | No                                        | For threads in its reach, and only choices that discard nothing |
+| [`kk inbox`](09-commands.md#kk-inbox)                                                                                           | No                                        | For threads in its reach, and only choices that discard nothing |
 
 An agent's **reach** is the threads that it, or an agent below it, created. A thread that you started on top of a [helper](appendix-a-glossary.md#helper) is not in anyone's reach but yours. The agent cannot close that helper while your thread sits on it.
 

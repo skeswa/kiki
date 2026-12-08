@@ -6,7 +6,7 @@
 //! `repair_findings` table, with the time of the check. `kk ls` and the
 //! attention list read that table and show the time, like a note on a
 //! door that says when someone last looked inside. With no watcher
-//! running, nothing new shows. `kk repair` still checks live before it
+//! running, nothing new shows. `kk inbox` still checks live before it
 //! fixes anything (D-0037).
 //!
 //! A later check that no longer finds a problem deletes its row. A check

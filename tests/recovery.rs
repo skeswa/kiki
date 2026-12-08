@@ -1,4 +1,4 @@
-//! `kk repair` for a thread in `recovery`, and for a `diverged` one. The
+//! `kk inbox` for a thread in `recovery`, and for a `diverged` one. The
 //! rows are in the "No edit is lost" table of
 //! `docs/reference/book/14-testing.md`, and the crash tests follow its
 //! "Crash tests" section.
@@ -103,7 +103,7 @@ impl World {
         self.home.kk_in(&self.repo, args)
     }
 
-    /// `kk repair` as `auth`'s agent.
+    /// `kk inbox` as `auth`'s agent.
     fn kk_as_auth(&self, args: &[&str]) -> support::Run {
         self.home
             .kk_env(&self.repo, args, &[("KIKI_THREAD", &self.auth.id)])
@@ -117,9 +117,9 @@ impl World {
         std::fs::read(self.app()).unwrap()
     }
 
-    /// The one problem `kk repair` lists.
+    /// The one problem `kk inbox` lists.
     fn problem(&self) -> Value {
-        let listed = self.kk(&["repair", "--json"]);
+        let listed = self.kk(&["inbox", "--json"]);
         listed.expect_ok();
         let problems = listed.json()["problems"].clone();
         assert_eq!(problems.as_array().unwrap().len(), 1, "{problems}");
@@ -231,16 +231,16 @@ fn an_agent_may_restore_the_saved_files_in_a_new_revision_but_not_keep_a_copy() 
     w.home
         .kk_env(
             &w.repo,
-            &["repair", "tests", "--choose", "restore"],
+            &["inbox", "tests", "--choose", "restore"],
             &[("KIKI_THREAD", &other.id)],
         )
         .expect_code(3);
-    let refused = w.kk_as_auth(&["repair", "tests", "--choose", &keep, "--json"]);
+    let refused = w.kk_as_auth(&["inbox", "tests", "--choose", &keep, "--json"]);
     refused.expect_code(3);
     assert_eq!(refused.json()["error"]["reason"], "owner_only");
     assert_eq!(w.update_state(), "recovery");
 
-    let run = w.kk_as_auth(&["repair", "tests", "--choose", "restore", "--json"]);
+    let run = w.kk_as_auth(&["inbox", "tests", "--choose", "restore", "--json"]);
     run.expect_ok();
     assert_eq!(run.json()["choice"], "restore");
 
@@ -256,7 +256,7 @@ fn an_agent_may_restore_the_saved_files_in_a_new_revision_but_not_keep_a_copy() 
             .unwrap()
             .contains(&json!("recovery"))
     );
-    assert_eq!(w.kk(&["repair", "--json"]).json()["problems"], json!([]));
+    assert_eq!(w.kk(&["inbox", "--json"]).json()["problems"], json!([]));
 
     // Both recovery folders are kept as trash: the update's and the
     // repair's own save.
@@ -308,7 +308,7 @@ fn listing_repairs_reads_jj_at_one_operation_and_joins_no_heads() {
             ],
         }),
     );
-    let listed = w.kk(&["repair", "--json"]);
+    let listed = w.kk(&["inbox", "--json"]);
     listed.expect_ok();
     assert_eq!(listed.json()["problems"].as_array().unwrap().len(), 1);
     assert_eq!(w.home.op_heads(&w.repo).len(), 2);
@@ -319,7 +319,7 @@ fn the_owner_keeps_the_folder_as_it_is_and_the_saved_copy_stays_for_seven_days()
     let w = moved();
     let here = w.commit_of("\"app-kiki-tests\"@");
     let keep = format!("keep-{}", &here[..8]);
-    w.kk(&["repair", "tests", "--choose", &keep]).expect_ok();
+    w.kk(&["inbox", "tests", "--choose", &keep]).expect_ok();
     assert_eq!(w.read_app(), flipped());
     assert_eq!(w.update_state(), "done");
     let kept = w.kept();
@@ -350,7 +350,7 @@ fn the_owner_picks_the_other_copy_and_the_folder_as_it_was_is_kept() {
     assert_eq!(names[1], format!("keep-{}", &here[..8]));
     let copy = w.commit_of(&format!("change_id({}) ~ {here}", w.change_of(&here)));
     assert_eq!(names[2], format!("keep-{}", &copy[..8]));
-    let text = w.kk(&["repair", "tests"]);
+    let text = w.kk(&["inbox", "tests"]);
     assert!(
         text.stderr.contains(&format!(
             "use copy {}; set {} aside",
@@ -366,8 +366,7 @@ fn the_owner_picks_the_other_copy_and_the_folder_as_it_was_is_kept() {
         &["--ignore-working-copy", "file", "list", "-r", &copy],
     );
 
-    w.kk(&["repair", "tests", "--choose", &names[2]])
-        .expect_ok();
+    w.kk(&["inbox", "tests", "--choose", &names[2]]).expect_ok();
     // The copy's bytes are on disk and in `@`, a rename is whole, and the
     // copy is hidden, with a record of it beside the repair's save.
     assert_eq!(w.read_app(), wanted);
@@ -408,7 +407,7 @@ fn a_restore_in_a_stale_folder_also_sets_the_second_copy_aside() {
     let w = stale();
     let names = w.choice_names();
     let copy = names[2].trim_start_matches("keep-").to_string();
-    w.kk_as_auth(&["repair", "tests", "--choose", "restore"])
+    w.kk_as_auth(&["inbox", "tests", "--choose", "restore"])
         .expect_ok();
     assert_eq!(w.read_app(), EDITED);
     assert_eq!(w.app_in("\"app-kiki-tests\"@-"), flipped());
@@ -422,7 +421,7 @@ fn a_restore_in_a_stale_folder_also_sets_the_second_copy_aside() {
 #[test]
 fn a_file_that_changes_after_the_list_is_shown_stops_the_choice() {
     let w = moved();
-    let mut terminal = w.home.kk_at_terminal(&w.repo, &["repair", "tests"]);
+    let mut terminal = w.home.kk_at_terminal(&w.repo, &["inbox", "tests"]);
     terminal.wait_for("Choice:");
     std::fs::write(w.tests.workspace.join("late.txt"), "written meanwhile\n").unwrap();
     terminal.type_line("restore");
@@ -451,7 +450,7 @@ fn a_file_that_changes_while_the_repair_saves_undoes_it_and_keeps_the_save() {
         json!({"match": ["status"], "action": "write", "when": "after",
                "path": w.tests.workspace.join("late.txt"), "text": "late\n"}),
     );
-    let run = w.kk(&["repair", "tests", "--choose", "restore", "--json"]);
+    let run = w.kk(&["inbox", "tests", "--choose", "restore", "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "changed");
     let ops = w
@@ -469,8 +468,7 @@ fn a_file_that_changes_while_the_repair_saves_undoes_it_and_keeps_the_save() {
         json!(w.update_folder().to_string_lossy())
     );
     // Asked again, it works.
-    w.kk(&["repair", "tests", "--choose", "restore"])
-        .expect_ok();
+    w.kk(&["inbox", "tests", "--choose", "restore"]).expect_ok();
     assert_eq!(w.read_app(), EDITED);
 }
 
@@ -483,7 +481,7 @@ fn a_repair_waits_for_the_agent_to_end_its_turn_and_saves_before_it_applies() {
         .expect_ok();
     let repair = w
         .home
-        .spawn_kk(&w.repo, &["repair", "tests", "--choose", "restore"]);
+        .spawn_kk(&w.repo, &["inbox", "tests", "--choose", "restore"]);
     w.home.waiting_until(repair.id(), "repair");
     assert!(
         w.home
@@ -524,7 +522,7 @@ fn a_child_on_work_its_parent_never_finished_can_be_detached_by_the_owner() {
     let ui = home.add_child(&repo, &repo_id, "ui", &auth, &draft);
     home.finish(&ui, "u1.txt", "U1");
 
-    let listed = home.kk_in(&repo, &["repair", "--json"]);
+    let listed = home.kk_in(&repo, &["inbox", "--json"]);
     listed.expect_ok();
     let problem = listed.json()["problems"][0].clone();
     assert_eq!(problem["kind"], "diverged", "{problem}");
@@ -534,11 +532,11 @@ fn a_child_on_work_its_parent_never_finished_can_be_detached_by_the_owner() {
 
     home.kk_env(
         &repo,
-        &["repair", "ui", "--choose", "detach"],
+        &["inbox", "ui", "--choose", "detach"],
         &[("KIKI_THREAD", &auth.id)],
     )
     .expect_code(3);
-    home.kk_in(&repo, &["repair", "ui", "--choose", "detach"])
+    home.kk_in(&repo, &["inbox", "ui", "--choose", "detach"])
         .expect_ok();
     let row = &home.rows(&format!(
         "SELECT parent_id, detached_from FROM threads WHERE thread_id = '{}'",
@@ -547,15 +545,15 @@ fn a_child_on_work_its_parent_never_finished_can_be_detached_by_the_owner() {
     assert_eq!(row["parent_id"], Value::Null);
     assert_eq!(row["detached_from"], json!(auth.id));
     assert_eq!(
-        home.kk_in(&repo, &["repair", "--json"]).json()["problems"],
+        home.kk_in(&repo, &["inbox", "--json"]).json()["problems"],
         json!([])
     );
     // Asked again, the problem is gone: refused with 4.
-    home.kk_in(&repo, &["repair", "ui", "--choose", "detach"])
+    home.kk_in(&repo, &["inbox", "ui", "--choose", "detach"])
         .expect_code(4);
 }
 
-// Crash tests: `kk repair tests --choose restore` dies at each stop point.
+// Crash tests: `kk inbox tests --choose restore` dies at each stop point.
 // Before the change begins, catch-up undoes it: the thread stays in
 // recovery and the next repair works. From then on, catch-up finishes
 // it. Either way, the choice is made once or not at all, and every
@@ -564,7 +562,7 @@ fn a_child_on_work_its_parent_never_finished_can_be_detached_by_the_owner() {
 fn crash_forward(point: &str) {
     let w = moved();
     w.home.stop_at(point);
-    let run = w.kk(&["repair", "tests", "--choose", "restore"]);
+    let run = w.kk(&["inbox", "tests", "--choose", "restore"]);
     assert_eq!(run.signal, Some(libc::SIGKILL), "{point}: {run:?}");
     std::fs::remove_file(w.home.layout().stop_at()).ok();
     settle(&w, point);
@@ -575,7 +573,7 @@ fn crash_forward(point: &str) {
 fn crash_undoing(point: &str) {
     let w = moved();
     w.home.stop_at("repair.check_still_true:before");
-    let run = w.kk(&["repair", "tests", "--choose", "restore"]);
+    let run = w.kk(&["inbox", "tests", "--choose", "restore"]);
     assert_eq!(run.signal, Some(libc::SIGKILL), "{point}: {run:?}");
     w.home.stop_at(point);
     let run = w.kk(&["ls"]);
@@ -619,8 +617,7 @@ fn settle(w: &World, point: &str) {
                 before,
                 "{point}: a second catch-up changed something"
             );
-            w.kk(&["repair", "tests", "--choose", "restore"])
-                .expect_ok();
+            w.kk(&["inbox", "tests", "--choose", "restore"]).expect_ok();
         }
         "done" => {
             let before = snapshot(w);

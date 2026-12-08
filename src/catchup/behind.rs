@@ -103,7 +103,7 @@ pub(crate) fn record(
             continue;
         }
         // A diverged chain cannot be read safely, so kiki waits for
-        // `kk repair` (`05-cascade.md#what-starts-an-update`). A parent
+        // `kk inbox` (`05-cascade.md#what-starts-an-update`). A parent
         // whose remembered tip is above its `@`, as after `jj edit`, keeps
         // its children where they are (`03-threads.md#finished-revisions`).
         if child.diverged.is_some() || parent.diverged.is_some() || parent.tip_above {

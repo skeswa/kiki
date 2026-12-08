@@ -21,12 +21,12 @@ Every command starts with [catch-up](appendix-a-glossary.md#catch-up), even one 
 
 `kk --help` lists the commands in four groups. The first follows a [thread](appendix-a-glossary.md#thread)'s story: start it, look at it, steer it, and end it.
 
-| Group         | Commands                                                                                                                                                                         |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Every day     | [`new`](#kk-new), [`ls`](#kk-ls), [`status`](#kk-status), [`prompt`](#kk-prompt), [`switch`](#kk-switch), [`close`](#kk-close), [`approve`](#kk-approve), [`repair`](#kk-repair) |
-| For agents    | [`done`](#kk-done), [`sync`](#kk-sync), [`wait`](#kk-wait)                                                                                                                       |
-| Thread upkeep | [`set`](#kk-set), [`resume`](#kk-resume), [`events`](#kk-events)                                                                                                                 |
-| Setup         | [`init`](#kk-init), [`repo`](#kk-repo), [`config`](#kk-config), [`account`](#kk-account), [`trash`](#kk-trash)                                                                   |
+| Group         | Commands                                                                                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Every day     | [`new`](#kk-new), [`ls`](#kk-ls), [`status`](#kk-status), [`prompt`](#kk-prompt), [`switch`](#kk-switch), [`close`](#kk-close), [`inbox`](#kk-inbox), [`approve`](#kk-approve) |
+| For agents    | [`done`](#kk-done), [`sync`](#kk-sync), [`wait`](#kk-wait)                                                                                                                     |
+| Thread upkeep | [`set`](#kk-set), [`resume`](#kk-resume), [`events`](#kk-events)                                                                                                               |
+| Setup         | [`init`](#kk-init), [`repo`](#kk-repo), [`config`](#kk-config), [`account`](#kk-account), [`trash`](#kk-trash)                                                                 |
 
 The owner chose this smaller surface in [D-0038](https://github.com/skeswa/kiki/blob/main/journal/decisions/0038-fold-the-command-surface.md). The help leaves out [`kk watch`](#kk-watch) and the [hidden commands](#hidden-commands), because kiki runs those itself.
 
@@ -266,7 +266,7 @@ A hung agent shows `working`, because its [process](appendix-a-glossary.md#ext-p
 
 [Catch-up](appendix-a-glossary.md#catch-up) reads [jj](appendix-a-glossary.md#ext-jj) and [Rex](appendix-a-glossary.md#rex) first, so a thread whose agent crashed shows `◐ blocked` even if a window is still open. After Rex or the Mac restarts, agents show `· stopped`.
 
-`kk ls` also shows the [repair](03-threads.md#repair) problems that the [watcher](appendix-a-glossary.md#watcher)'s deep checks [saved](13-architecture/schema.md#tables): a missing or doubled terminal, or a [workspace](appendix-a-glossary.md#workspace) that jj no longer knows. It shows when each was checked, as in `terminal missing, checked 14:02`. It does not run those checks itself. [`kk repair`](#kk-repair) runs them again before it fixes anything. With `--json`, each thread has `repair_problems`, a list with `kind`, `what`, `found_at`, and `checked_at`.
+`kk ls` also shows the [repair](03-threads.md#repair) problems that the [watcher](appendix-a-glossary.md#watcher)'s deep checks [saved](13-architecture/schema.md#tables): a missing or doubled terminal, or a [workspace](appendix-a-glossary.md#workspace) that jj no longer knows. It shows when each was checked, as in `terminal missing, checked 14:02`. It does not run those checks itself. [`kk inbox`](#kk-inbox) runs them again before it fixes anything. With `--json`, each thread has `repair_problems`, a list with `kind`, `what`, `found_at`, and `checked_at`.
 
 ```json
 {
@@ -349,7 +349,7 @@ The [JSON](appendix-a-glossary.md#ext-json) is the thread shape with these field
 }
 ```
 
-During [`proposed`](appendix-a-glossary.md#proposed), `arrival` holds `target`, `tip`, `state`, `approval`, and the result of each check. `problems` lists what [`kk repair`](#kk-repair) would.
+During [`proposed`](appendix-a-glossary.md#proposed), `arrival` holds `target`, `tip`, `state`, `approval`, and the result of each check. `problems` lists what [`kk inbox`](#kk-inbox) would.
 
 ## `kk done`
 
@@ -599,7 +599,7 @@ For a closed thread:
 - Ignored files such as `.env` come back if the folder is still in the [trash](appendix-a-glossary.md#trash).
 - It refuses with code 4 if something else is at that path.
 - It refuses `--account` with code 2. A reopened thread keeps its [account](appendix-a-glossary.md#account); resume it first, then move it.
-- If the agent does not report in, the thread stays closed. The new folder goes to the trash only if it has no edits; otherwise it is kept and [`kk repair`](#kk-repair) lists it.
+- If the agent does not report in, the thread stays closed. The new folder goes to the trash only if it has no edits; otherwise it is kept and [`kk inbox`](#kk-inbox) lists it.
 
 For an open thread:
 
@@ -634,30 +634,43 @@ cart-tests no longer follows checkout; its base is trunk 4f1c2a90
 1 revision from checkout is now its own
 ```
 
-## `kk repair`
+## `kk inbox`
 
-`kk repair` lists problems in the repo and the choices for each. Kiki never guesses. [Repair](03-threads.md#repair) lists the kinds.
+`kk inbox` lists everything that waits for a person, and the choices for each. It is the one place to look when kiki needs you, because [kiki never guesses](02-invariants.md#kiki-never-guesses). It holds two kinds of item:
 
-**Who:** [descendants](appendix-a-glossary.md#descendant). An [agent](appendix-a-glossary.md#ext-agent) may take only choices that discard nothing; the others are the [owner](appendix-a-glossary.md#owner)'s. Ending one of two [harness](appendix-a-glossary.md#harness) [processes](appendix-a-glossary.md#ext-process) is one of those.
+- **Problems that [repair](03-threads.md#repair) can fix**, each with its choices. That chapter lists the kinds.
+- **The rest of the [attention list](appendix-a-glossary.md#attention-list)**: [proposed](appendix-a-glossary.md#proposed) work that waits for your [approval](appendix-a-glossary.md#approval), blocked and crashed [agents](appendix-a-glossary.md#ext-agent), [conflicts](appendix-a-glossary.md#ext-conflict), and failed [checks](appendix-a-glossary.md#check). Only waiting work has choices: `approve` and `reject`. Each other line names the command to run next.
 
-- `kk repair` with no [thread](appendix-a-glossary.md#thread) only lists. It asks Rex and jj itself, and does not rely on what the [watcher saved](03-threads.md#repair).
-- `kk repair <thread>` asks which choice to take. With no [terminal](appendix-a-glossary.md#ext-terminal) it lists them and exits with 3.
-- `kk repair <thread> --choose <choice>` takes one without asking.
+```text
+kk inbox
+kk inbox <thread> [--choose <choice>] [-m <reason>]
+```
+
+**Who:** [descendants](appendix-a-glossary.md#descendant). An agent may take only repair choices that discard nothing; the others are the [owner](appendix-a-glossary.md#owner)'s. Ending one of two [harness](appendix-a-glossary.md#harness) [processes](appendix-a-glossary.md#ext-process) is one of those. `approve` and `reject` are owner only, as [`kk approve`](#kk-approve) is.
+
+- `kk inbox` with no [thread](appendix-a-glossary.md#thread) only lists. It asks Rex and jj itself, and does not rely on what the [watcher saved](03-threads.md#repair). With nothing to list, it prints `nothing waits for you`.
+- `kk inbox <thread>` asks which choice to take. With no [terminal](appendix-a-glossary.md#ext-terminal) it lists them and exits with 3.
+- `kk inbox <thread> --choose <choice>` takes one without asking.
+- `--choose approve` does what `kk approve <thread>` does. `--choose reject` needs `-m <reason>` and does what `kk approve <thread> --reject` does.
 
 A repair is an [operation](13-architecture/op-log-watcher.md#finishing-interrupted-work) like any other. It waits for a [safe moment](appendix-a-glossary.md#safe-moment), saves, and looks again. If what it showed is no longer true, it stops with code 4. A copy that was not chosen stays in the [recovery copies](appendix-a-glossary.md#recovery-copy) for as long as [trash](appendix-a-glossary.md#trash) does.
 
-Some problems belong to no thread: an operation that is stuck, a bad [Rex](appendix-a-glossary.md#rex) server, or a trash entry with a late edit. `kk repair` lists them, and after a Rex restart it points to [`kk resume --all`](#kk-resume).
+Some problems belong to no thread: an operation that is stuck, a bad [Rex](appendix-a-glossary.md#rex) server, or a trash entry with a late edit. `kk inbox` lists them, and after a Rex restart it points to [`kk resume --all`](#kk-resume).
 
 ```text
-$ kk repair tax-rules
-recovery: an update could not prove that src/tax.rs was kept
-  restore     put the 3 saved files in a new revision
-  keep-a1     use copy 61aa3f02, set e02b7714 aside    owner only
-  keep-b7     use copy e02b7714, set 61aa3f02 aside    owner only
-Choice:
+$ kk inbox
+tax-rules: an update could not prove that src/tax.rs was kept
+  restore         put the 3 saved files in a new revision
+  keep-a1         use copy 61aa3f02, set e02b7714 aside    owner only
+  keep-b7         use copy e02b7714, set 61aa3f02 aside    owner only
+cart-tests: its proposed work waits for your approval
+  approve         let the work go on    owner only
+  reject          send it back, with -m <reason>    owner only
+checkout: agent crashed
+  kk resume checkout
 ```
 
-A crashed agent is not a problem for repair: use `kk resume`.
+The [JSON](appendix-a-glossary.md#ext-json) has two lists. `problems` holds the repair problems, each with `kind`, `detail`, and `choices`. `waiting` holds the other items in the attention list's shape, each with its own `choices`, which is empty unless work waits for approval.
 
 ## `kk events`
 

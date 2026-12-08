@@ -337,7 +337,7 @@ fn publish(
             Outcome::Stuck => {
                 return Err(Failure::failed(
                     "operation_stuck",
-                    format!("the push of {} is stuck; see kk repair", plan.bookmark),
+                    format!("the push of {} is stuck; see kk inbox", plan.bookmark),
                 ));
             }
         }

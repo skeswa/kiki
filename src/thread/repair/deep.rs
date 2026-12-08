@@ -12,7 +12,7 @@
 //! |                                   | stays in the trash as its own entry       |
 //!
 //! Asking jj and Rex costs a program run and a socket call for each repo,
-//! so only `kk repair` and the watcher, `kk watch`, look for the first
+//! so only `kk inbox` and the watcher, `kk watch`, look for the first
 //! three. The watcher saves what it finds with the time of the check
 //! ([`super::findings`]). `kk ls` and the attention list read those saved
 //! results and never ask jj or Rex themselves (D-0037).
@@ -110,7 +110,7 @@ pub fn check(
 
 /// The names of the workspaces jj knows, read at its one operation head.
 fn workspace_names_now(cx: &Context<'_>, repo: &Repo) -> Option<Vec<String>> {
-    let op = crate::catchup::one_head(repo, "kk repair").ok()?;
+    let op = crate::catchup::one_head(repo, "kk inbox").ok()?;
     let output = cx
         .outside
         .jj

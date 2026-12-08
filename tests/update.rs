@@ -475,7 +475,7 @@ fn a_byte_changed_after_the_move_means_recovery_with_the_copy_kept() {
         conditions.as_array().unwrap().contains(&json!("recovery")),
         "{conditions}"
     );
-    // A new update waits for `kk repair`.
+    // A new update waits for `kk inbox`.
     w.update().expect_code(4);
 
     // The watcher sends the loud notification.

@@ -721,7 +721,7 @@ pub(crate) fn recovery_note(plan: &Plan, proof: &Value) -> String {
     format!(
         "[kiki note {id}] An update of this thread could not prove that every edit was kept: {}.\n\
          Kiki kept copies of the files in {}.\n\
-         The owner was notified and chooses what to keep with `kk repair`. \
+         The owner was notified and chooses what to keep with `kk inbox`. \
          Changes to files in this thread before then may be lost in that choice.",
         files.join(", "),
         plan.recovery.display()
@@ -1098,7 +1098,7 @@ pub fn run_checked(
                     Failure::new(2, "no_revision", format!("jj finds no revision {revset}"))
                 })?;
                 let thread = find_thread(store, word)?;
-                // A thread in recovery waits for `kk repair`, even for its
+                // A thread in recovery waits for `kk inbox`, even for its
                 // own base. A stale folder on its own base still needs one.
                 if found.0 == thread.synced_base
                     && !in_recovery(store, &thread.thread_id)?
@@ -1128,7 +1128,7 @@ pub fn run_checked(
                 "diverged",
                 format!("{} is diverged ({why})", thread.slug),
             )
-            .with_next(format!("kk repair {}", thread.slug)));
+            .with_next(format!("kk inbox {}", thread.slug)));
         }
         if let Some(recheck) = start.recheck
             && let Some(why) = recheck(cx, store)?
@@ -1194,7 +1194,7 @@ pub fn run_checked(
                         operation_error(store, &operation_id)?
                     ),
                 )
-                .with_next(format!("kk repair {}", thread.slug)));
+                .with_next(format!("kk inbox {}", thread.slug)));
             }
         }
     }
@@ -1323,7 +1323,7 @@ fn begin(
                 "operation_running",
                 format!("another operation on {} has not ended", thread.slug),
             )
-            .with_next(format!("kk repair {}", thread.slug)));
+            .with_next(format!("kk inbox {}", thread.slug)));
         }
         let open: Option<String> = tx
             .query_row(
@@ -1340,7 +1340,7 @@ fn begin(
                 "update_open",
                 format!("{} has an update in {state}", thread.slug),
             )
-            .with_next(format!("kk repair {}", thread.slug)));
+            .with_next(format!("kk inbox {}", thread.slug)));
         }
         // One waiting row for each thread: a newer base only changes its
         // target (`docs/reference/book/05-cascade.md#waiting-updates-merge`).

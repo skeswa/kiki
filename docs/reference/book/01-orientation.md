@@ -97,7 +97,7 @@ Build [Stage 1](15-build-sequencing.md#stage-1-one-hosted-thread):
 - Run [Claude Code](appendix-a-glossary.md#claude-code) and [Codex](appendix-a-glossary.md#codex) in [terminals](appendix-a-glossary.md#terminal-group) on a [dedicated Rex server](13-architecture/terminal-runtime.md#the-dedicated-server).
 - Run each thread under one of your [accounts](13-architecture/harness-adapter.md#accounts) for its harness, and sign in to one with [`kk account`](09-commands.md#kk-account).
 - See threads with [`kk ls`](09-commands.md#kk-ls), [`kk status`](09-commands.md#kk-status), and the [TUI](10-interface/spec.md), and show one in [Rex.app](appendix-a-glossary.md#rex-app) with [`kk switch`](09-commands.md#kk-switch).
-- [Close](09-commands.md#kk-close), [resume](09-commands.md#kk-resume), and [repair](09-commands.md#kk-repair) a thread, with a 7-day [trash](appendix-a-glossary.md#trash).
+- [Close](09-commands.md#kk-close), [resume](09-commands.md#kk-resume), and [repair](03-threads.md#repair) a thread, with a 7-day [trash](appendix-a-glossary.md#trash).
 - Find [unsaved files](02-invariants.md#unsaved-files), which jj will not save, such as very large new ones. A thread that has one cannot be closed, folded, or cleaned up.
 - Run the [watcher](appendix-a-glossary.md#watcher) and send [notifications](12-observability.md#notifications).
 - Give scripts [`--json` output](09-commands.md#output-for-scripts), fixed [exit codes](09-commands.md#exit-codes), [`kk events`](09-commands.md#kk-events), and no questions when there is no terminal.

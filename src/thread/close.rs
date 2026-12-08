@@ -170,7 +170,7 @@ pub fn close(
                 row.workspace.display()
             ),
         )
-        .with_next(format!("kk repair {}", row.slug)));
+        .with_next(format!("kk inbox {}", row.slug)));
     }
     trash::check_same_disk(&row.workspace, &settings.paths.trash_dir)?;
 
@@ -276,7 +276,7 @@ pub fn close(
                     error.unwrap_or_default()
                 ),
             )
-            .with_next(format!("kk repair {}", row.slug)));
+            .with_next(format!("kk inbox {}", row.slug)));
         }
         Outcome::Failed(failure) => return Err(failure),
         Outcome::Waiting | Outcome::Busy => {
@@ -903,7 +903,7 @@ fn decide(
                     "workspace_missing",
                     format!("jj does not list the workspace of {}", row.slug),
                 )
-                .with_next(format!("kk repair {}", row.slug))
+                .with_next(format!("kk inbox {}", row.slug))
             },
         )
     })();
@@ -983,7 +983,7 @@ fn pick(
     if let Some(why) = &chain.diverged {
         return Err(
             Failure::new(4, "diverged", format!("{} is diverged: {why}", row.slug))
-                .with_next(format!("kk repair {}", row.slug)),
+                .with_next(format!("kk inbox {}", row.slug)),
         );
     }
     let covered_head = chain.revisions.first().map(|rev| rev.commit.clone());
@@ -1400,11 +1400,11 @@ fn check_state(store: &Store, row: &view::Row, _request: &Request) -> Result<(),
                 4,
                 "creation_failed",
                 format!(
-                    "{} failed while it was created; kk repair offers what to do",
+                    "{} failed while it was created; kk inbox offers what to do",
                     row.slug
                 ),
             )
-            .with_next(format!("kk repair {}", row.slug)));
+            .with_next(format!("kk inbox {}", row.slug)));
         }
         other => {
             return Err(Failure::new(
@@ -1433,12 +1433,12 @@ fn check_state(store: &Store, row: &view::Row, _request: &Request) -> Result<(),
                 row.slug
             ),
         )
-        .with_next(format!("kk repair {}", row.slug)));
+        .with_next(format!("kk inbox {}", row.slug)));
     }
     if let Some(why) = &row.diverged {
         return Err(
             Failure::new(4, "diverged", format!("{} is diverged: {why}", row.slug))
-                .with_next(format!("kk repair {}", row.slug)),
+                .with_next(format!("kk inbox {}", row.slug)),
         );
     }
     let update: Option<String> = store
@@ -1455,7 +1455,7 @@ fn check_state(store: &Store, row: &view::Row, _request: &Request) -> Result<(),
         return Err(Failure::new(
             4,
             "updating",
-            format!("{} is in {state}; wait, or see kk repair", row.slug),
+            format!("{} is in {state}; wait, or see kk inbox", row.slug),
         ));
     }
     let agent = view::agent(store.reader(), &row.thread_id)?;

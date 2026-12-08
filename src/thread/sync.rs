@@ -110,7 +110,7 @@ fn update(
                 row.slug
             ),
         )
-        .with_next(format!("kk repair {}", row.slug)));
+        .with_next(format!("kk inbox {}", row.slug)));
     }
     match open_update(store, &thread_id)?.as_deref() {
         Some("recovery") => {
@@ -122,7 +122,7 @@ fn update(
                     row.slug
                 ),
             )
-            .with_next(format!("kk repair {}", row.slug)));
+            .with_next(format!("kk inbox {}", row.slug)));
         }
         // An update that a crash cut short is finished below. One that
         // another kk runs now holds the lock, and this one waits.

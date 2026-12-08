@@ -34,7 +34,7 @@ Edits in the parent's [working revision](appendix-a-glossary.md#working-revision
 Some cases are settled before any update starts:
 
 - When trunk moves, [landing detection](07-publishing.md#noticing-a-landing) runs first. A thread whose work is already in trunk is not [rebased](appendix-a-glossary.md#ext-rebase) onto itself.
-- A [diverged](appendix-a-glossary.md#diverged) child gets no update. Its [owned chain](appendix-a-glossary.md#owned-chain) is no longer one simple line, so kiki shows why and waits for [`kk repair`](09-commands.md#kk-repair).
+- A [diverged](appendix-a-glossary.md#diverged) child gets no update. Its [owned chain](appendix-a-glossary.md#owned-chain) is no longer one simple line, so kiki shows why and waits for [`kk inbox`](09-commands.md#kk-inbox).
 - If kiki cannot find the child's old base, or a recorded rewrite of it, in the parent's chain, the child becomes diverged too. This can happen after `jj undo` in the parent.
 - A [proposed](appendix-a-glossary.md#proposed) thread is updated like any other, and its [gates](07-publishing.md#proposed-work) then run again. It waits while its [pull request](appendix-a-glossary.md#ext-pull-request) is open or a check runs in its own folder.
 
@@ -232,7 +232,7 @@ Before kiki calls an update done, it checks every file it saved, [unsaved files]
 
 The saved version means the newest one that kiki or jj recorded before files moved. jj takes its own [snapshot](appendix-a-glossary.md#ext-snapshot) as a move begins, so that one wins if it is newer.
 
-If any file fails, the [thread](appendix-a-glossary.md#thread) gets the condition `recovery`. The [agent](appendix-a-glossary.md#ext-agent) is told to wait, you get a notification, and the copies stay. [`kk repair`](09-commands.md#kk-repair) offers two choices: pick one of the copies that jj holds, or restore the saved files as a new revision. Kiki never picks for you. A repair is itself [a journaled step](03-threads.md#repair) that saves first, and the copy you do not pick is kept. An agent may make only a choice that [discards nothing](04-authority.md#what-an-agent-may-do).
+If any file fails, the [thread](appendix-a-glossary.md#thread) gets the condition `recovery`. The [agent](appendix-a-glossary.md#ext-agent) is told to wait, you get a notification, and the copies stay. [`kk inbox`](09-commands.md#kk-inbox) offers two choices: pick one of the copies that jj holds, or restore the saved files as a new revision. Kiki never picks for you. A repair is itself [a journaled step](03-threads.md#repair) that saves first, and the copy you do not pick is kept. An agent may make only a choice that [discards nothing](04-authority.md#what-an-agent-may-do).
 
 Sometimes the alarm is false. Suppose a program changed a saved file right after the move. Kiki cannot tell a newer edit from a lost one, so it stops and keeps both.
 

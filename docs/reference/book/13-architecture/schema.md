@@ -502,7 +502,7 @@ CREATE TABLE repair_findings (
 
 One row is a [repair](../03-threads.md#repair) problem that only [jj](../appendix-a-glossary.md#ext-jj) or [Rex](../appendix-a-glossary.md#rex) can show: jj lost the [workspace](../appendix-a-glossary.md#workspace), the terminal is missing, or there are two terminals. The [watcher](op-log-watcher.md#the-watcher) runs these deep checks when it starts, on its timer, and after a Rex event. It saves each problem it finds. `found_at` is when a check first found it, and `checked_at` is the time of the newest check that still found it. A later check that no longer finds the problem deletes the row. A check that could not run keeps the row and its old time.
 
-[`kk ls`](../09-commands.md#kk-ls) and the [attention list](../appendix-a-glossary.md#attention-list) read only this table and never ask jj or Rex themselves. With no watcher running, nothing new appears. [`kk repair`](../09-commands.md#kk-repair) runs the checks again before it acts.
+[`kk ls`](../09-commands.md#kk-ls) and the [attention list](../appendix-a-glossary.md#attention-list) read only this table and never ask jj or Rex themselves. With no watcher running, nothing new appears. [`kk inbox`](../09-commands.md#kk-inbox) runs the checks again before it acts.
 
 ## Rules the database enforces
 

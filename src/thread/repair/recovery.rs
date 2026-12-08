@@ -75,7 +75,7 @@ pub(super) struct Recovery {
 /// no longer lists its workspace. It only reads: jj runs with
 /// `--ignore-working-copy`, so looking changes nothing.
 ///
-/// `listing` is true for `kk repair` with no thread, which only shows
+/// `listing` is true for `kk inbox` with no thread, which only shows
 /// things. It then reads jj at the operation that catch-up saved, so it
 /// cannot join operation heads (`02-invariants.md#looking-changes-nothing`).
 /// A repair that applies a choice holds the locks, and reads jj as it is.
@@ -107,7 +107,7 @@ pub(super) fn look(
             _ => {
                 return Err(Failure::outside(
                     "several_heads",
-                    "jj has several operation heads right now; run kk repair again",
+                    "jj has several operation heads right now; run kk inbox again",
                 ));
             }
         }
@@ -168,7 +168,7 @@ pub(super) fn look(
     }))
 }
 
-/// The problem and its choices, as `kk repair` lists them.
+/// The problem and its choices, as `kk inbox` lists them.
 pub(super) fn problem(rec: &Recovery, row: &view::Row) -> Problem {
     let what = if rec.failed.is_empty() {
         format!(
@@ -268,7 +268,7 @@ pub(super) fn apply(
         Failure::new(
             4,
             "changed",
-            "what kk repair showed is no longer true, so nothing was done",
+            "what kk inbox showed is no longer true, so nothing was done",
         )
     };
     let rec = look(cx, store.reader(), row, false)?.ok_or_else(changed)?;
@@ -558,7 +558,7 @@ impl Step for StillTrue {
             return Err(Failure::new(
                 4,
                 "changed",
-                format!("what kk repair showed is {NO_LONGER}, so nothing was done"),
+                format!("what kk inbox showed is {NO_LONGER}, so nothing was done"),
             ));
         }
         Ok(json!({}))
@@ -809,7 +809,7 @@ fn words(plan: &Plan, paths: &[String]) -> (String, String) {
                 names_or_none(paths)
             ),
             format!(
-                "kk repair settled the recovery of this thread with `restore`. A new working \
+                "kk inbox settled the recovery of this thread with `restore`. A new working \
                  revision holds the saved version of {}. The revision below it holds the files \
                  as they were before. Copies of these files read earlier are out of date.",
                 names_or_none(paths)
@@ -822,7 +822,7 @@ fn words(plan: &Plan, paths: &[String]) -> (String, String) {
                 names_or_none(paths)
             ),
             format!(
-                "kk repair settled the recovery of this thread with `{}`. These files changed \
+                "kk inbox settled the recovery of this thread with `{}`. These files changed \
                  on disk to the version in copy {}: {}. Copies of them read earlier are out of \
                  date.",
                 plan.choice,
@@ -836,7 +836,7 @@ fn words(plan: &Plan, paths: &[String]) -> (String, String) {
                 kept.display()
             ),
             format!(
-                "kk repair settled the recovery of this thread with `{}`. The files stay as \
+                "kk inbox settled the recovery of this thread with `{}`. The files stay as \
                  they are. The saved versions are kept in {}.",
                 plan.choice,
                 kept.display()

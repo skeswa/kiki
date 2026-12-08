@@ -301,7 +301,7 @@ fn consider(
     }
     if candidate.workspace.symlink_metadata().is_err() {
         return Ok(Some(format!(
-            "its folder {} is missing; see kk repair {}",
+            "its folder {} is missing; see kk inbox {}",
             candidate.workspace.display(),
             candidate.slug
         )));
@@ -392,7 +392,7 @@ fn consider(
         Outcome::Done | Outcome::Undone | Outcome::Waiting | Outcome::Busy => Ok(None),
         Outcome::Stuck => Err(Failure::failed(
             "operation_stuck",
-            format!("its cleanup is stuck; see kk repair {}", candidate.slug),
+            format!("its cleanup is stuck; see kk inbox {}", candidate.slug),
         )),
         Outcome::Failed(failure) => Err(failure),
     }

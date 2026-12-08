@@ -98,7 +98,7 @@ enum Overlay {
         /// card then offers `f fold` and `k keep` in place of `y`.
         keep_plan: Option<String>,
     },
-    /// The choices `kk repair` lists for a thread.
+    /// The choices `kk inbox` lists for a thread.
     Repair {
         thread_id: String,
         title: String,
@@ -663,12 +663,18 @@ impl Tui<'_> {
         self.finish(result);
     }
 
-    /// `f`: lists `kk repair`'s choices for the thread on a card, or takes
+    /// `f`: lists `kk inbox`'s choices for the thread on a card, or takes
     /// the one picked.
     fn repair(&mut self, thread_id: &str, name: &str, choice: Option<&str>) {
         let mut card = Card::new(None);
-        let result =
-            cli::lifecycle::repair(self.outside, &mut card, false, Some(thread_id), choice);
+        let result = cli::lifecycle::inbox(
+            self.outside,
+            &mut card,
+            false,
+            Some(thread_id),
+            choice,
+            None,
+        );
         if result.is_err()
             && let Some((plan, choices)) = card.choices
         {

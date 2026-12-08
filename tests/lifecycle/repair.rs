@@ -1,4 +1,4 @@
-//! `kk repair`, for the problems this build can have. See
+//! `kk inbox`, for the problems this build can have. See
 //! `docs/reference/book/03-threads.md#repair`.
 
 use std::time::Duration;
@@ -23,7 +23,7 @@ fn a_missing_folder_is_listed_and_made_again_at_the_last_working_revision() {
     let w = world();
     let folder = missing(&w);
 
-    let listed = w.kk(&["repair", "--json"]);
+    let listed = w.kk(&["inbox", "--json"]);
     listed.expect_ok();
     let problem = &listed.json()["problems"][0];
     assert_eq!(problem["kind"], "folder_missing");
@@ -36,11 +36,11 @@ fn a_missing_folder_is_listed_and_made_again_at_the_last_working_revision() {
     assert_eq!(names, ["recreate", "close"]);
 
     // With no terminal and no choice, it lists and exits with 3.
-    let asked = w.kk(&["repair", "login"]);
+    let asked = w.kk(&["inbox", "login"]);
     asked.expect_code(3);
     assert!(asked.stderr.contains("recreate"), "{}", asked.stderr);
     // With --json it is a read, which a script answers with --choose.
-    let listed = w.kk(&["repair", "login", "--json"]);
+    let listed = w.kk(&["inbox", "login", "--json"]);
     listed.expect_ok();
     assert_eq!(listed.json()["problems"][0]["kind"], "folder_missing");
 
@@ -49,19 +49,19 @@ fn a_missing_folder_is_listed_and_made_again_at_the_last_working_revision() {
     w.home
         .kk_env(
             &w.repo,
-            &["repair", "login", "--choose", "recreate"],
+            &["inbox", "login", "--choose", "recreate"],
             &[("KIKI_THREAD", &other.id)],
         )
         .expect_code(3);
 
-    w.kk(&["repair", "login", "--choose", "recreate"])
+    w.kk(&["inbox", "login", "--choose", "recreate"])
         .expect_ok();
     assert_eq!(read(&folder.join("src/app.txt")), "saved edit\n");
     assert!(w.workspaces().contains(&"app-kiki-login".to_string()));
-    assert_eq!(w.kk(&["repair", "--json"]).json()["problems"], json!([]));
+    assert_eq!(w.kk(&["inbox", "--json"]).json()["problems"], json!([]));
 
     // Asked again, the problem is gone: refused with 4.
-    w.kk(&["repair", "login", "--choose", "recreate"])
+    w.kk(&["inbox", "login", "--choose", "recreate"])
         .expect_code(4);
 }
 
@@ -69,7 +69,7 @@ fn a_missing_folder_is_listed_and_made_again_at_the_last_working_revision() {
 fn a_thread_whose_folder_is_missing_can_be_closed_and_keeps_its_revisions() {
     let w = world();
     missing(&w);
-    let run = w.kk(&["repair", "login", "--choose", "close", "--json"]);
+    let run = w.kk(&["inbox", "login", "--choose", "close", "--json"]);
     run.expect_ok();
     assert_eq!(w.thread("login")["lifecycle"], "closed");
     assert!(!w.workspaces().contains(&"app-kiki-login".to_string()));
@@ -122,12 +122,12 @@ fn a_stuck_operation_can_be_tried_again() {
         let state = w.home.rows("SELECT state FROM operations")[0]["state"].clone();
         (state == "stuck").then_some(())
     });
-    let problem = &w.kk(&["repair", "--json"]).json()["problems"][0];
+    let problem = &w.kk(&["inbox", "--json"]).json()["problems"][0];
     assert_eq!(problem["kind"], "operation_stuck");
     // Past its point, it cannot be undone; only tried again.
     assert_eq!(problem["choices"].as_array().unwrap().len(), 1);
 
-    w.kk(&["repair", "login", "--choose", "retry"]).expect_ok();
+    w.kk(&["inbox", "login", "--choose", "retry"]).expect_ok();
     assert_eq!(w.thread("login")["lifecycle"], "closed");
     assert!(!w.bookmarks().contains("login "));
 }
@@ -142,9 +142,9 @@ fn a_late_edit_in_the_trash_is_restored_beside_the_workspace() {
     w.home.advance_clock(Duration::from_secs(8 * 86_400));
     w.kk(&["ls"]).expect_ok();
 
-    let problem = &w.kk(&["repair", "--json"]).json()["problems"][0];
+    let problem = &w.kk(&["inbox", "--json"]).json()["problems"][0];
     assert_eq!(problem["kind"], "trash_late_edit");
-    w.kk(&["repair", "login", "--choose", "restore-beside"])
+    w.kk(&["inbox", "login", "--choose", "restore-beside"])
         .expect_ok();
     let short = {
         let id = w.trash()[0]["entry_id"].as_str().unwrap().to_string();
@@ -178,9 +178,9 @@ fn a_failed_creation_that_left_edits_can_be_cleaned_up_by_the_owner() {
     assert_eq!(w.thread("login")["lifecycle"], "failed");
     assert!(folder.join("src/new.txt").is_file());
 
-    let problem = &w.kk(&["repair", "--json"]).json()["problems"][0];
+    let problem = &w.kk(&["inbox", "--json"]).json()["problems"][0];
     assert_eq!(problem["kind"], "creation_failed");
-    w.kk(&["repair", "login", "--choose", "clean-up"])
+    w.kk(&["inbox", "login", "--choose", "clean-up"])
         .expect_ok();
     assert_eq!(w.thread("login")["lifecycle"], "closed");
     assert!(!folder.exists());
@@ -230,7 +230,7 @@ fn two_harnesses_are_both_shown_and_only_the_owner_may_end_one() {
     assert_eq!(restart.json()["error"]["reason"], "two_harnesses");
 
     // Repair shows both, and the status lists it for attention.
-    let listed = w.kk(&["repair", "--json"]);
+    let listed = w.kk(&["inbox", "--json"]);
     listed.expect_ok();
     let problem = listed.json()["problems"]
         .as_array()
@@ -255,21 +255,21 @@ fn two_harnesses_are_both_shown_and_only_the_owner_may_end_one() {
     w.home
         .kk_env(
             &w.repo,
-            &["repair", "login", "--choose", "end-1"],
+            &["inbox", "login", "--choose", "end-1"],
             &[("KIKI_THREAD", &other.id)],
         )
         .expect_code(3);
     assert!(pids.iter().all(|pid| super::support::process_exists(*pid)));
 
     // The owner ends the first; the second keeps running.
-    let ended = w.kk(&["repair", "login", "--choose", "end-1", "--json"]);
+    let ended = w.kk(&["inbox", "login", "--choose", "end-1", "--json"]);
     ended.expect_ok();
     wait_for("the first harness to end", SOON, || {
         (!super::support::process_exists(pids[0])).then_some(())
     });
     assert!(super::support::process_exists(pids[1]));
     assert_eq!(w.live_sessions("login")[0]["attempt"], 2);
-    let left = w.kk(&["repair", "--json"]);
+    let left = w.kk(&["inbox", "--json"]);
     assert!(
         !left.json()["problems"]
             .as_array()
@@ -299,13 +299,13 @@ fn a_workspace_that_jj_forgot_is_copied_aside_and_added_again() {
     w.home
         .jj(&w.repo, &["workspace", "forget", "app-kiki-login"]);
 
-    let listed = w.kk(&["repair", "--json"]);
+    let listed = w.kk(&["inbox", "--json"]);
     listed.expect_ok();
     let problem = &listed.json()["problems"][0];
     assert_eq!(problem["kind"], "workspace_unknown", "{}", listed.stdout);
     assert_eq!(choice_names(problem), ["add-again"]);
 
-    w.kk(&["repair", "login", "--choose", "add-again"])
+    w.kk(&["inbox", "login", "--choose", "add-again"])
         .expect_ok();
     assert!(w.workspaces().contains(&"app-kiki-login".to_string()));
     assert!(made.workspace.join("src").is_dir());
@@ -319,7 +319,7 @@ fn a_workspace_that_jj_forgot_is_copied_aside_and_added_again() {
     .unwrap();
     let copy = std::path::PathBuf::from(plan["copy"].as_str().unwrap());
     assert_eq!(read(&copy.join("src/app.txt")), "an edit\n");
-    assert_eq!(w.kk(&["repair", "--json"]).json()["problems"], json!([]));
+    assert_eq!(w.kk(&["inbox", "--json"]).json()["problems"], json!([]));
 }
 
 #[test]
@@ -332,19 +332,18 @@ fn a_missing_terminal_is_made_again_and_the_agent_resumes() {
         tx.execute("UPDATE threads SET rex_session = 'session:999'", [])
             .unwrap();
     });
-    let listed = w.kk(&["repair", "--json"]);
+    let listed = w.kk(&["inbox", "--json"]);
     let problem = &listed.json()["problems"][0];
     assert_eq!(problem["kind"], "terminal_missing", "{}", listed.stdout);
     assert_eq!(choice_names(problem), ["restart"]);
 
-    w.kk(&["repair", "login", "--choose", "restart"])
-        .expect_ok();
+    w.kk(&["inbox", "login", "--choose", "restart"]).expect_ok();
     wait_for("the agent to resume", SOON, || {
         (w.home.harness_starts().len() == 2).then_some(())
     });
     let after = w.thread("login")["rex_session"].clone();
     assert!(after.is_string() && after != "session:999" && after != before);
-    assert_eq!(w.kk(&["repair", "--json"]).json()["problems"], json!([]));
+    assert_eq!(w.kk(&["inbox", "--json"]).json()["problems"], json!([]));
 }
 
 #[test]
@@ -374,7 +373,7 @@ fn of_two_terminals_the_owner_ends_one_and_the_claiming_one_is_marked() {
         .unwrap();
     let extra = opened["block_ids"][0].as_str().unwrap().to_string();
 
-    let listed = w.kk(&["repair", "--json"]);
+    let listed = w.kk(&["inbox", "--json"]);
     let problem = &listed.json()["problems"][0];
     assert_eq!(problem["kind"], "two_terminals", "{}", listed.stdout);
     let choices = problem["choices"].as_array().unwrap();
@@ -393,8 +392,8 @@ fn of_two_terminals_the_owner_ends_one_and_the_claiming_one_is_marked() {
     let end = format!("end-{}", extra.rsplit(':').next().unwrap());
     assert_ne!(marked[0]["name"], json!(end));
 
-    w.kk(&["repair", "login", "--choose", &end]).expect_ok();
-    assert_eq!(w.kk(&["repair", "--json"]).json()["problems"], json!([]));
+    w.kk(&["inbox", "login", "--choose", &end]).expect_ok();
+    assert_eq!(w.kk(&["inbox", "--json"]).json()["problems"], json!([]));
     assert_eq!(w.home.harness_starts().len(), 1);
 }
 
@@ -419,14 +418,14 @@ fn a_folder_both_in_place_and_in_the_trash_is_picked_and_the_other_stays_in_the_
         let state = w.home.rows("SELECT state FROM operations")[0]["state"].clone();
         (state == "stuck").then_some(())
     });
-    let listed = w.kk(&["repair", "--json"]);
+    let listed = w.kk(&["inbox", "--json"]);
     let problems = listed.json()["problems"].clone();
     assert_eq!(problems.as_array().unwrap().len(), 1, "{problems}");
     assert_eq!(problems[0]["kind"], "both_present");
     assert_eq!(choice_names(&problems[0]), ["use-folder", "use-trash"]);
 
     // An agent may pick, since both copies stay.
-    w.kk(&["repair", "login", "--choose", "use-trash"])
+    w.kk(&["inbox", "login", "--choose", "use-trash"])
         .expect_ok();
     assert_eq!(w.thread("login")["lifecycle"], "closed");
     assert!(!made.workspace.exists());
@@ -455,7 +454,7 @@ fn a_crash_while_adding_a_workspace_again_loses_no_edit() {
         w.home
             .jj(&w.repo, &["workspace", "forget", "app-kiki-login"]);
         w.home.stop_at(point);
-        let run = w.kk(&["repair", "login", "--choose", "add-again"]);
+        let run = w.kk(&["inbox", "login", "--choose", "add-again"]);
         assert_eq!(run.signal, Some(libc::SIGKILL), "{point}: {run:?}");
         std::fs::remove_file(w.home.layout().stop_at()).ok();
         w.kk(&["ls"]).expect_ok();

@@ -247,7 +247,7 @@ impl Home {
         let thread_id = kiki::store::new_id();
         let now = self.now_ms();
         let folder = self.path().join(format!("{slug}-folder"));
-        // A real thread has its folder. Without one, kk repair and the
+        // A real thread has its folder. Without one, kk inbox and the
         // attention list would report it missing.
         std::fs::create_dir_all(&folder).unwrap();
         self.write_db(|tx| {

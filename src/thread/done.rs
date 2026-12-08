@@ -167,7 +167,7 @@ fn check_row(store: &Store, row: &view::Row) -> Result<(), Failure> {
                     row.slug
                 ),
             )
-            .with_next(format!("kk repair {}", row.slug))
+            .with_next(format!("kk inbox {}", row.slug))
         } else {
             Failure::new(
                 4,
@@ -198,7 +198,7 @@ pub(crate) fn open_update(store: &Store, thread_id: &str) -> Result<Option<Strin
 
 fn diverged(name: &str, why: &str) -> Failure {
     Failure::new(4, "diverged", format!("{name} is diverged: {why}"))
-        .with_next(format!("kk repair {name}"))
+        .with_next(format!("kk inbox {name}"))
 }
 
 /// Saves the folder, records its unsaved files, and reads the chain at the
@@ -239,7 +239,7 @@ fn look(
                 "workspace_missing",
                 format!("jj does not list the workspace of {}", row.slug),
             )
-            .with_next(format!("kk repair {}", row.slug))
+            .with_next(format!("kk inbox {}", row.slug))
         })?;
     if let Some(why) = &chain.diverged {
         return Err(diverged(&row.slug, why));

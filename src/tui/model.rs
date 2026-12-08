@@ -207,7 +207,7 @@ fn row_model(cx: &Context<'_>, view: &View, lead: String, current: Option<&str>)
 fn words(view: &View, agent_word: &str) -> (String, bool) {
     let base = view.parent_name.as_deref().unwrap_or("trunk");
     if view.row.lifecycle == "failed" {
-        return ("failed: kk repair".to_string(), true);
+        return ("failed: kk inbox".to_string(), true);
     }
     for problem in ["diverged", "recovery"] {
         if view.has(problem) {
@@ -304,7 +304,7 @@ fn attention_line(item: &Item, now: i64) -> AttentionModel {
             "Rex restarted",
             "kk resume --all",
         ),
-        ("rex_server_bad", _) => ("!", "Rex server".to_string(), "Rex server", "kk repair"),
+        ("rex_server_bad", _) => ("!", "Rex server".to_string(), "Rex server", "kk inbox"),
         ("operation_stuck", _) => ("!", "stuck operation".to_string(), "stuck", "f: repair"),
         ("trash_late_edit", _) => (
             "!",

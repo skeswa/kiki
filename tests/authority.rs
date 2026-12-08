@@ -183,7 +183,7 @@ fn an_autonomous_agent_manages_the_helper_it_made_and_each_step_names_it() {
     w.kk_as(
         &auth,
         &at_auth,
-        &["repair", "helper", "--choose", "put-back"],
+        &["inbox", "helper", "--choose", "put-back"],
     )
     .expect_ok();
 
@@ -304,7 +304,7 @@ fn a_guarded_agent_reads_finishes_and_syncs_but_manages_nothing_until_widened() 
         vec!["new", "more", "--json"],
         vec!["close", "helper", "--json"],
         vec!["resume", "helper", "--json"],
-        vec!["repair", "--json"],
+        vec!["inbox", "--json"],
     ] {
         let run = w.kk_as(&auth, &at_auth, &args);
         run.expect_code(3);

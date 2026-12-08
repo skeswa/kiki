@@ -186,7 +186,7 @@ pub fn catch_up_only(
     }
     for (operation_id, message) in recovered.stuck {
         report.warnings.push(format!(
-            "operation {operation_id} is stuck: {message}; run `kk repair`"
+            "operation {operation_id} is stuck: {message}; run `kk inbox`"
         ));
     }
 

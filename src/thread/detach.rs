@@ -48,7 +48,7 @@ pub fn detach(
     detach_thread(cx, store, thread_id, None, "owner")
 }
 
-/// Detaches a `diverged` child, as `kk repair <thread> --choose detach`
+/// Detaches a `diverged` child, as `kk inbox <thread> --choose detach`
 /// does. `reason` is why it was diverged when repair showed it. Under the
 /// lock, the chain must still be diverged for that same reason, or
 /// nothing is done (exit code 4).
@@ -93,7 +93,7 @@ fn detach_thread(
                 "workspace_missing",
                 format!("jj does not list the workspace of {}", row.slug),
             )
-            .with_next(format!("kk repair {}", row.slug))
+            .with_next(format!("kk inbox {}", row.slug))
         })?;
     if chain.diverged.as_deref() != diverged
         && let Some(expected) = diverged
@@ -118,7 +118,7 @@ fn detach_thread(
                 row.slug
             ),
         )
-        .with_next(format!("kk repair {}", row.slug)));
+        .with_next(format!("kk inbox {}", row.slug)));
     }
     let (Some((head, _)), Some(own_lowest)) = (&chain.head, chain.revisions.last()) else {
         return Err(Failure::failed(

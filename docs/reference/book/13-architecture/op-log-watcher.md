@@ -64,7 +64,7 @@ So when kiki sees several heads, or none, it does this:
 
 If the repo lock is busy, [catch-up](../appendix-a-glossary.md#catch-up) skips the repo. If there are still no heads, or several, it also reports the repo as unreadable.
 
-Joining heads can leave a [conflicted bookmark](../appendix-a-glossary.md#ext-conflict) or two versions of one [change](../appendix-a-glossary.md#ext-change). Any jj command would have done the same. Kiki shows the bookmark as moved. If the two versions are in a [thread](../appendix-a-glossary.md#thread)'s own chain, the thread becomes [`diverged`](../appendix-a-glossary.md#diverged) and waits for [`kk repair`](../09-commands.md#kk-repair).
+Joining heads can leave a [conflicted bookmark](../appendix-a-glossary.md#ext-conflict) or two versions of one [change](../appendix-a-glossary.md#ext-change). Any jj command would have done the same. Kiki shows the bookmark as moved. If the two versions are in a [thread](../appendix-a-glossary.md#thread)'s own chain, the thread becomes [`diverged`](../appendix-a-glossary.md#diverged) and waits for [`kk inbox`](../09-commands.md#kk-inbox).
 
 ## What catch-up looks at
 
@@ -91,21 +91,21 @@ Any action with several steps is written in the [operations journal](../appendix
 
 **Order.** Kiki saves "started" in its own [transaction](../appendix-a-glossary.md#ext-transaction), then acts, then saves "done". After a crash, a step marked "started" may have happened or not. So every kind of step has a question that the world can answer:
 
-| Step                                                                       | Already done if                                                                         | Otherwise                                                                                                   |
-| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Add a [workspace](../appendix-a-glossary.md#workspace)                     | [jj](../appendix-a-glossary.md#ext-jj) lists it and its folder exists                   | forget the name; move a partial folder to [trash](../appendix-a-glossary.md#trash); add again               |
-| Create a [bookmark](../appendix-a-glossary.md#bookmark)                    | it is at the planned [commit](../appendix-a-glossary.md#ext-commit)                     | create it if the name is free; if it points elsewhere, leave it and record that the thread has none         |
-| Create a [Rex](../appendix-a-glossary.md#rex) session                      | the [launch attempt](terminal-runtime.md#launching-an-agent-once) was claimed           | wait until the deadline, then give up on that attempt                                                       |
-| Copy files to a [recovery folder](../appendix-a-glossary.md#recovery-copy) | its file list, written last, is there                                                   | start a new folder                                                                                          |
-| [Move](../05-cascade.md#moving) revisions                                  | the thread's own revisions sit on the new [base](../appendix-a-glossary.md#base)        | move again                                                                                                  |
-| Bring files up to date                                                     | jj no longer calls the workspace [stale](../appendix-a-glossary.md#ext-stale-workspace) | [save first](../05-cascade.md#saving-before-moving), into a new recovery folder, then run it                |
-| End a [harness](../appendix-a-glossary.md#harness)                         | its [process](../appendix-a-glossary.md#ext-process) and start time are gone            | end it again                                                                                                |
-| Record a folder before the rename                                          | the record is saved                                                                     | [snapshot](../appendix-a-glossary.md#ext-snapshot), compare, and record again                               |
-| Rename a folder to trash                                                   | only the trash path exists                                                              | only the old path: rename; both or neither: stop, and list it in [`kk repair`](../09-commands.md#kk-repair) |
-| Forget a workspace                                                         | jj does not list it                                                                     | forget it                                                                                                   |
-| Delete a bookmark                                                          | it is gone                                                                              | delete it only if it is still at the recorded commit                                                        |
-| Run a [check](../appendix-a-glossary.md#check)                             | its result file exists                                                                  | if its process is gone, run it again, 3 times at most                                                       |
-| Open a [pull request](../appendix-a-glossary.md#ext-pull-request)          | one exists for that exact [head](../appendix-a-glossary.md#ext-head)                    | open it                                                                                                     |
+| Step                                                                       | Already done if                                                                         | Otherwise                                                                                                 |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Add a [workspace](../appendix-a-glossary.md#workspace)                     | [jj](../appendix-a-glossary.md#ext-jj) lists it and its folder exists                   | forget the name; move a partial folder to [trash](../appendix-a-glossary.md#trash); add again             |
+| Create a [bookmark](../appendix-a-glossary.md#bookmark)                    | it is at the planned [commit](../appendix-a-glossary.md#ext-commit)                     | create it if the name is free; if it points elsewhere, leave it and record that the thread has none       |
+| Create a [Rex](../appendix-a-glossary.md#rex) session                      | the [launch attempt](terminal-runtime.md#launching-an-agent-once) was claimed           | wait until the deadline, then give up on that attempt                                                     |
+| Copy files to a [recovery folder](../appendix-a-glossary.md#recovery-copy) | its file list, written last, is there                                                   | start a new folder                                                                                        |
+| [Move](../05-cascade.md#moving) revisions                                  | the thread's own revisions sit on the new [base](../appendix-a-glossary.md#base)        | move again                                                                                                |
+| Bring files up to date                                                     | jj no longer calls the workspace [stale](../appendix-a-glossary.md#ext-stale-workspace) | [save first](../05-cascade.md#saving-before-moving), into a new recovery folder, then run it              |
+| End a [harness](../appendix-a-glossary.md#harness)                         | its [process](../appendix-a-glossary.md#ext-process) and start time are gone            | end it again                                                                                              |
+| Record a folder before the rename                                          | the record is saved                                                                     | [snapshot](../appendix-a-glossary.md#ext-snapshot), compare, and record again                             |
+| Rename a folder to trash                                                   | only the trash path exists                                                              | only the old path: rename; both or neither: stop, and list it in [`kk inbox`](../09-commands.md#kk-inbox) |
+| Forget a workspace                                                         | jj does not list it                                                                     | forget it                                                                                                 |
+| Delete a bookmark                                                          | it is gone                                                                              | delete it only if it is still at the recorded commit                                                      |
+| Run a [check](../appendix-a-glossary.md#check)                             | its result file exists                                                                  | if its process is gone, run it again, 3 times at most                                                     |
+| Open a [pull request](../appendix-a-glossary.md#ext-pull-request)          | one exists for that exact [head](../appendix-a-glossary.md#ext-head)                    | open it                                                                                                   |
 
 The dangerous gap is in a move. `jj rebase` first saves the new commits and then rewrites the files. If it dies between the two, the workspace is stale, with perhaps half its files new. [Catch-up](../appendix-a-glossary.md#catch-up) handles that as the [rewritten](../05-cascade.md#two-shapes-of-update) shape: it saves again, then brings the files up to date. An earlier recovery folder is never overwritten. If [the proof](../05-cascade.md#proving-nothing-was-lost) fails, the thread enters [`recovery`](../appendix-a-glossary.md#recovery) and both copies stay.
 
@@ -122,13 +122,13 @@ The dangerous gap is in a move. `jj rebase` first saves the new commits and then
 | Restore from trash | the folder is renamed                                                                                                                |
 | Restart            | the old harness is ended; after that, kiki starts the new one                                                                        |
 
-A failed reopen moves its new folder to trash only if the folder has no edits. Otherwise the folder stays, and `kk repair` lists it.
+A failed reopen moves its new folder to trash only if the folder has no edits. Otherwise the folder stays, and `kk inbox` lists it.
 
 Cleanup runs in this order: end the harness and terminals, snapshot, compare with the arrived work, record the files and their [hashes](../appendix-a-glossary.md#ext-hash), and rename. If the comparison finds more work, cleanup stops and the thread is `active` again. Trash is deleted by age only if it still [equals that record](schema.md#trash).
 
 A fold first needs its child to be up to date. That update ends before the arrive operation begins.
 
-A step that fails three times is marked `stuck`. Kiki stops trying, sends an [attention event](../appendix-a-glossary.md#attention-event), and lists it in `kk repair` with the error.
+A step that fails three times is marked `stuck`. Kiki stops trying, sends an [attention event](../appendix-a-glossary.md#attention-event), and lists it in `kk inbox` with the error.
 
 ## Locks
 

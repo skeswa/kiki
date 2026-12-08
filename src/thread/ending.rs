@@ -87,7 +87,7 @@ pub fn end_terminals(
 }
 
 /// Ends one harness run of a thread, by its session row, and its agent
-/// terminal, and leaves the thread's other runs alone. `kk repair` does
+/// terminal, and leaves the thread's other runs alone. `kk inbox` does
 /// this when a thread has two harnesses, or when one outlived its Rex
 /// server. Its row ends with `end_reason` `ended`.
 pub fn end_harness(

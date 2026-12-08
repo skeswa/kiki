@@ -151,7 +151,7 @@ pub fn ensure(cx: &Context<'_>, store: &mut Store) -> Result<Server, Failure> {
                         process.pid
                     ),
                 )
-                .with_next("kk repair"));
+                .with_next("kk inbox"));
             }
             if matches!(error, RexError::TimedOut { .. }) {
                 // Something holds the socket open but says nothing. It is
@@ -329,7 +329,7 @@ fn adopt(
                 spec.socket.display()
             ),
         )
-        .with_next("kk repair"));
+        .with_next("kk inbox"));
     };
 
     let api = connection.welcome()["api_revision"].as_i64();
@@ -374,7 +374,7 @@ fn adopt(
             now,
         )?;
         // A server that passes the check clears an earlier problem, so
-        // kk repair and the attention list stop showing it.
+        // kk inbox and the attention list stop showing it.
         if bad_now(tx)?.is_some() {
             record_event(
                 tx,
@@ -565,7 +565,7 @@ pub struct Bad {
     pub problem: String,
 }
 
-/// The Rex server problem that still stands, for `kk repair` and the
+/// The Rex server problem that still stands, for `kk inbox` and the
 /// attention list. A later `rex_server_started` or `rex_server_good`
 /// event clears it.
 pub fn bad_now(conn: &Connection) -> Result<Option<Bad>, Failure> {

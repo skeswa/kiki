@@ -366,7 +366,7 @@ fn kiki_leaves_a_bookmark_that_someone_else_moved_and_says_so() {
     );
 
     // Put it back: it goes to the finished tip, and kiki follows it again.
-    home.kk_in(&repo, &["repair", "auth", "--choose", "put-back"])
+    home.kk_in(&repo, &["inbox", "auth", "--choose", "put-back"])
         .expect_ok();
     assert_eq!(bookmark(&home, &repo, "auth"), Some(a2.clone()));
     let a3 = home.finish(&auth, "c.txt", "Add c");
@@ -395,7 +395,7 @@ fn kiki_leaves_a_deleted_or_renamed_bookmark_and_the_thread_keeps_its_name() {
     assert_ne!(bookmark(&home, &repo, "auth-v2"), Some(a1));
 
     // Leaving it stops the problem from being listed.
-    home.kk_in(&repo, &["repair", "auth", "--choose", "leave"])
+    home.kk_in(&repo, &["inbox", "auth", "--choose", "leave"])
         .expect_ok();
     assert_eq!(status(&home, &repo, "auth")["problems"], json!([]));
 }

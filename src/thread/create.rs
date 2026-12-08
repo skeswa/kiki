@@ -436,7 +436,7 @@ fn parent_base(
                 "workspace_missing",
                 format!("jj does not list the workspace of {}", row.slug),
             )
-            .with_next(format!("kk repair {}", row.slug))
+            .with_next(format!("kk inbox {}", row.slug))
         })?;
     drop(held);
     if let Some(why) = &chain.diverged {
@@ -448,7 +448,7 @@ fn parent_base(
                 row.slug
             ),
         )
-        .with_next(format!("kk repair {}", row.slug)));
+        .with_next(format!("kk inbox {}", row.slug)));
     }
     let unfinished = chain.unfinished_files.len() + unsaved_files.len();
     if chain.finished == 0 && unfinished > 0 {
@@ -943,7 +943,7 @@ impl Step for AddWorkspace {
     /// Moves the folder to the trash and forgets the workspace, but only
     /// if nothing in it changed. An agent may have started and lost only
     /// its report; then its work stays where it is, and the thread is
-    /// `failed` for `kk repair`.
+    /// `failed` for `kk inbox`.
     fn undo(
         &self,
         cx: &Context<'_>,

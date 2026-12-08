@@ -329,7 +329,7 @@ fn a_harness_kiki_cannot_read_makes_the_close_stuck_and_moves_nothing() {
     assert!(w.trash().is_empty());
     assert_eq!(w.thread("login")["lifecycle"], "closing");
     assert_eq!(w.home.events_of("operation_stuck").len(), 1);
-    let repair = w.kk(&["repair", "--json"]);
+    let repair = w.kk(&["inbox", "--json"]);
     assert_eq!(repair.json()["problems"][0]["kind"], "operation_stuck");
 }
 

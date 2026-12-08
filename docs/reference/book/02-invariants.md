@@ -71,7 +71,7 @@ The [watcher](appendix-a-glossary.md#watcher) must hold no state. Killing it at 
 
 ## One recovery path
 
-An action with several steps must write each step in the [operations journal](appendix-a-glossary.md#operations-journal) before doing it. Each step must be safe to repeat, or possible to undo. [Catch-up](appendix-a-glossary.md#catch-up) then finishes or undoes the action. No other code finishes an interrupted action. [`kk repair`](09-commands.md#kk-repair) is itself such an action.
+An action with several steps must write each step in the [operations journal](appendix-a-glossary.md#operations-journal) before doing it. Each step must be safe to repeat, or possible to undo. [Catch-up](appendix-a-glossary.md#catch-up) then finishes or undoes the action. No other code finishes an interrupted action. [`kk inbox`](09-commands.md#kk-inbox) is itself such an action.
 
 Example: the Mac loses power while [`kk new`](09-commands.md#kk-new) is making a folder. The next `kk` command finds the unfinished row. It completes the [thread](appendix-a-glossary.md#thread), or it undoes the steps and marks the thread `failed`.
 
@@ -92,7 +92,7 @@ When kiki cannot prove what is true, it must stop, say why, and offer choices.
 - Kiki must not read [commit](appendix-a-glossary.md#ext-commit) messages to guess that work [landed](07-publishing.md#noticing-a-landing).
 - It must not assume an [agent](appendix-a-glossary.md#ext-agent) is idle. Unknown is shown as `working`.
 
-[`kk repair`](09-commands.md#kk-repair) lists the problems and the choices. The [owner](appendix-a-glossary.md#owner) may make any of them. An [autonomous](appendix-a-glossary.md#autonomous) agent may act only for its [descendants](appendix-a-glossary.md#descendant), and only where [nothing is discarded](04-authority.md#what-an-agent-may-do). Before it acts, kiki saves the files and checks that what it showed is still true.
+[`kk inbox`](09-commands.md#kk-inbox) lists the problems and the choices. The [owner](appendix-a-glossary.md#owner) may make any of them. An [autonomous](appendix-a-glossary.md#autonomous) agent may act only for its [descendants](appendix-a-glossary.md#descendant), and only where [nothing is discarded](04-authority.md#what-an-agent-may-do). Before it acts, kiki saves the files and checks that what it showed is still true.
 
 ## Outside tools are observed, not trusted
 

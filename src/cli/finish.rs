@@ -91,7 +91,7 @@ pub(crate) fn sync(outside: &Outside, thread: Option<&str>) -> Result<Output, Fa
         Some(update) => match update["note"]["text"].as_str() {
             Some(note) => note.to_string(),
             None if update["state"] == "recovery" => format!(
-                "{} is in recovery: kiki could not prove that every edit was kept; see kk repair",
+                "{} is in recovery: kiki could not prove that every edit was kept; see kk inbox",
                 view.name()
             ),
             None => format!(

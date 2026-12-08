@@ -594,7 +594,7 @@ fn help_lines() -> Vec<String> {
         ("x", "close the thread", "kk close"),
         ("o", "reopen a closed thread", "kk resume"),
         ("s", "restart a stopped agent", "kk resume"),
-        ("f", "show repair choices", "kk repair"),
+        ("f", "show repair choices", "kk inbox"),
         ("e", "show this thread's events", "kk events --thread"),
         ("z", "show or hide closed threads", "kk ls --all"),
         ("?", "show this help", ""),

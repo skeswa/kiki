@@ -577,7 +577,7 @@ fn a_hook_runs_no_landing_test_and_the_next_command_does() {
     assert_landed(&w, "auth", &a2, &s1, "merge");
 }
 
-/// A landing test that is stuck waits for `kk repair`. Until then,
+/// A landing test that is stuck waits for `kk inbox`. Until then,
 /// catch-up does not read jj again on every call only because the thread
 /// waits for its test (`13-architecture/op-log-watcher.md#reading-jj`).
 #[test]

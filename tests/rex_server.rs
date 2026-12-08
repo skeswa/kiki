@@ -178,9 +178,9 @@ fn a_server_that_kiki_did_not_start_is_neither_used_nor_stopped() {
     assert!(home.rows("SELECT * FROM rex_server").is_empty());
     assert_eq!(home.rex_starts().len(), 1);
 
-    // kk repair lists the problem, which belongs to no thread, with what
+    // kk inbox lists the problem, which belongs to no thread, with what
     // to do.
-    let repair = home.kk(&["repair", "--json"]);
+    let repair = home.kk(&["inbox", "--json"]);
     repair.expect_ok();
     let problem = &repair.json()["problems"][0];
     assert_eq!(problem["kind"], "rex_server_bad", "{problem}");
@@ -197,7 +197,7 @@ fn a_server_that_kiki_did_not_start_is_neither_used_nor_stopped() {
     // is gone.
     drop(other);
     home.drive(&["server"]).expect_ok();
-    assert_eq!(home.kk(&["repair", "--json"]).json()["problems"], json!([]));
+    assert_eq!(home.kk(&["inbox", "--json"]).json()["problems"], json!([]));
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn a_recorded_server_that_stops_answering_is_not_replaced() {
         home.rows("SELECT state FROM rex_server")[0]["state"],
         "running"
     );
-    let problems = home.kk(&["repair", "--json"]).json()["problems"].clone();
+    let problems = home.kk(&["inbox", "--json"]).json()["problems"].clone();
     assert_eq!(problems[0]["kind"], "rex_server_bad", "{problems}");
     assert!(
         problems[0]["what"]
@@ -284,7 +284,7 @@ fn an_agent_that_outlived_its_server_is_listed_and_only_the_owner_ends_it() {
     home.drive(&["server"]).expect_ok();
     assert!(process_exists(agent));
 
-    let listed = home.kk(&["repair", "--json"]);
+    let listed = home.kk(&["inbox", "--json"]);
     listed.expect_ok();
     let problem = listed.json()["problems"]
         .as_array()
@@ -299,21 +299,21 @@ fn an_agent_that_outlived_its_server_is_listed_and_only_the_owner_ends_it() {
     let other = home.add_thread(&repo, &repo_id, "other");
     home.kk_env(
         &repo,
-        &["repair", "login", "--choose", "end"],
+        &["inbox", "login", "--choose", "end"],
         &[("KIKI_THREAD", &other.id)],
     )
     .expect_code(3);
     assert!(process_exists(agent));
     // Its old terminal cannot be closed, so kiki waits on its clock and
     // then signals the process.
-    let ending = home.spawn_kk(&repo, &["repair", "login", "--choose", "end"]);
+    let ending = home.spawn_kk(&repo, &["inbox", "login", "--choose", "end"]);
     let until = home.waiting_until(ending.id(), "end_wait");
     home.set_clock(until);
     ending.finish().expect_ok();
     wait_for("the agent to end", SOON, || {
         (!process_exists(agent)).then_some(())
     });
-    let left = home.kk(&["repair", "--json"]).json()["problems"].clone();
+    let left = home.kk(&["inbox", "--json"]).json()["problems"].clone();
     assert!(
         !left
             .as_array()

@@ -161,13 +161,13 @@ fn an_agent_that_never_reports_in_leaves_the_thread_closed_and_edits_for_repair(
     assert_eq!(read(&folder.join("src/new.txt")), "an edit\n");
     assert!(w.live_sessions("login").is_empty());
 
-    let listed = w.kk(&["repair", "--json"]);
+    let listed = w.kk(&["inbox", "--json"]);
     listed.expect_ok();
     let problems = listed.json()["problems"].clone();
     assert_eq!(problems[0]["kind"], "reopen_left_edits", "{problems}");
 
-    w.kk(&["repair", "login", "--choose", "adopt"]).expect_ok();
+    w.kk(&["inbox", "login", "--choose", "adopt"]).expect_ok();
     assert_eq!(w.thread("login")["lifecycle"], "active");
-    let after = w.kk(&["repair", "--json"]);
+    let after = w.kk(&["inbox", "--json"]);
     assert_eq!(after.json()["problems"], json!([]));
 }

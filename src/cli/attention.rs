@@ -28,7 +28,7 @@ pub(crate) struct Item {
     /// thread, such as a bad Rex server or a low disk.
     pub thread: Option<String>,
     pub thread_id: Option<String>,
-    /// Kiki's longer words for it, such as what `kk repair` says.
+    /// Kiki's longer words for it, such as what `kk inbox` says.
     pub detail: Option<String>,
     /// For `agent_blocked`: `permission_prompt`, `gave_up` when the turn
     /// ended with an error, or `hooks_not_trusted` when a Codex run never
@@ -76,7 +76,7 @@ impl Item {
 /// What waits for a person in one repo, newest first.
 ///
 /// `views` are the repo's open threads. Most problems come from
-/// `kk repair`'s list, so the two never disagree. The problems that only
+/// `kk inbox`'s list, so the two never disagree. The problems that only
 /// jj or Rex can show come from the watcher's saved checks instead. The rest are states
 /// that repair does not fix: a blocked or crashed agent, a conflict, a
 /// failed check, and work that waits for approval.

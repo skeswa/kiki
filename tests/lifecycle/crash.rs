@@ -264,7 +264,7 @@ fn restart_settled(point: &str) {
     again_changes_nothing(&w, point);
 }
 
-/// A crash while `kk repair --choose recreate` makes a missing folder
+/// A crash while `kk inbox --choose recreate` makes a missing folder
 /// again. Before the change begins, the next catch-up undoes it, and the
 /// folder is still missing for the next repair. From then on, it
 /// finishes.
@@ -272,7 +272,7 @@ fn repair_settled(point: &str) {
     let w = world();
     let folder = quiet_thread(&w);
     std::fs::remove_dir_all(&folder).unwrap();
-    killed_at(&w, point, &["repair", "login", "--choose", "recreate"]);
+    killed_at(&w, point, &["inbox", "login", "--choose", "recreate"]);
     w.kk(&["ls"]).expect_ok();
     let state = w
         .home
@@ -280,7 +280,7 @@ fn repair_settled(point: &str) {
     if point.starts_with("repair.save") || point.starts_with("repair.check_still_true") {
         assert_eq!(state[0]["state"], "undone", "{point}");
         assert!(!folder.exists(), "{point}");
-        w.kk(&["repair", "login", "--choose", "recreate"])
+        w.kk(&["inbox", "login", "--choose", "recreate"])
             .expect_ok();
     } else {
         assert_eq!(state[0]["state"], "done", "{point}");

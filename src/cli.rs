@@ -235,13 +235,16 @@ enum Command {
         over_limit: bool,
     },
 
-    /// List problems and the choices for each, or take one.
-    Repair {
+    /// List what waits for you and the choices for each, or take one.
+    Inbox {
         /// A thread's name or id. Without one, it only lists.
         thread: Option<String>,
         /// Take this choice without asking.
         #[arg(long)]
         choose: Option<String>,
+        /// Your reason, for the choice `reject`.
+        #[arg(short = 'm', long = "message")]
+        message: Option<String>,
     },
 
     /// Work with folders that cleanup put away.
@@ -415,7 +418,7 @@ const HELP_GROUPS: &[(&str, &[&str])] = &[
     (
         "Every day",
         &[
-            "new", "ls", "status", "prompt", "switch", "close", "approve", "repair",
+            "new", "ls", "status", "prompt", "switch", "close", "inbox", "approve",
         ],
     ),
     ("For agents", &["done", "sync", "wait"]),
@@ -700,12 +703,17 @@ pub fn run(outside: Outside) -> ExitCode {
             account.as_deref(),
             over_limit,
         ),
-        Some(Command::Repair { thread, choose }) => lifecycle::repair(
+        Some(Command::Inbox {
+            thread,
+            choose,
+            message,
+        }) => lifecycle::inbox(
             &outside,
             &mut confirm::AtTerminal,
             cli.json,
             thread.as_deref(),
             choose.as_deref(),
+            message,
         ),
         Some(Command::Trash { command }) => match command {
             TrashCommand::Ls => lifecycle::trash_ls(&outside),

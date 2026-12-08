@@ -714,7 +714,7 @@ pub fn fold(
                 "fold_stuck",
                 format!("the fold of {} into {} is stuck", child.slug, parent.slug),
             )
-            .with_next(format!("kk repair {}", parent.slug)));
+            .with_next(format!("kk inbox {}", parent.slug)));
         }
         Outcome::Failed(failure) => return Err(failure),
     }

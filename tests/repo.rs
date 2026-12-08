@@ -213,13 +213,13 @@ fn unregister_refuses_while_a_failed_thread_waits_for_repair() {
         .as_str()
         .unwrap()
         .to_string();
-    // A failed create may have kept a folder with edits; kk repair
+    // A failed create may have kept a folder with edits; kk inbox
     // decides what becomes of it, so the repo is not forgotten yet.
     home.add_thread_row(&repo_id, "cart", "failed");
     let run = home.kk_in(&repo, &["repo", "unregister"]);
     run.expect_code(4);
     assert!(run.stderr.contains("cart (failed)"), "{}", run.stderr);
-    assert!(run.stderr.contains("kk repair <thread>"), "{}", run.stderr);
+    assert!(run.stderr.contains("kk inbox <thread>"), "{}", run.stderr);
     assert_eq!(
         home.rows("SELECT * FROM repos WHERE unregistered_at IS NULL")
             .len(),

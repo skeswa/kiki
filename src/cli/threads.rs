@@ -521,7 +521,7 @@ pub(crate) fn status(
     if let Some(chain) = &view.chain
         && let Some(why) = &chain.diverged
     {
-        lines.push(format!("  diverged  {why}; see kk repair {}", row.slug));
+        lines.push(format!("  diverged  {why}; see kk inbox {}", row.slug));
     }
     if !row.unsaved.is_empty() {
         lines.push(format!("  unsaved   {}", row.unsaved.join(", ")));
@@ -593,9 +593,9 @@ fn bookmark_words(name: Option<&str>, bookmark: Option<&Bookmark>) -> String {
     }
 }
 
-/// What `kk repair` would list for this thread
+/// What `kk inbox` would list for this thread
 /// (`docs/reference/book/09-commands.md#kk-status`), in the shape that
-/// `kk repair --json` prints.
+/// `kk inbox --json` prints.
 fn problems(
     cx: &Context<'_>,
     store: &Store,

@@ -1,4 +1,4 @@
-//! `kk close`, `kk resume`, `kk resume`, `kk repair`, and `kk trash`: the
+//! `kk close`, `kk resume`, `kk inbox`, `kk approve`, and `kk trash`: the
 //! commands that end, bring back, and mend threads. The rules are in
 //! `docs/reference/book/09-commands.md`, and the work is done in
 //! [`crate::thread`] and [`crate::cleanup`].
@@ -438,13 +438,21 @@ fn reopened(
     })
 }
 
-/// `kk repair`: lists, asks, or takes the chosen choice.
-pub(crate) fn repair(
+/// `kk inbox`: everything that waits for a person, and the choices for
+/// each (`docs/reference/book/09-commands.md#kk-inbox`).
+///
+/// It lists the repair problems with their choices, then the rest of the
+/// attention list: work that waits for approval, blocked and crashed
+/// agents, and conflicts. With a thread it takes one choice. `approve` and
+/// `reject` answer waiting work as `kk approve` does; every other choice
+/// is a repair.
+pub(crate) fn inbox(
     outside: &Outside,
     asker: &mut dyn confirm::Asker,
     json_out: bool,
     thread: Option<&str>,
     choose: Option<&str>,
+    reason: Option<String>,
 ) -> Result<Output, Failure> {
     use crate::thread::{repair, which};
     let Started { cx, mut store, cwd } = begin(outside)?;
@@ -454,27 +462,34 @@ pub(crate) fn repair(
     };
     // A guarded agent may not repair at all, and an autonomous one only
     // threads in its reach (`docs/reference/book/04-authority.md`).
-    crate::caller::require_not_guarded(&store, "kk repair")?;
+    crate::caller::require_not_guarded(&store, "kk inbox")?;
     let thread_id = match thread {
-        Some(word) => Some(which::one(&store, Some(word), &cwd, "kk repair")?),
+        Some(word) => Some(which::one(&store, Some(word), &cwd, "kk inbox")?),
         None => None,
     };
     if let Some(thread_id) = &thread_id {
-        crate::caller::require_descendant(&store, thread_id, "kk repair")?;
+        crate::caller::require_descendant(&store, thread_id, "kk inbox")?;
     }
     let found = repair::all_problems(&cx, &store, &repos, thread_id.as_deref())?;
+    let waiting = waiting(&cx, &store, &repos, thread_id.as_deref(), &found)?;
     let listing = |found: &[repair::Problem]| -> String {
-        if found.is_empty() {
-            "no problems found".to_string()
+        if found.is_empty() && waiting.is_empty() {
+            "nothing waits for you".to_string()
         } else {
             found
                 .iter()
                 .map(repair::Problem::text)
+                .chain(waiting.iter().map(waiting_text))
                 .collect::<Vec<_>>()
                 .join("\n")
         }
     };
-    let shapes = |found: &[repair::Problem]| json!({ "problems": found.iter().map(repair::Problem::shape).collect::<Vec<_>>() });
+    let shapes = |found: &[repair::Problem]| {
+        json!({
+            "problems": found.iter().map(repair::Problem::shape).collect::<Vec<_>>(),
+            "waiting": waiting.iter().map(waiting_shape).collect::<Vec<_>>(),
+        })
+    };
     let Some(thread_id) = thread_id else {
         if choose.is_some() {
             return Err(Failure::new(2, "needs_thread", "--choose needs a thread"));
@@ -494,6 +509,11 @@ pub(crate) fn repair(
             let names: Vec<&str> = found
                 .iter()
                 .flat_map(|problem| problem.choices.iter().map(|choice| choice.name.as_str()))
+                .chain(
+                    waiting
+                        .iter()
+                        .flat_map(|item| answers(item).iter().copied()),
+                )
                 .collect();
             if names.is_empty() {
                 return Ok(Output {
@@ -522,6 +542,23 @@ pub(crate) fn repair(
             }
         }
     };
+    // An answer to waiting work is `kk approve` under another name. It
+    // opens the database itself, so this command lets go of it first.
+    if choice == "approve" || choice == "reject" {
+        let reject = match (choice.as_str(), reason) {
+            ("reject", None) => {
+                return Err(Failure::new(
+                    2,
+                    "needs_reason",
+                    "reject needs your reason: pass -m <reason>",
+                ));
+            }
+            ("reject", reason) => reason,
+            _ => None,
+        };
+        drop(store);
+        return approve(outside, &thread_id, reject, None);
+    }
     let applied = repair::apply(
         &cx,
         &mut store,
@@ -538,6 +575,87 @@ pub(crate) fn repair(
         }),
         text: format!("{}: {}", applied.choice, applied.message),
     })
+}
+
+/// What waits for a person in `repos` and is not a repair problem: the
+/// attention list, without the lines that `found` already covers.
+fn waiting(
+    cx: &crate::operations::Context<'_>,
+    store: &crate::store::Store,
+    repos: &[crate::catchup::Repo],
+    thread_id: Option<&str>,
+    found: &[crate::thread::repair::Problem],
+) -> Result<Vec<super::attention::Item>, Failure> {
+    let mut items = Vec::new();
+    for repo in repos {
+        let settings = crate::config::Config::load()?.settings(Some(&repo.root_path));
+        let views = super::threads::views(cx, store.reader(), &settings, repo, false)?;
+        for item in super::attention::attention(cx, store, repo, &views)? {
+            if thread_id.is_some_and(|id| item.thread_id.as_deref() != Some(id)) {
+                continue;
+            }
+            // The attention list calls a failed creation `failed`.
+            let kind = match item.kind {
+                "failed" => "creation_failed",
+                kind => kind,
+            };
+            let covered = found
+                .iter()
+                .any(|problem| problem.kind == kind && problem.thread_id == item.thread_id);
+            if !covered {
+                items.push(item);
+            }
+        }
+    }
+    Ok(items)
+}
+
+/// The choices that `kk inbox` takes for an item that is not a repair
+/// problem. Only work that waits for approval has any.
+fn answers(item: &super::attention::Item) -> &'static [&'static str] {
+    match item.kind {
+        "approval_wanted" => &["approve", "reject"],
+        _ => &[],
+    }
+}
+
+/// One waiting item and what to do about it, as people read it.
+fn waiting_text(item: &super::attention::Item) -> String {
+    let who = item
+        .thread
+        .as_ref()
+        .map_or_else(String::new, |name| format!("{name}: "));
+    let name = item.thread.as_deref().unwrap_or_default();
+    if item.kind == "approval_wanted" {
+        return format!(
+            "{who}its proposed work waits for your approval\n  \
+             {:<15} let the work go on    owner only\n  \
+             {:<15} send it back, with -m <reason>    owner only",
+            "approve", "reject"
+        );
+    }
+    let what = match item.kind {
+        "failed" => "creating it failed".to_string(),
+        kind => kind.replace('_', " "),
+    };
+    let mut line = match item.detail.as_ref().or(item.about.as_ref()) {
+        Some(more) => format!("{who}{what}: {more}"),
+        None => format!("{who}{what}"),
+    };
+    match item.kind {
+        "agent_crashed" => line.push_str(&format!("\n  kk resume {name}")),
+        _ if !name.is_empty() => line.push_str(&format!("\n  kk status {name}")),
+        _ => {}
+    }
+    line
+}
+
+/// One waiting item for scripts: the attention list's shape, with the
+/// choices that `--choose` takes.
+fn waiting_shape(item: &super::attention::Item) -> serde_json::Value {
+    let mut shape = item.json();
+    shape["choices"] = json!(answers(item));
+    shape
 }
 
 /// `kk trash ls`: every entry, oldest first.

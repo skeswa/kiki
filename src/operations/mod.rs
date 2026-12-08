@@ -39,7 +39,7 @@ pub mod steps;
 use locks::{CATCH_UP_WAIT, Held, Locks, Taken};
 
 /// A step that has begun this many times and still is not done makes its
-/// operation `stuck`. Kiki then stops trying and asks for `kk repair`.
+/// operation `stuck`. Kiki then stops trying and asks for `kk inbox`.
 pub const MAX_TRIES: i64 = 3;
 
 /// The reason of a step failure that means a harness may still run after
@@ -352,7 +352,7 @@ pub enum Mode {
 pub enum Outcome {
     Done,
     Undone,
-    /// It failed in a way kiki will not retry. `kk repair` lists it.
+    /// It failed in a way kiki will not retry. `kk inbox` lists it.
     Stuck,
     /// It waits for a deadline, and holds no lock meanwhile.
     Waiting,
@@ -969,7 +969,7 @@ pub struct Recovered {
 /// Finishes or undoes every interrupted operation `within` reach.
 ///
 /// An operation that waits for a deadline still to come is not
-/// interrupted. A `stuck` one waits for `kk repair`. For the rest, kiki
+/// interrupted. A `stuck` one waits for `kk inbox`. For the rest, kiki
 /// tries each thread lock for 200 ms. If one is busy, someone is running
 /// the operation now, or it is in their way; kiki skips that thread.
 pub fn recover(cx: &Context<'_>, store: &mut Store, within: &Within) -> Result<Recovered, Failure> {

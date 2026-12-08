@@ -214,7 +214,7 @@ fn check(
             ),
         ));
     }
-    // Checked before the turn: two harnesses need kk repair whether or not
+    // Checked before the turn: two harnesses need kk inbox whether or not
     // one of them is working.
     if ending::live_runs(cx, store, thread_id)?.len() > 1 {
         return Err(Failure::new(
@@ -222,7 +222,7 @@ fn check(
             "two_harnesses",
             format!("{} has two harness processes", row.slug),
         )
-        .with_next(format!("kk repair {}", row.slug)));
+        .with_next(format!("kk inbox {}", row.slug)));
     }
     let agent = view::agent(store.reader(), thread_id)?;
     if agent.live && agent.display == "working" {
@@ -360,7 +360,7 @@ fn one(
                 "operation_running",
                 format!("another operation on {} has not ended", row.slug),
             )
-            .with_next(format!("kk repair {}", row.slug)));
+            .with_next(format!("kk inbox {}", row.slug)));
         }
         let id = operations::begin(tx, &RESTART, &row.repo_id, thread_id, &actor, &plan, now)?;
         tx.execute(

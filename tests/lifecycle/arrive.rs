@@ -556,6 +556,64 @@ fn a_rejection_makes_the_helper_active_with_the_reason_and_no_wake() {
     f.w.kk(&["approve", "helper", "--reject"]).expect_code(2);
 }
 
+/// `kk inbox` is the one list of what waits for the owner, so work that
+/// waits for approval is in it, and its choices answer as `kk approve`
+/// does (D-0038).
+#[test]
+fn the_inbox_lists_work_that_waits_for_approval_and_takes_the_answer() {
+    let f = family("[arrive.parent]\napproval = \"human\"\n");
+    f.as_auth(&["close", "helper"]).expect_ok();
+
+    let listed = f.w.kk(&["inbox", "--json"]);
+    listed.expect_ok();
+    let waiting = listed.json()["waiting"].clone();
+    let item = waiting
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "approval_wanted")
+        .unwrap_or_else(|| panic!("no approval in {waiting:#}"));
+    assert_eq!(item["thread"], "helper");
+    assert_eq!(item["choices"], json!(["approve", "reject"]));
+    let text = f.w.kk(&["inbox"]);
+    assert!(
+        text.stdout
+            .contains("helper: its proposed work waits for your approval"),
+        "{}",
+        text.stdout
+    );
+
+    // An agent may not answer, and `reject` needs a reason.
+    f.as_auth(&["inbox", "helper", "--choose", "approve"])
+        .expect_code(3);
+    let run = f.w.kk(&["inbox", "helper", "--choose", "reject", "--json"]);
+    run.expect_code(2);
+    assert_eq!(run.json()["error"]["reason"], "needs_reason");
+
+    let run =
+        f.w.kk(&["inbox", "helper", "--choose", "reject", "-m", "no tests"]);
+    run.expect_ok();
+    assert!(run.stdout.contains("rejected"), "{}", run.stdout);
+    assert_eq!(f.row("helper")["lifecycle"], "active");
+
+    // Asked again and approved through the inbox, it folds.
+    f.as_auth(&["close", "helper"]).expect_ok();
+    let run = f.w.kk(&["inbox", "helper", "--choose", "approve"]);
+    run.expect_ok();
+    assert!(run.stdout.contains("approved"), "{}", run.stdout);
+    let listed = f.w.kk(&["inbox", "--json"]).json();
+    assert!(
+        listed["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["kind"] != "approval_wanted"),
+        "{listed:#}"
+    );
+    // The old command is gone.
+    f.w.kk(&["repair"]).expect_code(2);
+}
+
 #[test]
 fn a_new_tip_after_approval_runs_every_gate_again() {
     let f = family("[arrive.parent]\napproval = \"human\"\n");

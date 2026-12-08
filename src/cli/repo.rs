@@ -280,7 +280,7 @@ impl Plan {
             .with_next("kk ls")
             .with_next(
                 if self.open.iter().any(|(_, lifecycle)| lifecycle == "failed") {
-                    "kk repair <thread>"
+                    "kk inbox <thread>"
                 } else {
                     "kk close <thread>"
                 },
@@ -295,7 +295,7 @@ impl Plan {
                     self.name
                 ),
             )
-            .with_next("kk repair"));
+            .with_next("kk inbox"));
         }
         Ok(())
     }
@@ -343,7 +343,7 @@ fn plan(conn: &Connection, repo: &Repo) -> Result<Plan, Failure> {
 /// Threads of a repo that are not closed, as `(name, lifecycle)`.
 ///
 /// A `failed` thread is not closed. Its creation ended, but it may have
-/// left a folder with edits, and `kk repair` decides what becomes of it
+/// left a folder with edits, and `kk inbox` decides what becomes of it
 /// (`docs/reference/book/09-commands.md#kk-repo`).
 fn open_threads(conn: &Connection, repo_id: &str) -> Result<Vec<(String, String)>, Failure> {
     let mut statement = conn

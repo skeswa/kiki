@@ -312,7 +312,7 @@ fn paths_in(dir: &Path) -> std::io::Result<BTreeSet<String>> {
 
 /// Removes the second copy of `@` that `update-stale` made, once the proof
 /// has passed. In `recovery` it stays, as one of the choices in
-/// `kk repair`.
+/// `kk inbox`.
 pub struct DropCopy;
 
 impl Step for DropCopy {

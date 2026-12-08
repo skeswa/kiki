@@ -1,4 +1,4 @@
-//! `kk repair`: lists problems and the choices for each, and applies the
+//! `kk inbox`: lists problems and the choices for each, and applies the
 //! one somebody picks. Kiki never guesses. See
 //! `docs/reference/book/03-threads.md#repair`.
 //!
@@ -465,7 +465,7 @@ pub fn problems(
 }
 
 /// Every problem, as [`problems`] finds them, and also those found only by
-/// asking jj and Rex ([`deep`]). `kk repair` uses this.
+/// asking jj and Rex ([`deep`]). `kk inbox` uses this.
 pub fn all_problems(
     cx: &Context<'_>,
     store: &Store,
@@ -531,7 +531,7 @@ pub fn apply(
         } else {
             format!("{}. Now:\n{now}", failure.message)
         };
-        Failure::new(4, failure.reason, message).with_next("kk repair")
+        Failure::new(4, failure.reason, message).with_next("kk inbox")
     })
 }
 
@@ -544,7 +544,7 @@ fn apply_once(
     shown: Option<&str>,
 ) -> Result<Applied, Failure> {
     let agent = crate::caller::is_agent();
-    crate::caller::require_descendant(store, thread_id, "kk repair")?;
+    crate::caller::require_descendant(store, thread_id, "kk inbox")?;
     // Look again, just before acting.
     let found = all_problems(cx, store, repos, Some(thread_id))?;
     let Some((problem, picked)) = found.iter().find_map(|problem| {
@@ -571,7 +571,7 @@ fn apply_once(
         return Err(Failure::new(
             4,
             "changed",
-            "what kk repair showed is no longer true, so nothing was done",
+            "what kk inbox showed is no longer true, so nothing was done",
         ));
     }
     let actor = super::create::caller_name();
@@ -758,7 +758,7 @@ fn resume(
         .map_err(db("reset the tries"))?;
         if undo && !was_undoing {
             tx.execute(
-                "UPDATE operations SET error = 'undone by kk repair' WHERE operation_id = ?1",
+                "UPDATE operations SET error = 'undone by kk inbox' WHERE operation_id = ?1",
                 [operation_id],
             )
             .map_err(db("record why"))?;
@@ -1822,7 +1822,7 @@ fn end_one(
     let depth = operations::depth(store, thread_id)?;
     let mut held = Held::new(&cx.locks);
     close::lock_thread(&mut held, thread_id, depth)?;
-    let ended = super::ending::end_harness(cx, thread_id, session_id, "kk repair")?;
+    let ended = super::ending::end_harness(cx, thread_id, session_id, "kk inbox")?;
     let now = cx.now();
     store.write(|tx| repair_event(tx, thread_id, key, "end", actor, now))?;
     Ok(match ended.forced {

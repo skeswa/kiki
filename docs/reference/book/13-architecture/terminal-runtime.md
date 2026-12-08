@@ -59,7 +59,7 @@ rex --autostart=false server run
 5. **Check it.** Ask the operating system which process is at the other end of the socket. `server.status` must report the same process id. That process must have been started with exactly the arguments above.
 6. Record its `instance_id`, process id, and start time as `running`.
 
-If `kk` dies between steps 4 and 6, the next command finds the server at step 2 and checks it. If step 5 fails, kiki neither uses nor stops that server. It ends with code 5 sends an [attention event](../appendix-a-glossary.md#attention-event), and lists the problem in [`kk repair`](../09-commands.md#kk-repair). A server started by hand without `--restore=false` is caught here.
+If `kk` dies between steps 4 and 6, the next command finds the server at step 2 and checks it. If step 5 fails, kiki neither uses nor stops that server. It ends with code 5 sends an [attention event](../appendix-a-glossary.md#attention-event), and lists the problem in [`kk inbox`](../09-commands.md#kk-inbox). A server started by hand without `--restore=false` is caught here.
 
 **Version.** Kiki asks for control API revision 24. If the server cannot speak it, the command ends with code 5. A Rex version that kiki has not recorded only gets a warning. Rex says newer servers translate for older clients (server document).
 
@@ -80,7 +80,7 @@ A [thread's](../appendix-a-glossary.md#thread) [terminal group](../appendix-a-gl
 
 **An empty session is ordinary.** When a program ends, Rex closes its block and window, and the session stays with none (measured). So kiki asks whether the agent's recorded [process](../appendix-a-glossary.md#ext-process) runs, not whether a session exists.
 
-**Listing.** A block outside any window is missing from `session.view` but appears in `session.list_blocks` (measured). Kiki uses the second. If the agent's block has moved to another session, kiki reports a missing terminal in [`kk repair`](../09-commands.md#kk-repair). It ends nothing, because the agent still runs.
+**Listing.** A block outside any window is missing from `session.view` but appears in `session.list_blocks` (measured). Kiki uses the second. If the agent's block has moved to another session, kiki reports a missing terminal in [`kk inbox`](../09-commands.md#kk-inbox). It ends nothing, because the agent still runs.
 
 **Events.** The [watcher](../appendix-a-glossary.md#watcher) keeps one control connection. Events on it are numbered from 1 with no gaps, and those sent while disconnected are lost (measured). So an event is a hint to look. A connection that falls 8 MiB behind is closed (server document).
 
@@ -138,7 +138,7 @@ What each failure leads to:
 | The launcher dies after the claim     | its process is gone, so [catch-up](op-log-watcher.md#what-catch-up-looks-at) ends the row                                                                                                                                      |
 | The harness never reports             | at the deadline, the terminal is [ended](#ending-a-terminal) and creation is [undone](../03-threads.md#creating-a-thread). A failed [reopen](../03-threads.md#reopening) returns to `closed`. A failed restart shows `blocked` |
 
-**Leftover sessions.** A session that belongs to no thread, and whose programs have all ended, is destroyed. One that still runs something is listed as a duplicate terminal in [`kk repair`](../09-commands.md#kk-repair). Kiki never ends running programs that it cannot tie to a thread.
+**Leftover sessions.** A session that belongs to no thread, and whose programs have all ended, is destroyed. One that still runs something is listed as a duplicate terminal in [`kk inbox`](../09-commands.md#kk-inbox). Kiki never ends running programs that it cannot tie to a thread.
 
 A program that fails in its first quarter second leaves its terminal open with the [exit code](../appendix-a-glossary.md#ext-exit-code) (measured). So the launcher's message stays readable.
 
@@ -184,9 +184,9 @@ A changed `instance_id` means a new server. It changed on every restart (measure
 - It clears each [thread's](../appendix-a-glossary.md#thread) [Rex](../appendix-a-glossary.md#rex) session.
 - It ends each [session row](../appendix-a-glossary.md#session-row) whose [process](../appendix-a-glossary.md#ext-process) is gone.
 
-Those threads show [`stopped`](../03-threads.md#agent-display), not `blocked`, and the same holds after the machine restarts. [`kk repair`](../09-commands.md#kk-repair) lists the restart, and one [attention event](../appendix-a-glossary.md#attention-event) names them. No agent starts by itself. [`kk resume --all`](../09-commands.md#kk-resume) resumes the conversation of each `stopped` or crashed thread in a new session, up to the [agent cap](../appendix-a-glossary.md#agent-cap). Files and revisions are untouched.
+Those threads show [`stopped`](../03-threads.md#agent-display), not `blocked`, and the same holds after the machine restarts. [`kk inbox`](../09-commands.md#kk-inbox) lists the restart, and one [attention event](../appendix-a-glossary.md#attention-event) names them. No agent starts by itself. [`kk resume --all`](../09-commands.md#kk-resume) resumes the conversation of each `stopped` or crashed thread in a new session, up to the [agent cap](../appendix-a-glossary.md#agent-cap). Files and revisions are untouched.
 
-**An agent may survive its server.** When the server was killed, an ordinary program ended, but one that ignored [hang-up](../appendix-a-glossary.md#ext-hangup) kept running (measured). Its row stays live, so kiki refuses to start a second agent there. `kk repair` offers the [owner](../appendix-a-glossary.md#owner) to end it.
+**An agent may survive its server.** When the server was killed, an ordinary program ended, but one that ignored [hang-up](../appendix-a-glossary.md#ext-hangup) kept running (measured). Its row stays live, so kiki refuses to start a second agent there. `kk inbox` offers the [owner](../appendix-a-glossary.md#owner) to end it.
 
 If the server only fails to answer, kiki changes nothing. A command that needs it ends with code 5.
 

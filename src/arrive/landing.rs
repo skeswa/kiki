@@ -380,7 +380,7 @@ impl Testing<'_> {
 /// heads did not move, as after a test that another `kk` was in the way of.
 ///
 /// A thread whose landing test is stuck does not count. Its test waits
-/// for `kk repair`, so reading jj again on every catch-up until then would
+/// for `kk inbox`, so reading jj again on every catch-up until then would
 /// find nothing new. Its trunk update still waits for the test
 /// ([`waiting_for_test`]).
 pub fn pending_any(
@@ -1073,7 +1073,7 @@ fn merge_test(
     let now = cx.now();
     let plan = json!({ "what": "landing_test", "commit": commit, "revision": revision });
     let began = store.write(|tx| {
-        // A stuck test waits for `kk repair`.
+        // A stuck test waits for `kk inbox`.
         let stuck: bool = tx
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM operations WHERE thread_id = ?1
@@ -1105,7 +1105,7 @@ fn merge_test(
         Outcome::Stuck => {
             return Err(Failure::failed(
                 "landing_test_stuck",
-                format!("landing test {operation_id} is stuck; run `kk repair`"),
+                format!("landing test {operation_id} is stuck; run `kk inbox`"),
             ));
         }
         Outcome::Busy | Outcome::Undone | Outcome::Waiting => return Ok(None),
@@ -1623,7 +1623,7 @@ pub fn landed(
     if let Some(why) = &row.diverged {
         return Err(
             Failure::new(4, "diverged", format!("{} is diverged ({why})", row.slug))
-                .with_next(format!("kk repair {}", row.slug)),
+                .with_next(format!("kk inbox {}", row.slug)),
         );
     }
     if let Some((parent, parent_landed)) = &row.parent

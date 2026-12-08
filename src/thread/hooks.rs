@@ -1198,7 +1198,7 @@ fn session_start_text(live: &Live) -> String {
         text.push_str(
             "\n- This thread is autonomous. You may start helper threads below it with \
              `kk new`, and use `kk prompt`, `kk close`, `kk resume`, and \
-             `kk repair` on the threads you or your helpers started. You may always read \
+             `kk inbox` on the threads you or your helpers started. You may always read \
              with `kk ls`, `kk status`, and `kk events`, and wait with `kk wait`.",
         );
     } else {
