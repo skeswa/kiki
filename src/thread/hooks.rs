@@ -748,6 +748,13 @@ fn save(
     if went_on(event) {
         note::mark_seen(tx, session, now)?;
     }
+    // A hook that carries a subagent's id shows that the subagent still
+    // works ([`super::subagents`]).
+    if let Some(agent_id) = &event.agent_id
+        && !matches!(event.kind, HookKind::SubagentStopped)
+    {
+        super::subagents::seen(tx, session, agent_id, now)?;
+    }
     // A hook of a new turn shows that a sent wake arrived
     // (`harness-adapter.md#knowing-that-it-arrived`).
     if !in_subagent {
@@ -774,12 +781,19 @@ fn save(
                  state = CASE WHEN state = 'claimed' THEN 'running' ELSE state END",
                 &[&event.session_id],
             )?;
+            // No subagent outlives its session, so the count starts again
+            // (D-0034).
+            let subagents =
+                super::subagents::clear(tx, &live.repo_id, &live.thread_id, session, now)?;
             // A new process has no background work yet. After `/clear` or a
-            // compaction the same process goes on, and so may its work.
+            // compaction the same process goes on, and so may its
+            // background tasks, but not its subagents.
             if matches!(source.as_deref(), None | Some("startup") | Some("resume")) {
                 set("background = 0, turn = COALESCE(turn, 'idle')", &[])?;
                 // An ask to the old process is over.
                 ask::close(tx, &live.thread_id)?;
+            } else {
+                set("background = MAX(background - ?2, 0)", &[&subagents])?;
             }
             check_account_folder(tx, harness, state_dir, live, folder_found, now)?;
         }
@@ -827,6 +841,9 @@ fn save(
         }
         HookKind::SubagentStopped => {
             subagent_event(tx, live, event, "subagent_stopped", now)?;
+            if let Some(agent_id) = &event.agent_id {
+                super::subagents::forget(tx, session, agent_id)?;
+            }
             set("background = MAX(background - 1, 0)", &[])?;
         }
         HookKind::Stopped {
@@ -841,11 +858,18 @@ fn save(
             }
             // Claude Code lists the background tasks at `Stop`, so the
             // count starts again from that list, plus subagents still
-            // running (issue #6). If the list also names subagents, they
-            // count twice, which only makes kiki wait longer. Codex gives
-            // no list, so the count becomes unknown.
+            // running. If the list also names subagents, they count twice,
+            // which only makes kiki wait longer. A subagent with no hook
+            // of its own for 30 minutes counts as gone now that the main
+            // agent is at `Stop` (D-0034). Codex gives no list, so the
+            // count becomes unknown.
             let background = match background_tasks {
-                Some(tasks) => Some(*tasks as i64 + live_subagents(tx, live)?),
+                Some(tasks) => {
+                    if !in_subagent {
+                        super::subagents::assume_ended(tx, &live.thread_id, session, now)?;
+                    }
+                    Some(*tasks as i64 + super::subagents::count(tx, &live.thread_id, session)?)
+                }
                 None => None,
             };
             set(
@@ -902,8 +926,13 @@ fn save(
             }
         }
         // The last hook is enough: catch-up reads it when the process is
-        // gone, and then counts the end as clean rather than a crash.
-        HookKind::SessionEnded { .. } => {}
+        // gone, and then counts the end as clean rather than a crash. No
+        // subagent outlives the session, so their count goes (D-0034).
+        HookKind::SessionEnded { .. } => {
+            let subagents =
+                super::subagents::clear(tx, &live.repo_id, &live.thread_id, session, now)?;
+            set("background = MAX(background - ?2, 0)", &[&subagents])?;
+        }
     }
     Ok(())
 }
@@ -1058,7 +1087,7 @@ fn continued_elsewhere(tx: &Transaction<'_>, live: &Live, now: i64) -> Result<()
 }
 
 /// Keeps a record of each subagent that starts or stops, so `Stop` can
-/// count the ones still running (issue #6). The schema has one number for
+/// count the ones still running ([`super::subagents`]). The schema has one number for
 /// background work, and these events keep the subagents' part of it apart.
 fn subagent_event(
     tx: &Transaction<'_>,
@@ -1080,22 +1109,6 @@ fn subagent_event(
         },
     )?;
     Ok(())
-}
-
-/// How many subagents of this run have started and not stopped.
-fn live_subagents(tx: &Transaction<'_>, live: &Live) -> Result<i64, Failure> {
-    tx.query_row(
-        "SELECT COUNT(*) FROM (
-           SELECT SUM(CASE kind WHEN 'subagent_started' THEN 1 ELSE -1 END) AS open
-           FROM events
-           WHERE thread_id = ?1 AND kind IN ('subagent_started','subagent_stopped')
-             AND json_extract(detail, '$.session_id') = ?2
-           GROUP BY json_extract(detail, '$.agent_id'))
-         WHERE open > 0",
-        params![live.thread_id, live.session_id],
-        |row| row.get(0),
-    )
-    .map_err(db("count running subagents"))
 }
 
 /// Records `wrong_account_folder` if the harness did not get its

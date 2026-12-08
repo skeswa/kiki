@@ -29,6 +29,7 @@ pub mod repair;
 pub mod restart;
 pub mod rex_server;
 pub mod set;
+pub mod subagents;
 pub mod sync;
 pub mod unsaved;
 pub mod view;

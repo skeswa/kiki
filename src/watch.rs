@@ -786,6 +786,9 @@ fn body(kind: &str) -> String {
         "landed" => "work landed and its thread was cleaned up",
         "children_stopped" => "no helper is running or proposed any more",
         "handed_off" => "kiki moved the thread to another account",
+        "subagent_assumed_ended" => {
+            "a subagent was silent for 30 minutes, so kiki took it for gone"
+        }
         _ => "see kk events",
     };
     format!("{kind}: {meaning}")

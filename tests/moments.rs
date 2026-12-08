@@ -262,6 +262,117 @@ fn subagents_and_their_batches_never_move_files() {
     assert_eq!(w.state(), "done");
 }
 
+fn subagent(home: &Home, agent: &LiveAgent, event: &str, id: &str) {
+    home.agent_hook(
+        agent,
+        event,
+        json!({"agent_id": id, "agent_type": "Explore", "stop_hook_active": false}),
+    )
+    .expect_ok();
+}
+
+#[test]
+fn a_subagent_silent_for_30_minutes_counts_as_gone_once_the_agent_is_at_stop() {
+    let w = quiet_world();
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(prompt(&w.home, &agent), None);
+    w.home.finish(&w.auth, "a2.txt", "A2");
+
+    // The subagent starts, and its `SubagentStop` never comes. Its last
+    // hook of its own comes 20 minutes later.
+    subagent(&w.home, &agent, "SubagentStart", "search");
+    w.home.advance_clock(Duration::from_secs(20 * 60));
+    let inside = w.home.agent_hook(
+        &agent,
+        "PostToolBatch",
+        json!({"agent_id": "search", "tool_calls": [edit()]}),
+    );
+    assert_eq!(context(&inside), None);
+    stop(&w.home, &agent, json!([])).expect_ok();
+    assert_eq!(w.state(), "waiting");
+
+    // 29 minutes after that hook, it still counts.
+    w.home.advance_clock(Duration::from_secs(29 * 60));
+    let waits = w.due();
+    assert!(
+        waits["why"].as_str().unwrap().contains("1 background task"),
+        "{waits}"
+    );
+    assert!(w.home.events_of("subagent_assumed_ended").is_empty());
+
+    // At 30 minutes, the watcher's step takes it for gone, and the update
+    // goes ahead.
+    w.home.advance_clock(Duration::from_secs(60));
+    assert_eq!(w.due()["state"], "done");
+    assert_eq!(w.state(), "done");
+    let assumed = w.home.events_of("subagent_assumed_ended");
+    assert_eq!(assumed.len(), 1, "{assumed:?}");
+    assert_eq!(assumed[0]["level"], "soft");
+    let detail: Value = serde_json::from_str(assumed[0]["detail"].as_str().unwrap()).unwrap();
+    assert_eq!(detail["agent_id"], "search");
+    assert!(
+        detail["why"]
+            .as_str()
+            .unwrap()
+            .contains("assumed subagent search ended"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_stop_after_a_subagent_was_silent_for_30_minutes_is_a_safe_moment() {
+    let w = quiet_world();
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(prompt(&w.home, &agent), None);
+    subagent(&w.home, &agent, "SubagentStart", "search");
+    w.home.advance_clock(Duration::from_secs(31 * 60));
+    let a2 = w.home.finish(&w.auth, "a2.txt", "A2");
+    stop(&w.home, &agent, json!([])).expect_ok();
+    assert_eq!(w.state(), "done");
+    assert!(w.tests_on(&a2));
+    assert_eq!(w.home.events_of("subagent_assumed_ended").len(), 1);
+}
+
+#[test]
+fn a_session_start_or_end_clears_the_subagent_count() {
+    let w = quiet_world();
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(prompt(&w.home, &agent), None);
+    w.home.finish(&w.auth, "a2.txt", "A2");
+
+    // A compaction comes while kiki counts a subagent. No subagent
+    // outlives its session, so the next `Stop` is a safe moment.
+    subagent(&w.home, &agent, "SubagentStart", "search");
+    w.home
+        .agent_hook(&agent, "SessionStart", json!({"source": "compact"}))
+        .expect_ok();
+    stop(&w.home, &agent, json!([])).expect_ok();
+    assert_eq!(w.state(), "done");
+    assert_eq!(w.home.events_of("subagents_cleared").len(), 1);
+
+    // The same after `SessionEnd`: the count is gone, so the idle
+    // agent's next update goes ahead.
+    assert_eq!(prompt(&w.home, &agent).map(|_| ()), Some(()));
+    subagent(&w.home, &agent, "SubagentStart", "build");
+    stop(&w.home, &agent, json!([])).expect_ok();
+    w.home.finish(&w.auth, "a3.txt", "A3");
+    assert!(
+        w.due()["why"]
+            .as_str()
+            .unwrap()
+            .contains("1 background task"),
+    );
+    w.home
+        .agent_hook(&agent, "SessionEnd", json!({"reason": "other"}))
+        .expect_ok();
+    assert_eq!(w.home.events_of("subagents_cleared").len(), 2);
+    let session = w.home.rows(&format!(
+        "SELECT background FROM sessions WHERE session_id = '{}'",
+        agent.session_id
+    ));
+    assert_eq!(session[0]["background"], 0);
+}
+
 #[test]
 fn codex_updates_at_stop_or_at_its_own_sync_but_never_after_a_tool() {
     let w = quiet_world();

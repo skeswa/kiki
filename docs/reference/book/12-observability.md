@@ -41,6 +41,7 @@ An [attention event](appendix-a-glossary.md#attention-event) is something you ma
 | [`landed`](appendix-a-glossary.md#land)           | `soft` | Work landed and its [thread](appendix-a-glossary.md#thread) was cleaned up                                                                       | Nothing                                                                                                   |
 | `children_stopped`                                | `soft` | No [helper](appendix-a-glossary.md#helper) of a [parent](appendix-a-glossary.md#parent-thread) is running or proposed any more                   | Nothing; the parent is told                                                                               |
 | `handed_off`                                      | `soft` | Kiki moved a thread to another account after a usage limit                                                                                       | Nothing                                                                                                   |
+| `subagent_assumed_ended`                          | `soft` | A [subagent](appendix-a-glossary.md#ext-subagent) sent no hook of its own for 30 minutes, so kiki took it for gone                               | Nothing                                                                                                   |
 
 - A permission prompt raises `agent_blocked` only when the harness reports it. Kiki never answers the prompt.
 - A [guarded](appendix-a-glossary.md#guarded) thread is never woken for conflicts, so they wait for you.
