@@ -335,8 +335,9 @@ fn a_crashed_harness_is_not_taken_for_one_that_ended() {
 }
 
 #[test]
-fn codex_hooks_come_from_its_account_home_and_record_the_same_way() {
+fn codex_hooks_come_from_the_command_line_and_record_the_same_way() {
     let (home, thread) = setup("codex");
+    home.trust_codex("default");
     home.harness_script(
         &thread.id,
         json!({"steps": [
@@ -350,20 +351,24 @@ fn codex_hooks_come_from_its_account_home_and_record_the_same_way() {
     );
     let session_id = start(&home, &thread);
 
-    // Provisional answer to issue #7: Codex runs under a generated
-    // `CODEX_HOME` for its account, `default` included, which holds kiki's
-    // hooks. `~/.codex` is never made or changed.
-    let codex_home = home.state_dir().join("accounts/codex/default");
+    // D-0035: the account `default` is your own `~/.codex`, so
+    // `CODEX_HOME` is unset. Kiki's hooks come with `-c hooks=...` for this
+    // launch only, and nothing is written in `~/.codex` or the workspace.
     let harness = &home.harness_starts()[0];
-    assert_eq!(harness["env"]["CODEX_HOME"], json!(codex_home));
+    assert!(harness["env"].get("CODEX_HOME").is_none());
     assert!(
         harness["env"]
             .get("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG")
             .is_none()
     );
-    let hooks: Value =
-        serde_json::from_slice(&std::fs::read(codex_home.join("hooks.json")).unwrap()).unwrap();
-    let events: Vec<&String> = hooks["hooks"].as_object().unwrap().keys().collect();
+    let args: Vec<&str> = harness["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    assert_eq!(args[0], "-c");
+    let hooks = args[1].strip_prefix("hooks=").unwrap();
     for event in [
         "SessionStart",
         "UserPromptSubmit",
@@ -373,11 +378,12 @@ fn codex_hooks_come_from_its_account_home_and_record_the_same_way() {
         "SessionEnd",
     ] {
         assert!(
-            events.iter().any(|name| *name == event),
-            "{event} is not hooked"
+            hooks.contains(&format!("{event} = [")),
+            "{event} is not hooked in {hooks}"
         );
     }
     assert!(!home.path().join(".codex").exists());
+    assert!(!home.state_dir().join("accounts/codex").exists());
     assert!(!thread.workspace.join(".codex").exists());
 
     let row = session(&home);
@@ -421,14 +427,12 @@ fn codex_hooks_come_from_its_account_home_and_record_the_same_way() {
 
 #[test]
 fn codex_hooks_stay_byte_for_byte_the_same_so_one_trust_covers_every_thread() {
-    // Codex runs a hook only after you trust its exact definition. A file
-    // that changed would need trusting again.
+    // Codex runs a hook only after you trust its exact definition. A
+    // definition that named the thread would need trusting for each one.
     let (home, first) = setup("codex");
+    home.trust_codex("default");
     home.harness_script("default", json!({"steps": [], "then": "idle"}));
     start(&home, &first);
-    let hooks = home.state_dir().join("accounts/codex/default/hooks.json");
-    let before = std::fs::read(&hooks).unwrap();
-    let written = std::fs::metadata(&hooks).unwrap().modified().unwrap();
 
     let repo = home.path().join("app");
     let repo_id = home.rows("SELECT repo_id FROM repos")[0]["repo_id"]
@@ -438,13 +442,10 @@ fn codex_hooks_stay_byte_for_byte_the_same_so_one_trust_covers_every_thread() {
     let second = home.add_thread(&repo, &repo_id, "cart");
     set_harness(&home, &second, "codex");
     start(&home, &second);
-    assert_eq!(std::fs::read(&hooks).unwrap(), before);
-    assert_eq!(
-        std::fs::metadata(&hooks).unwrap().modified().unwrap(),
-        written
-    );
-    // `kk hook` learns the thread from `KIKI_THREAD`, not from the file.
     let starts = home.harness_starts();
+    assert_eq!(starts[0]["args"][1], starts[1]["args"][1]);
+    assert!(!starts[0]["args"][1].as_str().unwrap().contains(&first.id));
+    // `kk hook` learns the thread from `KIKI_THREAD`, not from the hooks.
     assert_eq!(starts[1]["env"]["KIKI_THREAD"], second.id.as_str());
 }
 

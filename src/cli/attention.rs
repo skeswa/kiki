@@ -30,8 +30,9 @@ pub(crate) struct Item {
     pub thread_id: Option<String>,
     /// Kiki's longer words for it, such as what `kk repair` says.
     pub detail: Option<String>,
-    /// For `agent_blocked`: `permission_prompt`, or `gave_up` when the
-    /// turn ended with an error.
+    /// For `agent_blocked`: `permission_prompt`, `gave_up` when the turn
+    /// ended with an error, or `hooks_not_trusted` when a Codex run never
+    /// reported in.
     pub why: Option<&'static str>,
     /// A few words that make a line specific: the first conflicted file,
     /// `3 stopped` after a Rex restart, or `14 GB free` on a low disk.
@@ -142,6 +143,16 @@ fn thread_items(conn: &Connection, view: &View, items: &mut Vec<Item>) -> Result
     if agent.display == "blocked" {
         if !agent.live {
             items.push(item("agent_crashed", since("agent_crashed")?));
+        } else if let Some(advice) = &agent.hooks_silent {
+            // No event marks it: the run's claim is when it began.
+            items.push(Item {
+                why: Some("hooks_not_trusted"),
+                detail: Some(format!(
+                    "the agent did not report in within {} seconds, so Codex may no longer trust kiki's hooks; run {advice}",
+                    crate::thread::trust::REPORT_LIMIT_MS / 1000
+                )),
+                ..item("agent_blocked", None)
+            });
         } else if agent.limited {
             items.push(item("usage_limit", since("usage_limit")?));
         } else {

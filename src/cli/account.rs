@@ -1,5 +1,5 @@
-//! `kk account`: lists the accounts your harnesses may run under, and
-//! starts a harness's own sign-in.
+//! `kk account`: lists the accounts your harnesses may run under, starts a
+//! harness's own sign-in, and has Codex trust kiki's hooks.
 //!
 //! The rules are in `docs/reference/book/09-commands.md#kk-account` and
 //! `docs/reference/book/13-architecture/harness-adapter.md#accounts`. Kiki
@@ -23,8 +23,9 @@ use crate::thread::accounts;
 const HARNESSES: [HarnessKind; 2] = [HarnessKind::ClaudeCode, HarnessKind::Codex];
 
 /// One account's line in the text table: name, who, until, live agents,
-/// and folder. A second line, if any, tells of a limit mark or a problem.
-type Row = ([String; 5], Option<String>);
+/// folder, and hook trust (Codex only). A second line, if any, tells of a limit mark or
+/// a problem.
+type Row = ([String; 6], Option<String>);
 
 /// `kk account ls`: each listed account, whether it is signed in on this
 /// Mac and until when, its live agents, its folder, and any limit mark.
@@ -39,6 +40,8 @@ pub(super) fn ls(outside: &crate::outside::Outside) -> Result<Output, Failure> {
     for harness in HARNESSES {
         let live = accounts::live_agents(store.reader(), harness)?;
         let limits = accounts::limit_rows(store.reader(), harness, now)?;
+        // Only Codex needs its hooks trusted (D-0035).
+        let hash = crate::thread::trust::current_hash(outside, harness)?;
         let mut listed = Vec::new();
         let mut rows = Vec::new();
         for name in accounts::listed(&settings, harness) {
@@ -63,6 +66,18 @@ pub(super) fn ls(outside: &crate::outside::Outside) -> Result<Output, Failure> {
             });
             if let Some(problem) = &problem {
                 entry["problem"] = Value::from(problem.clone());
+            }
+            let trusted = match &hash {
+                Some(hash) => Some(crate::thread::trust::is_trusted(
+                    store.reader(),
+                    harness,
+                    name,
+                    hash,
+                )?),
+                None => None,
+            };
+            if let Some(trusted) = trusted {
+                entry["hooks_trusted"] = Value::from(trusted);
             }
             listed.push(entry);
 
@@ -95,6 +110,11 @@ pub(super) fn ls(outside: &crate::outside::Outside) -> Result<Output, Failure> {
                     until,
                     format!("{live_count} live"),
                     tilde(&folder),
+                    match trusted {
+                        Some(true) => "hooks trusted".to_string(),
+                        Some(false) => "hooks not trusted".to_string(),
+                        None => String::new(),
+                    },
                 ],
                 second,
             ));
@@ -111,7 +131,7 @@ pub(super) fn ls(outside: &crate::outside::Outside) -> Result<Output, Failure> {
 
 /// Lines up the account rows in columns, under a line for each harness.
 fn table(blocks: &[(HarnessKind, Vec<Row>)]) -> String {
-    let mut widths = [0usize; 5];
+    let mut widths = [0usize; 6];
     for (_, rows) in blocks {
         for (cells, _) in rows {
             for (width, cell) in widths.iter_mut().zip(cells) {
@@ -233,5 +253,138 @@ pub(super) fn login(
             "login_ends": status.login_ends,
         }),
         text: format!("{name} ({}): {who}", kind.as_str()),
+    })
+}
+
+/// How long `kk account trust` waits for you to trust the hooks.
+const TRUST_WAIT_MS: i64 = 15 * 60 * 1000;
+
+/// `kk account trust <name>`: opens Codex in a Rex terminal with kiki's
+/// hooks, and waits until its `SessionStart` hook reports in. That happens
+/// once you trust the hooks with `/hooks` and start a new conversation
+/// with `/clear`. Then kiki records the trust. You can do it over SSH: it
+/// needs only a terminal, in Rex.app or with `rex`.
+pub(super) fn trust(
+    outside: &crate::outside::Outside,
+    name: &str,
+    harness: Option<&str>,
+) -> Result<Output, Failure> {
+    caller::require_owner("kk account trust")?;
+    let Started { cx, mut store, cwd } = begin(outside)?;
+    let settings = Config::load()?.settings(repo_here(&cwd).as_deref());
+    let kind = match harness {
+        None => HarnessKind::Codex,
+        Some(name) => HarnessKind::parse(name).ok_or_else(|| {
+            Failure::new(
+                2,
+                "unknown_harness",
+                format!("{name} is not a harness kiki knows; use claude-code or codex"),
+            )
+        })?,
+    };
+    let Some(hash) = crate::thread::trust::current_hash(outside, kind)? else {
+        return Err(Failure::new(
+            2,
+            "no_trust_needed",
+            format!("{} runs kiki's hooks without a trust step", kind.as_str()),
+        ));
+    };
+    if !accounts::listed(&settings, kind)
+        .iter()
+        .any(|listed| listed == name)
+    {
+        return Err(Failure::new(
+            2,
+            "account_not_listed",
+            format!(
+                "the account {name} is not in {}; add it there first",
+                accounts::key(kind)
+            ),
+        )
+        .with_next("kk config path"));
+    }
+    let adapter = outside.harness(kind);
+    if !adapter.installed() {
+        return Err(Failure::outside(
+            "harness_missing",
+            format!("{} is not installed", kind.as_str()),
+        ));
+    }
+    let home = crate::config::home()?;
+    adapter
+        .prepare_account(&cx.state_dir, &home, name)
+        .map_err(|error| error.into_failure("account_folder"))?;
+
+    let asked_at = cx.now();
+    let request = crate::thread::trust::ask(&mut store, kind, name, &hash, asked_at)?;
+    let kk = crate::thread::trust::kk_program()?;
+    let label = format!("kiki/trust-{}-{name}", kind.as_str());
+    let mut server = crate::thread::rex_server::ensure(&cx, &mut store)?;
+    let reply = server
+        .connection
+        .call(
+            "session.create",
+            json!({"label": label, "initial_windows": [{
+                "window_label": "trust",
+                "layout": {"block": {
+                    "flavor": crate::outside::rex::SHELL_FLAVOR,
+                    "label": "trust",
+                    "options": {
+                        "command": [kk, "launch-trust", request],
+                        "cwd": home,
+                        "shell": "none",
+                        "login": false,
+                    },
+                }},
+            }]}),
+        )
+        .map_err(|error| {
+            Failure::outside(
+                "rex_refused",
+                format!("Rex could not open a terminal: {error}"),
+            )
+        })?;
+    let rex_session = reply["session_id"].as_str().map(str::to_string);
+    super::warn(&std::mem::take(&mut server.warnings));
+    drop(server);
+    eprintln!(
+        "{} is open in the Rex session {label}. There, type /hooks and trust kiki's hooks, then type /clear. kiki waits until they report in.",
+        kind.as_str()
+    );
+
+    let deadline = asked_at + TRUST_WAIT_MS;
+    loop {
+        if crate::thread::trust::answered(store.reader(), &request, asked_at)? {
+            break;
+        }
+        if cx.now() >= deadline {
+            return Err(Failure::failed(
+                "trust_timeout",
+                format!(
+                    "kiki's hooks did not report in within {} minutes, so the trust is not recorded",
+                    TRUST_WAIT_MS / 60_000
+                ),
+            )
+            .with_next(crate::thread::trust::advice(kind, name)));
+        }
+        std::thread::sleep(crate::thread::trust::POLL);
+    }
+
+    // The terminal has done its job. Closing it ends that Codex.
+    if let Some(rex_session) = &rex_session
+        && let Ok(mut server) = crate::thread::rex_server::ensure(&cx, &mut store)
+    {
+        let _ = server
+            .connection
+            .call("session.destroy", json!({"session_id": rex_session}));
+    }
+    Ok(Output {
+        json: json!({
+            "harness": kind.as_str(),
+            "name": name,
+            "hooks_trusted": true,
+            "definition_hash": hash,
+        }),
+        text: format!("{name} ({}): hooks trusted", kind.as_str()),
     })
 }

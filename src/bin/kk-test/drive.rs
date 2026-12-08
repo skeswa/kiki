@@ -16,6 +16,7 @@
 //! | `kk-test drive due-all` | `update::due::run_all`: the watcher's update step |
 //! | `kk-test drive wakes` | `note::wake::run_all`: the watcher's wake step |
 //! | `kk-test drive cleanups` | `cleanup::automatic::run_all`: the watcher's cleanup step |
+//! | `kk-test drive trust <account>` | what `kk account trust <account>` ends with |
 //!
 //! Each prints one JSON object, or a failure with `kk`'s exit codes.
 //! Move a test to the real command once it exists, and remove its line.
@@ -27,6 +28,11 @@
 //! to wait for. Tests of when an update starts use the real commands.
 //! `due-all`, `wakes`, and `cleanups` are the watcher's steps too, one pass each, so a
 //! test moves the fake clock between passes and sees each one.
+//!
+//! `trust` stays too. It records that the Codex account trusts kiki's
+//! hooks, in kiki's database and in the fake Codex's own list, without the
+//! Rex terminal that the real command opens. Tests that only need a Codex
+//! thread to start use it; tests of trust itself use `kk account trust`.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -51,10 +57,11 @@ pub fn main(outside: Outside, args: &[String]) -> ExitCode {
         ["due-all"] => steps(&outside, kiki::update::due::run_all),
         ["wakes"] => steps(&outside, kiki::note::wake::run_all),
         ["cleanups"] => steps(&outside, kiki::cleanup::automatic::run_all),
+        ["trust", account] => trust(&outside, account),
         _ => {
             eprintln!(
                 "kk-test drive: use `server`, `start <thread> [reason [account]]`, \
-                 `update <thread> <revset>`, `due <thread>`, `due-all`, `wakes`, or `cleanups`"
+                 `update <thread> <revset>`, `due <thread>`, `due-all`, `wakes`, `cleanups`, or `trust <account>`"
             );
             return ExitCode::from(2);
         }
@@ -158,4 +165,37 @@ fn steps(
     let cx = Context::new(outside, state_dir);
     let warnings = step(&cx, &mut store)?;
     Ok(json!({ "warnings": warnings }))
+}
+
+fn trust(outside: &Outside, account: &str) -> Result<Value, Failure> {
+    use kiki::outside::harness::{HarnessKind, hook_definition};
+    use kiki::thread::trust;
+    let state_dir = config::state_dir()?;
+    let mut store = Store::open(&state_dir, outside.stops.as_ref())?;
+    let kind = HarnessKind::Codex;
+    let hash = trust::current_hash(outside, kind)?.unwrap_or_default();
+    let now = outside.clock.now_ms();
+    let request = trust::ask(&mut store, kind, account, &hash, now)?;
+    trust::reported(&mut store, &request, now)?;
+
+    // The fake Codex's own list, keyed the way it reads it.
+    let key = outside
+        .harness(kind)
+        .account_folder(&state_dir, account)
+        .map_or_else(
+            || "default".to_string(),
+            |folder| folder.display().to_string(),
+        );
+    let layout = kiki::outside::fake::Layout::for_home(&config::home()?);
+    let path = layout.harness().join("codex-trust.json");
+    let mut trusted: Value = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(|| json!({}));
+    let mut list = trusted[&key].as_array().cloned().unwrap_or_default();
+    list.push(hook_definition(&trust::kk_program()?).into());
+    trusted[&key] = list.into();
+    let _ = std::fs::create_dir_all(layout.harness());
+    let _ = std::fs::write(&path, trusted.to_string());
+    Ok(json!({"account": account, "definition_hash": hash}))
 }

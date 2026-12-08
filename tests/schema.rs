@@ -25,6 +25,7 @@ const TABLES: &[&str] = &[
     "jj_seen",
     "rex_server",
     "account_limits",
+    "hook_trust",
 ];
 
 /// Every named index and trigger in the schema chapter.

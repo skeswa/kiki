@@ -25,6 +25,8 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;",
     // 2: every other table in the schema chapter.
     include_str!("schema_v2.sql"),
+    // 3: Codex hook trust, and when each launch was claimed.
+    include_str!("schema_v3_hook_trust.sql"),
 ];
 
 /// How long a command waits for another program's write to finish before it

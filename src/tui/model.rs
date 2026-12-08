@@ -312,6 +312,12 @@ fn attention_line(item: &Item, now: i64) -> AttentionModel {
             "late edit",
             "kk trash restore",
         ),
+        ("agent_blocked", Some("hooks_not_trusted")) => (
+            "◐",
+            "hooks not trusted".to_string(),
+            "untrusted",
+            "kk account trust",
+        ),
         ("agent_blocked", Some("gave_up")) | ("delivery_failed", _) => (
             "◐",
             "could not continue".to_string(),

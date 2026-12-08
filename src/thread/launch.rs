@@ -167,6 +167,9 @@ pub fn start_agent_for(
         (reason != "new").then_some(thread.account.as_str()),
         account,
     )?;
+    // Codex runs no hook that the account has not trusted, and without
+    // hooks kiki cannot see the agent (D-0035).
+    super::trust::require(cx.outside, store.reader(), kind, &account)?;
     let mut server = rex_server::ensure(cx, store)?;
 
     // 1. Plan the attempt.
@@ -601,6 +604,12 @@ fn claim(outside: &Outside, thread_id: &str, attempt: i64) -> Result<Claimed, Fa
     // The settings apply at each launch, and are read before the claim so
     // that a mistake in them claims nothing (`11-configuration.md#harnesses`).
     let settings = config::Config::load()?.settings(Some(&thread.repo_root));
+    // The trust may be gone since `kk new` checked. Then end the attempt
+    // now, so the command that waits for the claim hears why at once.
+    if let Err(failure) = super::trust::require(outside, store.reader(), kind, &account) {
+        fail_attempt(&mut store, &thread, &session_id, cx.now(), &failure.message)?;
+        return Err(failure);
+    }
     let accounts_listed = accounts::listed(&settings, kind).len();
     let extra_args = match kind {
         HarnessKind::ClaudeCode => settings.claude_code.args.clone(),
@@ -679,7 +688,7 @@ fn claim(outside: &Outside, thread_id: &str, attempt: i64) -> Result<Claimed, Fa
         let changed = tx
             .execute(
                 "UPDATE sessions SET state = 'claimed', pid = ?1, start_time = ?2,
-                   rex_block = ?3, rex_instance = COALESCE(?4, rex_instance)
+                   rex_block = ?3, rex_instance = COALESCE(?4, rex_instance), claimed_at = ?6
                  WHERE session_id = ?5 AND state = 'planned' AND deadline > ?6",
                 params![me.pid, me.start_time, block, instance, session_id, now],
             )

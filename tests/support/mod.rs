@@ -479,6 +479,13 @@ impl Home {
         std::fs::write(dir.join(format!("{name}.json")), script.to_string()).unwrap();
     }
 
+    /// Records that the Codex account `account` trusts kiki's hooks, in
+    /// kiki's database and in the fake Codex's own list, as
+    /// `kk account trust` would end. See `kk-test drive trust`.
+    pub fn trust_codex(&self, account: &str) {
+        self.drive(&["trust", account]).expect_ok();
+    }
+
     /// Sends a prompt to a scripted harness's session, as if typed. It
     /// shares one counter with `codex queue`, so prompts keep their order.
     pub fn send_prompt(&self, session: &str, text: &str) {
