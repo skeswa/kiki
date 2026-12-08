@@ -50,8 +50,10 @@ description = "Run the fast test suite: end-to-end and unit tests"
 # The `fakes` feature builds `kk-test`, the program the tests run in place
 # of `kk`. The shipped `kk` never has it. Test homes go under TMPDIR, or
 # under KIKI_TEST_TMPDIR when it is set: a short folder keeps the Rex socket
-# path within the 103 bytes macOS allows.
-run = "cargo test --locked --features fakes"
+# path within the 103 bytes macOS allows. More than about 16 tests at once
+# make the suite slower, not faster
+# (journal/investigations/2026/2026-12-08-fast-suite-time.md).
+run = "cargo test --locked --features fakes -- --test-threads=16"
 
 [tasks."bench:hook"]
 description = "Time 40 runs of a release kk hook against its 100 ms / 300 ms budget"

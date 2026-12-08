@@ -73,6 +73,27 @@ to try next:
   [live tests](../../../docs/reference/book/14-testing.md#live-tests) with the
   reason beside it, as the speed rules say.
 
+## Follow-up: running tests at the same time, measured later the same day
+
+These runs shared the machine with other test runs, so the load average
+was 9 to 20 throughout. The times are rough. All tests passed in each run.
+
+- Each test as its own process, from one queue of 16 at a time, longest
+  program first: 121 seconds. With 32 at a time: 175 seconds.
+- `cargo test` with its default of 32 threads in each program: 168 seconds,
+  with 1,133 seconds of system time.
+- `cargo test -- --test-threads=16`: 146 seconds, with 662 seconds of
+  system time.
+
+System time, the work the operating system does for the tests, is far
+larger than the tests' own work. That fits the guess above: starting
+programs and writing files is the limit. Running more tests at once does
+not help.
+
+`mise run test` now caps each program at 16 threads. It is simpler than a
+queue of single tests and was nearly as fast. The 30 second budget is still
+far from met. Fewer program starts in each test is the next idea to try.
+
 ## Evidence and reproduction
 
 - `mise run test`, timed with the shell's clock, three times.
@@ -82,6 +103,9 @@ to try next:
 unstable-options --report-time`, which prints each test's time.
 - Thread counts: the `lifecycle` test program with `--test-threads=8` and
   `--test-threads=16`.
+- The queue of single tests: list each program's tests with `--list`, then
+  run `<program> --exact <name> --test-threads=1` for each, through
+  `xargs -P 16`.
 
 Each run used its own temporary folders, which the tests delete. No raw output
 is kept.
