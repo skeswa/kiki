@@ -14,6 +14,9 @@
 //! A prompt hook waits while kiki moves the thread's files, so a prompt
 //! never enters a half-moved folder ([`prompt_may_enter`]).
 //!
+//! Last, a hook that can carry text gives the thread's waiting notes, and
+//! a later hook of the same session marks them seen ([`crate::note`]).
+//!
 //! Every write is one short transaction. A hook that fails here ends with
 //! code 0 anyway, and the next hook catches up
 //! (`harness-adapter.md#hooks-never-block`).
@@ -25,6 +28,7 @@ use serde_json::json;
 
 use crate::config;
 use crate::failure::Failure;
+use crate::note::{self, Chance};
 use crate::operations::Context;
 use crate::operations::locks::{Held, Taken};
 use crate::outside::harness::{Harness, HarnessKind, HookEvent, HookKind, HookOutput, HookReply};
@@ -56,9 +60,37 @@ pub struct Recorded {
     pub output: HookOutput,
     /// The safe moment this hook stands at, if any.
     pub moment: Option<Moment>,
-    /// The thread, the session, and the event, when the hook is one of
-    /// kiki's agents.
-    found: Option<(String, String, HarnessKind, HookEvent)>,
+    /// The hook, when it is one of kiki's agents and may still answer.
+    found: Option<Found>,
+}
+
+/// One of kiki's agents' hooks, as the steps after catch-up need it.
+#[derive(Debug)]
+struct Found {
+    thread_id: String,
+    repo_id: String,
+    session_id: String,
+    workspace: PathBuf,
+    harness: HarnessKind,
+    event: HookEvent,
+    /// The chance this hook gives to carry notes, if any.
+    chance: Option<Chance>,
+    /// Text that goes before the notes: the session-start text, or a word
+    /// about an update that a crash cut short.
+    before: Vec<String>,
+    /// At `Stop`: notes that waited before this hook, which the agent
+    /// should have had during the turn. A crash kept them back
+    /// (provisional answer to issue #5).
+    missed: Vec<String>,
+}
+
+/// What a hook prints, and the notes in it. The caller marks the notes as
+/// given once the text is out ([`crate::note::given`]).
+#[derive(Debug, Default)]
+pub struct Answer {
+    pub output: HookOutput,
+    pub notes: Vec<String>,
+    pub session_id: String,
 }
 
 /// Records one hook event for the thread named by `KIKI_THREAD`, and
@@ -101,8 +133,8 @@ pub fn record(
     }
 
     // A prompt waits while files move, and may be refused if they move
-    // for too long. It also brings any note that waits.
-    let mut prompt_notes = Vec::new();
+    // for too long.
+    let mut before = Vec::new();
     if matches!(event.kind, HookKind::PromptSubmitted { .. }) && event.agent_id.is_none() {
         match prompt_may_enter(cx, store, &live)? {
             Entry::Refused(text) => {
@@ -111,7 +143,7 @@ pub fn record(
                     ..Recorded::default()
                 });
             }
-            Entry::Enters(notes) => prompt_notes = notes,
+            Entry::Enters(words) => before = words,
         }
         if let Some(pid) = live.pid {
             moment::note_tool_servers(cx, store, &live.session_id, pid)?;
@@ -158,18 +190,75 @@ pub fn record(
     })?;
 
     let moment = safe_moment(cx, store, &live, &event)?;
-    let reply = match &event.kind {
-        HookKind::SessionStarted { .. } => HookReply::Context(session_start_text(&live)),
-        HookKind::PromptSubmitted { .. } if !prompt_notes.is_empty() => {
-            HookReply::Context(prompt_notes.join("\n\n"))
-        }
-        _ => HookReply::Nothing,
+    let chance = chance(&event);
+    if let HookKind::SessionStarted { .. } = event.kind {
+        before.insert(0, session_start_text(&live));
+    }
+    // What waited before this `Stop`, and before any update it runs.
+    let missed = match chance {
+        Some(Chance::Stop) => note::waiting(store, &thread_id, &live.session_id, Chance::Stop)?
+            .into_iter()
+            .filter(|waiting| {
+                waiting.ungiven()
+                    || matches!(waiting.kind.as_str(), "update" | "conflict" | "recovery")
+            })
+            .map(|waiting| waiting.note_id)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let output = match before.is_empty() {
+        true => HookOutput::default(),
+        false => harness.reply(&event, &HookReply::Context(before.join("\n\n"))),
     };
     Ok(Recorded {
-        output: harness.reply(&event, &reply),
+        output,
         moment,
-        found: Some((thread_id, live.session_id.clone(), live.harness, event)),
+        found: Some(Found {
+            thread_id,
+            repo_id: live.repo_id.clone(),
+            session_id: live.session_id.clone(),
+            workspace: live.workspace.clone(),
+            harness: live.harness,
+            event,
+            chance,
+            before,
+            missed,
+        }),
     })
+}
+
+/// The chance a hook gives to carry notes to the main agent
+/// (`docs/reference/book/05-cascade.md#notes`). A subagent's hook gives
+/// none: its text would reach the subagent, not the main agent.
+fn chance(event: &HookEvent) -> Option<Chance> {
+    if event.agent_id.is_some() {
+        return None;
+    }
+    match event.kind {
+        HookKind::SessionStarted { .. } => Some(Chance::SessionStart),
+        HookKind::PromptSubmitted { .. } => Some(Chance::Prompt),
+        HookKind::ToolBatchEnded { .. } | HookKind::ToolUsed { .. } => Some(Chance::AfterTools),
+        HookKind::Stopped { .. } => Some(Chance::Stop),
+        _ => None,
+    }
+}
+
+/// Whether a hook shows that the main agent went on after an earlier
+/// hook gave it a note, so that note counts as seen. A session start does
+/// not: a compaction or `/clear` may have dropped the note. Neither does
+/// a turn that ended with an error, which may have come before the model
+/// read anything.
+fn went_on(event: &HookEvent) -> bool {
+    event.agent_id.is_none()
+        && matches!(
+            event.kind,
+            HookKind::PromptSubmitted { .. }
+                | HookKind::ToolBatchEnded { .. }
+                | HookKind::ToolUsed { .. }
+                | HookKind::Stopped { .. }
+                | HookKind::PermissionRequested
+                | HookKind::Notified { .. }
+        )
 }
 
 /// Whether this hook is a safe moment for its own thread's files
@@ -218,77 +307,103 @@ fn safe_moment(
     })
 }
 
-/// Runs the thread's waiting update if this hook is a safe moment, after
-/// catch-up. At a batch, the note goes back to the agent at once, in the
-/// hook's answer. At `Stop` it waits for the next prompt
+/// The steps after catch-up: runs the thread's waiting update if this
+/// hook is a safe moment, then gives the notes that this hook can carry
 /// (`docs/reference/book/05-cascade.md#notes`).
+///
+/// | Hook                         | Notes it gives                              |
+/// | ---------------------------- | ------------------------------------------- |
+/// | Session start, prompt        | every waiting note                          |
+/// | `PostToolBatch`, `PostToolUse` | every waiting note, with this batch's own |
+/// | `Stop`                       | conflicts, and notes a crash kept back      |
+///
+/// Text at `Stop` continues the turn, so an ordinary update note from this
+/// `Stop` waits for the next prompt.
 ///
 /// A hook never fails because of this: on any error the agent goes on,
 /// and the next hook or the watcher tries again.
-pub fn update_now(cx: &Context<'_>, store: &mut Store, recorded: Recorded) -> HookOutput {
+pub fn update_now(cx: &Context<'_>, store: &mut Store, recorded: Recorded) -> Answer {
     let Recorded {
         output,
         moment,
         found,
     } = recorded;
-    let (Some(moment), Some((thread_id, session_id, harness, event))) = (moment, found) else {
-        return output;
+    let Some(found) = found else {
+        return Answer {
+            output,
+            ..Answer::default()
+        };
     };
-    if due::run(cx, store, &thread_id, Some(moment)).is_err() {
-        return output;
+    if let Some(moment) = moment {
+        let _ = due::run(cx, store, &found.thread_id, Some(moment));
     }
-    if moment != Moment::Batch {
-        return output;
-    }
-    match give_update_notes(cx, store, &thread_id, &session_id) {
-        Ok(notes) if !notes.is_empty() => cx
-            .outside
-            .harness(harness)
-            .reply(&event, &HookReply::Context(notes.join("\n\n"))),
-        _ => output,
+    // An update's note is stored with its result. A crash here leaves it
+    // ungiven, and the next chance gives it.
+    cx.stop("note.take:before");
+    let notes = match found.chance {
+        Some(chance) => give(cx, store, &found, chance).unwrap_or_default(),
+        None => note::Given::default(),
+    };
+    cx.stop("note.give:before");
+    let harness = cx.outside.harness(found.harness);
+    let mut texts = found.before.clone();
+    texts.extend(notes.texts.iter().cloned());
+    let reply = match (found.chance, texts.is_empty()) {
+        (_, true) => HookReply::Nothing,
+        (Some(Chance::Stop), false) => HookReply::ContinueTurn(texts.join("\n\n")),
+        (_, false) => HookReply::Context(texts.join("\n\n")),
+    };
+    Answer {
+        output: match reply {
+            HookReply::Nothing => output,
+            reply => harness.reply(&found.event, &reply),
+        },
+        notes: notes.ids,
+        session_id: found.session_id,
     }
 }
 
-/// The update notes of a thread that no hook has given yet, oldest first.
-/// Each is marked as given to this session.
-pub fn give_update_notes(
+/// Takes the notes this hook may give.
+fn give(
     cx: &Context<'_>,
     store: &mut Store,
-    thread_id: &str,
-    session_id: &str,
-) -> Result<Vec<String>, Failure> {
-    let now = cx.now();
-    store.write(|tx| {
-        let notes: Vec<(String, String)> = {
-            let mut statement = tx
-                .prepare(
-                    "SELECT note_id, text FROM notes
-                     WHERE thread_id = ?1 AND kind = 'update' AND given_at IS NULL
-                       AND seen_at IS NULL AND gave_up_at IS NULL
-                     ORDER BY created_at, note_id",
-                )
-                .map_err(db("read the waiting notes"))?;
-            statement
-                .query_map([thread_id], |row| Ok((row.get(0)?, row.get(1)?)))
-                .map_err(db("read the waiting notes"))?
-                .collect::<Result<_, _>>()
-                .map_err(db("read the waiting notes"))?
-        };
-        for (note_id, _) in &notes {
-            tx.execute(
-                "UPDATE notes SET attempts = attempts + 1, given_session = ?1, given_at = ?2
-                 WHERE note_id = ?3",
-                params![session_id, now, note_id],
-            )
-            .map_err(db("mark a note as given"))?;
-        }
-        Ok(notes.into_iter().map(|(_, text)| text).collect())
-    })
+    found: &Found,
+    chance: Chance,
+) -> Result<note::Given, Failure> {
+    let waiting = note::waiting(store, &found.thread_id, &found.session_id, chance)?;
+    let chosen: Vec<note::Waiting> = waiting
+        .into_iter()
+        .filter(|waiting| match chance {
+            Chance::Stop => waiting.kind == "conflict" || found.missed.contains(&waiting.note_id),
+            _ => true,
+        })
+        .collect();
+    if chosen.is_empty() {
+        return Ok(note::Given::default());
+    }
+    note::take(
+        store,
+        note::Target {
+            repo_id: &found.repo_id,
+            thread_id: &found.thread_id,
+            session_id: &found.session_id,
+        },
+        chance,
+        &chosen,
+        note::attempts(&found.workspace),
+        cx.now(),
+    )
+}
+
+/// Records that a hook printed its notes. Call it after the print.
+pub fn printed(cx: &Context<'_>, store: &mut Store, answer: &Answer) {
+    cx.stop("note.give:after");
+    let _ = note::given(store, &answer.notes, &answer.session_id, cx.now());
 }
 
 /// What happens to a new prompt.
 enum Entry {
-    /// It goes in, with these notes.
+    /// It goes in, with these words before its notes.
     Enters(Vec<String>),
     /// It is refused, with this text for the sender.
     Refused(String),
@@ -362,18 +477,11 @@ fn prompt_may_enter(cx: &Context<'_>, store: &mut Store, live: &Live) -> Result<
     Ok(match entry {
         // The mark stays until the prompt is recorded, in the same write
         // that marks the turn `working`. Until then the watcher does not
-        // take the agent for idle.
-        Entry::Enters(_) => {
-            // An update that finished while the prompt waited goes in
-            // with it, as the note (`05-cascade.md#when-a-prompt-arrives-during-an-update`).
-            notes.extend(give_update_notes(
-                cx,
-                store,
-                &live.thread_id,
-                &live.session_id,
-            )?);
-            Entry::Enters(notes)
-        }
+        // take the agent for idle. An update that finished while the
+        // prompt waited goes in with it, as the note
+        // (`05-cascade.md#when-a-prompt-arrives-during-an-update`); the
+        // hook's last step gives it.
+        Entry::Enters(_) => Entry::Enters(notes),
         refused => {
             clear_prompt_mark(store, &live.session_id)?;
             refused
@@ -498,6 +606,9 @@ fn save(
         "last_hook = ?2, last_hook_at = ?3",
         &[&event_name.to_string(), &now],
     )?;
+    if went_on(event) {
+        note::mark_seen(tx, session, now)?;
+    }
 
     match &event.kind {
         HookKind::SessionStarted { source } => {

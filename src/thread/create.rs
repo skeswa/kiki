@@ -296,12 +296,7 @@ pub fn create(
         }
         if let Some(prompt) = &request.prompt {
             let note_id = new_id();
-            tx.execute(
-                "INSERT INTO notes (note_id, thread_id, kind, text, cause, created_at)
-                 VALUES (?1, ?2, 'prompt', ?3, ?1, ?4)",
-                params![note_id, thread_id, prompt, now],
-            )
-            .map_err(db("save the first prompt"))?;
+            crate::note::store_with_id(tx, &note_id, &thread_id, "prompt", &note_id, prompt, now)?;
         }
         let operation_id =
             operations::begin(tx, &CREATE, &repo.repo_id, &thread_id, &actor, &plan, now)?;

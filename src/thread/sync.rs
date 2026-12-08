@@ -117,10 +117,14 @@ pub fn sync(
     }
     match due::run(cx, store, &thread_id, Some(Moment::Sync))? {
         Due::Ran(update) => {
-            // The output is the note, so the agent has it now
-            // (`05-cascade.md#notes`).
-            if let Some(session) = live_session(store, &thread_id)? {
-                crate::thread::hooks::give_update_notes(cx, store, &thread_id, &session)?;
+            // The output is the note. When the thread's own agent ran
+            // `kk sync`, it has the note now (`05-cascade.md#notes`).
+            let own_agent = std::env::var("KIKI_THREAD").is_ok_and(|id| id == thread_id);
+            if own_agent
+                && let Some(session) = live_session(store, &thread_id)?
+                && let Some(note_id) = update["note"]["note_id"].as_str()
+            {
+                crate::note::given_by_command(store, note_id, &session, cx.now())?;
             }
             let base = view::row(store.reader(), &thread_id)?
                 .map(|row| row.synced_base)

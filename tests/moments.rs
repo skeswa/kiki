@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use support::{Home, LiveAgent, Thread, Watching, wait_for};
+use support::{Home, LiveAgent, Thread, Watching, context, wait_for};
 
 /// A repo `app` with `auth` on trunk, which finished A1, and its child
 /// `tests` on A1, which finished B1.
@@ -90,18 +90,6 @@ impl World {
         run.expect_ok();
         run.json()
     }
-}
-
-/// The text a hook added for the model, if any.
-fn context(run: &support::Run) -> Option<String> {
-    run.expect_ok();
-    if run.stdout.trim().is_empty() {
-        return None;
-    }
-    let out: Value = serde_json::from_str(&run.stdout).unwrap();
-    out["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .map(str::to_string)
 }
 
 /// Sends a prompt, and returns the text that its hook added: the notes
@@ -542,33 +530,6 @@ fn a_trunk_update_waits_for_the_end_of_the_turn_unless_set_to_boundary() {
     let w = quiet_world();
     let agent = w.home.live_agent(&w.auth, "claude-code");
     assert_eq!(prompt(&w.home, &agent), None);
-
-    // Catch-up does not write trunk updates yet: landing detection must
-    // come first (Stage 2, step 6). So the test writes the row that
-    // noticing a fetch will write.
-    let trunk_move = |name: &str| -> String {
-        std::fs::write(w.repo.join(format!("{name}.txt")), "from trunk\n").unwrap();
-        w.home.jj(&w.repo, &["commit", "-m", name]);
-        let commit = w.home.commit(&w.repo, "@-");
-        let now = w.home.now_ms();
-        let from: String = w.home.rows(&format!(
-            "SELECT synced_base FROM threads WHERE thread_id = '{}'",
-            w.auth.id
-        ))[0]["synced_base"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        w.home.write_db(|tx| {
-            tx.execute(
-                "INSERT INTO base_updates (update_id, thread_id, shape, from_commit, to_commit,
-                   state, created_at)
-                 VALUES (?1, ?2, 'move', ?3, ?4, 'waiting', ?5)",
-                rusqlite::params![kiki::store::new_id(), w.auth.id, from, commit, now],
-            )
-            .unwrap();
-        });
-        commit
-    };
     let auth_state = || -> String {
         w.home.base_updates(&w.auth.id).last().unwrap()["state"]
             .as_str()
@@ -576,9 +537,17 @@ fn a_trunk_update_waits_for_the_end_of_the_turn_unless_set_to_boundary() {
             .to_string()
     };
 
-    let t1 = trunk_move("t1");
+    // A fetch moves trunk while `auth` is in a turn. The batch hook's
+    // catch-up notices it, but a trunk update waits for the end of the
+    // turn (`05-cascade.md#trunk`).
+    let t1 = w.home.move_trunk(&w.repo, "t1.txt");
     assert_eq!(context(&batch(&w.home, &agent, json!([edit()]))), None);
-    assert_eq!(auth_state(), "waiting");
+    assert_eq!(
+        w.home.base_updates(&w.auth.id),
+        [json!({"shape": "move", "from_commit": w.home.rows(&format!(
+            "SELECT synced_base FROM threads WHERE thread_id = '{}'", w.auth.id
+        ))[0]["synced_base"], "to_commit": t1, "state": "waiting"})]
+    );
     stop(&w.home, &agent, json!([])).expect_ok();
     assert_eq!(auth_state(), "done");
     assert!(w.auth.workspace.join("t1.txt").is_file());
@@ -596,11 +565,12 @@ fn a_trunk_update_waits_for_the_end_of_the_turn_unless_set_to_boundary() {
     // The note held back at `Stop` comes with the next prompt.
     let held = prompt(&w.home, &agent).expect("the note from the end of the last turn");
     assert!(held.contains(&format!("to trunk {}", &t1[..8])), "{held}");
-    trunk_move("t2");
-    assert!(context(&batch(&w.home, &agent, json!([edit()]))).is_some());
+    let t2 = w.home.move_trunk(&w.repo, "t2.txt");
+    let note = context(&batch(&w.home, &agent, json!([edit()]))).expect("the note");
+    assert!(note.contains(&format!("to trunk {}", &t2[..8])), "{note}");
     assert_eq!(auth_state(), "done");
 
-    // A pinned thread gets no trunk updates.
+    // A pinned thread gets no trunk updates: not even a waiting one.
     w.home.write_db(|tx| {
         tx.execute(
             "UPDATE threads SET pinned = 1 WHERE thread_id = ?1",
@@ -608,10 +578,35 @@ fn a_trunk_update_waits_for_the_end_of_the_turn_unless_set_to_boundary() {
         )
         .unwrap();
     });
-    trunk_move("t3");
+    w.home.move_trunk(&w.repo, "t3.txt");
     stop(&w.home, &agent, json!([])).expect_ok();
-    assert_eq!(auth_state(), "waiting");
+    assert_eq!(auth_state(), "done");
+    assert_eq!(w.home.base_updates(&w.auth.id).len(), 2);
     assert!(!w.auth.workspace.join("t3.txt").exists());
+}
+
+#[test]
+fn only_the_root_follows_trunk_and_its_child_takes_the_new_files_after_it() {
+    let w = quiet_world();
+    let t1 = w.home.move_trunk(&w.repo, "t1.txt");
+    w.home.kk_in(&w.repo, &["ls"]).expect_ok();
+    // `tests` does not follow trunk itself: it sits on `auth`.
+    assert_eq!(w.updates(), Vec::<Value>::new());
+    assert_eq!(w.home.base_updates(&w.auth.id)[0]["to_commit"], json!(t1));
+
+    // With no harness, the watcher's step moves `auth` first. jj then
+    // rebuilds `tests` on the moved A1, so its folder is stale and it waits
+    // for the Rewritten shape.
+    let moved = w.home.drive(&["due", "auth"]);
+    moved.expect_ok();
+    assert_eq!(moved.json()["state"], "done");
+    w.home.kk_in(&w.repo, &["ls"]).expect_ok();
+    assert_eq!(w.state(), "waiting");
+    assert_eq!(w.updates()[0]["shape"], "rewritten");
+    assert_eq!(w.due()["state"], "done");
+    for file in ["t1.txt", "a1.txt", "b1.txt"] {
+        assert!(w.tests.workspace.join(file).is_file(), "{file}");
+    }
 }
 
 #[test]

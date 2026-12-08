@@ -851,22 +851,18 @@ pub(super) fn finish(tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Resul
     }
     let note_id = new_id();
     let id = &note_id[note_id.len().saturating_sub(4)..];
-    tx.execute(
-        "INSERT INTO notes (note_id, thread_id, kind, text, cause, created_at)
-         VALUES (?1, ?2, 'update', ?3, ?4, ?5)
-         ON CONFLICT (thread_id, kind, cause) DO NOTHING",
-        params![
-            note_id,
-            op.thread_id,
-            format!(
-                "[kiki note {id}] {}",
-                proof["note"].as_str().unwrap_or_default()
-            ),
-            format!("repair:{}", plan.update_id),
-            now
-        ],
-    )
-    .map_err(db("store the repair's note"))?;
+    crate::note::store_with_id(
+        tx,
+        &note_id,
+        &op.thread_id,
+        "update",
+        &format!("repair:{}", plan.update_id),
+        &format!(
+            "[kiki note {id}] {}",
+            proof["note"].as_str().unwrap_or_default()
+        ),
+        now,
+    )?;
     record_event(
         tx,
         &Event {

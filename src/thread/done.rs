@@ -468,13 +468,7 @@ fn refuse_undo_once(
     );
     let now = cx.now();
     store.write(|tx| {
-        tx.execute(
-            "INSERT INTO notes (note_id, thread_id, kind, text, cause, created_at)
-             VALUES (?1, ?2, 'update', ?3, ?4, ?5)
-             ON CONFLICT (thread_id, kind, cause) DO NOTHING",
-            rusqlite::params![crate::store::new_id(), row.thread_id, text, cause, now],
-        )
-        .map_err(db("save the note"))?;
+        crate::note::store(tx, &row.thread_id, "update", &cause, &text, now)?;
         Ok(())
     })?;
     Err(Failure::new(4, "undoes_update", text))

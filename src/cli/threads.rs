@@ -252,10 +252,18 @@ pub(crate) fn status(
     let (repo, view) = one_view(&cx, conn, &thread_id)?;
     let row = &view.row;
 
+    // A note that kiki gave up on still waits for the agent to read it, so
+    // it still counts (`05-cascade.md#notes`).
     let notes_waiting: i64 = count(
         conn,
         "SELECT COUNT(*) FROM notes WHERE thread_id = ?1 AND kind <> 'prompt'
-           AND seen_at IS NULL AND gave_up_at IS NULL",
+           AND seen_at IS NULL",
+        &row.thread_id,
+    )?;
+    let notes_given_up: i64 = count(
+        conn,
+        "SELECT COUNT(*) FROM notes WHERE thread_id = ?1 AND kind <> 'prompt'
+           AND seen_at IS NULL AND gave_up_at IS NOT NULL",
         &row.thread_id,
     )?;
     let messages_waiting: i64 = count(
@@ -366,8 +374,12 @@ pub(crate) fn status(
         lines.push(format!("  last said {message:?}"));
     }
     if messages_waiting + notes_waiting > 0 {
+        let given_up = match notes_given_up {
+            0 => String::new(),
+            n => format!(" ({n} not delivered after every try; see kk switch or kk restart)"),
+        };
         lines.push(format!(
-            "  waiting   {} and {}",
+            "  waiting   {} and {}{given_up}",
             plural(messages_waiting as usize, "message", "messages"),
             plural(notes_waiting as usize, "note", "notes")
         ));
