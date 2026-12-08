@@ -42,6 +42,10 @@ use locks::{CATCH_UP_WAIT, Held, Locks, Taken};
 /// operation `stuck`. Kiki then stops trying and asks for `kk repair`.
 pub const MAX_TRIES: i64 = 3;
 
+/// The reason of a step failure that means a harness may still run after
+/// kiki tried to end it. It makes the operation `stuck` at once.
+pub const HARNESS_ALIVE: &str = "harness_alive";
+
 /// What every part of kiki needs to act: the outside programs, the state
 /// folder, and the locks in it.
 pub struct Context<'a> {
@@ -536,6 +540,14 @@ fn step_failed(
     failure: Failure,
 ) -> Result<Option<Outcome>, Failure> {
     let message = format!("step {} failed: {}", row.kind, failure.message);
+    // A harness that may still run makes the operation stuck at once,
+    // whatever its point: undoing could move files under it, and trying
+    // again would signal a process kiki cannot name
+    // (`docs/reference/book/13-architecture/terminal-runtime.md#ending-a-terminal`).
+    if failure.reason == HARNESS_ALIVE {
+        stick(cx, store, op, Some(row), &message)?;
+        return Ok(Some(Outcome::Stuck));
+    }
     // The point counts as reached if this step is the point and has begun.
     let reached = past_point(kind, steps)
         || matches!(kind.point(), Point::StepStarted(name) if name == row.kind && tries > 0);
@@ -632,7 +644,7 @@ fn undo_next(
         let before = row.before.clone().unwrap_or_else(|| json!({}));
         if let Err(failure) = step.undo(cx, op, &before, &held.fds()) {
             let message = format!("undoing step {} failed: {}", row.kind, failure.message);
-            if row.tries + 1 >= MAX_TRIES {
+            if row.tries + 1 >= MAX_TRIES || failure.reason == HARNESS_ALIVE {
                 stick(cx, store, op, Some(row), &message)?;
                 return Ok(Some(Outcome::Stuck));
             }

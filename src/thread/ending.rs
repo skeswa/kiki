@@ -258,7 +258,7 @@ pub fn end_terminals(
     })?;
     if let Some(pid) = harness_alive {
         return Err(Failure::failed(
-            "harness_alive",
+            crate::operations::HARNESS_ALIVE,
             format!(
                 "the harness, process {pid}, may still be running after SIGKILL; kiki moved nothing"
             ),

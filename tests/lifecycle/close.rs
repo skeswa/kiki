@@ -259,6 +259,41 @@ fn a_harness_that_ignores_the_polite_request_is_ended_by_force() {
     assert!(!w.folder("login").exists());
 }
 
+/// Kiki cannot read the harness's start time, so it cannot tell whether
+/// the harness still runs. It never signals such a process and never
+/// counts it gone, so the cleanup is stuck and the folder stays.
+#[test]
+fn a_harness_kiki_cannot_read_makes_the_close_stuck_and_moves_nothing() {
+    let w = world();
+    ignore_hangup(&w);
+    w.new_thread("login");
+    wait_for("the harness to ignore hang-ups", SOON, || {
+        w.home.path().join("ignoring").exists().then_some(())
+    });
+    let pid = w.live_sessions("login")[0]["pid"].as_i64().unwrap();
+    std::fs::write(
+        w.home.layout().processes(),
+        json!({ "unreadable": [pid] }).to_string(),
+    )
+    .unwrap();
+
+    let close = w.home.spawn_kk(&w.repo, &["close", "login", "--json"]);
+    let until = w.home.waiting_until(close.id(), "end_wait");
+    w.home.set_clock(until);
+    let run = close.finish();
+    run.expect_code(1);
+    assert_eq!(run.json()["error"]["reason"], "operation_stuck");
+
+    // Nothing was signaled, nothing moved, and repair lists it.
+    assert!(process_exists(pid));
+    assert!(w.folder("login").join("README.md").is_file());
+    assert!(w.trash().is_empty());
+    assert_eq!(w.thread("login")["lifecycle"], "closing");
+    assert_eq!(w.home.events_of("operation_stuck").len(), 1);
+    let repair = w.kk(&["repair", "--json"]);
+    assert_eq!(repair.json()["problems"][0]["kind"], "operation_stuck");
+}
+
 #[test]
 fn a_process_left_in_the_folder_is_reported_and_the_rename_still_works() {
     let w = world();

@@ -330,19 +330,31 @@ impl StopPoints for FileStops {
 /// demand, such as a process number that the system gave to a new program
 /// (`docs/reference/book/14-testing.md#fakes`).
 ///
-/// The file looks like `{"start_times": {"4242": 17}}`: process 4242 now
-/// reports start time 17, as if its number had been reused.
+/// The file looks like `{"start_times": {"4242": 17}, "unreadable":
+/// [4343]}`. Process 4242 now reports start time 17, as if its number had
+/// been reused. Process 4343 cannot be read at all, as when the system
+/// refuses, so kiki cannot tell whether it still runs.
 pub struct ProcessOverrides {
     pub layout: Layout,
     pub real: OsProcesses,
 }
 
 impl ProcessOverrides {
+    fn read(&self) -> Value {
+        std::fs::read_to_string(self.layout.processes())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null)
+    }
+
+    fn unreadable(&self, pid: i32) -> bool {
+        self.read()["unreadable"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|item| item.as_i64() == Some(i64::from(pid))))
+    }
+
     fn start_times(&self) -> HashMap<i32, i64> {
-        let Ok(text) = std::fs::read_to_string(self.layout.processes()) else {
-            return HashMap::new();
-        };
-        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let value = self.read();
         value["start_times"]
             .as_object()
             .map(|map| {
@@ -356,6 +368,9 @@ impl ProcessOverrides {
 
 impl Processes for ProcessOverrides {
     fn lookup(&self, pid: i32) -> Lookup {
+        if self.unreadable(pid) {
+            return Lookup::Unreadable;
+        }
         match self.real.lookup(pid) {
             Lookup::Found(mut info) => {
                 if let Some(time) = self.start_times().get(&pid) {
