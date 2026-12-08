@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use kiki::arrive::landing::LANDING_TEST;
 use kiki::operations::{forward_stop_points, undo_stop_points};
 use serde_json::{Value, json};
-use support::{Home, Run, Thread};
+use support::{Home, Landed, Run, Thread};
 
 /// A registered repo `app` with the root thread `auth`.
 struct World {
@@ -51,10 +51,6 @@ fn two_revisions() -> (World, String, String) {
     (w, a1, a2)
 }
 
-/// One commit for [`World::land`]: its message, and each file it writes,
-/// or removes when the text is `None`.
-type Change<'a> = (&'a str, &'a [(&'a str, Option<&'a str>)]);
-
 impl World {
     fn kk(&self, args: &[&str]) -> Run {
         self.home.kk_in(&self.repo, args)
@@ -77,24 +73,9 @@ impl World {
         ))
     }
 
-    /// Makes each commit on top of trunk in the main folder, then pushes
-    /// `main` once, so one fetch brings them all. Returns their commits.
-    fn land(&self, commits: &[Change<'_>]) -> Vec<String> {
-        self.home.jj(&self.repo, &["new", "main"]);
-        let mut made = Vec::new();
-        for (message, files) in commits {
-            for (path, text) in *files {
-                let path = self.repo.join(path);
-                match text {
-                    Some(text) => std::fs::write(&path, text).unwrap(),
-                    None => std::fs::remove_file(&path).unwrap(),
-                }
-            }
-            self.home.jj(&self.repo, &["commit", "-m", message]);
-            made.push(self.home.commit(&self.repo, "@-"));
-        }
-        self.push_main("@-");
-        made
+    /// Lands `commits` on trunk with one push ([`Home::land`]).
+    fn land(&self, commits: &[Landed<'_>]) -> Vec<String> {
+        self.home.land(&self.repo, commits)
     }
 
     fn push_main(&self, rev: &str) {

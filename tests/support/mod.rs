@@ -333,6 +333,30 @@ impl Home {
         self.commit(repo, "main@origin")
     }
 
+    /// Lands work on trunk as a fetch would bring it: makes each commit on
+    /// top of trunk in the repo's main folder, then pushes `main` once, so
+    /// one fetch brings them all. Each commit has a message and the files
+    /// it writes, or removes when the text is `None`. Returns the commits,
+    /// oldest first.
+    pub fn land(&self, repo: &Path, commits: &[Landed<'_>]) -> Vec<String> {
+        self.jj(repo, &["new", "main"]);
+        let mut made = Vec::new();
+        for (message, files) in commits {
+            for (path, text) in *files {
+                let path = repo.join(path);
+                match text {
+                    Some(text) => std::fs::write(&path, text).unwrap(),
+                    None => std::fs::remove_file(&path).unwrap(),
+                }
+            }
+            self.jj(repo, &["commit", "-m", message]);
+            made.push(self.commit(repo, "@-"));
+        }
+        self.jj(repo, &["bookmark", "set", "main", "-r", "@-"]);
+        self.jj(repo, &["git", "push", "--bookmark", "main"]);
+        made
+    }
+
     /// The thread's rows in `base_updates`, oldest first, with only the
     /// columns that say where it goes and how far it got.
     pub fn base_updates(&self, thread_id: &str) -> Vec<Value> {
@@ -629,6 +653,10 @@ impl Home {
         taken.then_some(file)
     }
 }
+
+/// One commit for [`Home::land`]: its message, and each file it writes,
+/// or removes when the text is `None`.
+pub type Landed<'a> = (&'a str, &'a [(&'a str, Option<&'a str>)]);
 
 /// A thread made for a test: its row and its jj workspace.
 pub struct Thread {
