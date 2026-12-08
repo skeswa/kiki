@@ -1174,3 +1174,80 @@ fn a_batch_whose_call_list_kiki_cannot_read_counts_as_background_work() {
     stop(&w.home, &agent, json!([])).expect_ok();
     assert_eq!(w.state(), "done");
 }
+
+/// 14-testing.md, "Catch-up and the watcher": two commands catch up
+/// together, and each would start the same update. A second `kk sync`
+/// runs in the middle of the first one's look at jj, so the race happens
+/// the same way every time. The update and its note happen once.
+#[test]
+fn two_commands_that_catch_up_together_make_one_update_and_one_note() {
+    let w = quiet_world();
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(prompt(&w.home, &agent), None);
+    stop(&w.home, &agent, json!([])).expect_ok();
+    let a2 = w.home.finish(&w.auth, "a2.txt", "A2");
+
+    w.home.jj_fault(
+        "race",
+        json!({
+            "match": ["trunk()"],
+            "action": "run",
+            "argv": [support::KK_TEST, "sync", "tests"],
+        }),
+    );
+    w.home.kk_in(&w.repo, &["sync", "tests"]).expect_ok();
+    let raced = w
+        .home
+        .jj_calls()
+        .into_iter()
+        .filter(|call| !call["fault"].is_null())
+        .count();
+    assert_eq!(raced, 1, "the second kk ran inside the first");
+
+    let rows = w.updates();
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0]["state"], "done");
+    assert!(w.tests_on(&a2));
+    let notes = w
+        .home
+        .rows("SELECT note_id FROM notes WHERE kind = 'update'");
+    assert_eq!(notes.len(), 1, "{notes:#?}");
+    assert_eq!(w.home.events_of("update_done").len(), 1);
+}
+
+/// 14-testing.md, "Catch-up and the watcher": updates are due in `tests`
+/// and `docs`. A hook of `tests` starts only its own, `kk ls` starts
+/// none, and the watcher starts the rest.
+#[test]
+fn a_hook_starts_only_its_own_update_and_the_watcher_starts_the_rest() {
+    let w = quiet_world();
+    let docs = w
+        .home
+        .add_child(&w.repo, &w.repo_id, "docs", &w.auth, &w.a1);
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(prompt(&w.home, &agent), None);
+    let a2 = w.home.finish(&w.auth, "a2.txt", "A2");
+
+    // The turn of `tests` ends: a safe moment for it alone.
+    stop(&w.home, &agent, json!([])).expect_ok();
+    assert_eq!(w.state(), "done");
+    assert!(w.tests_on(&a2));
+    let docs_state = |home: &Home| {
+        home.base_updates(&docs.id)
+            .last()
+            .map(|row| row["state"].as_str().unwrap().to_string())
+    };
+    assert_eq!(docs_state(&w.home).as_deref(), Some("waiting"));
+
+    // A command that only reads starts none.
+    w.home.kk_in(&w.repo, &["ls"]).expect_ok();
+    assert_eq!(docs_state(&w.home).as_deref(), Some("waiting"));
+    assert!(!docs.workspace.join("a2.txt").exists());
+
+    // The watcher's step for `docs` starts the rest.
+    let run = w.home.drive(&["due", "docs"]);
+    run.expect_ok();
+    assert_eq!(run.json()["state"], "done", "{}", run.stdout);
+    assert_eq!(docs_state(&w.home).as_deref(), Some("done"));
+    assert!(docs.workspace.join("a2.txt").is_file());
+}
