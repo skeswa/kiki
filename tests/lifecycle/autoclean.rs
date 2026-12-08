@@ -194,11 +194,10 @@ fn a_landed_idle_thread_is_cleaned_up_after_an_hour_with_a_soft_notification() {
     assert_eq!(sent["sound"], false);
 }
 
-/// The row "Landed, with a child not yet moved: 2 hours. Not cleaned up".
-/// The child moves onto trunk only at its own safe moment; after that,
-/// the landed thread goes.
-#[test]
-fn a_child_not_yet_moved_holds_a_landed_thread_back() {
+/// A world where the root thread `auth` finished A1 and its child
+/// `tests`, made by the owner on A1, finished T1. Then A1 landed by a
+/// squash, and `kk ls` noticed it at the returned time.
+fn landed_with_child() -> (World, Thread, Thread, i64) {
     let w = world();
     // Not a test of the quiet period: a folder counts as quiet at once.
     w.home.write_config("[update]\nquiet_period = \"0s\"\n");
@@ -213,8 +212,19 @@ fn a_child_not_yet_moved_holds_a_landed_thread_back() {
     w.kk(&["ls"]).expect_ok();
     assert_eq!(w.thread("auth")["arrived_how"], "landed");
     assert_eq!(w.thread("tests")["parent_id"], Value::Null);
+    let at = w.home.now_ms();
+    (w, auth, tests, at)
+}
 
-    w.home.advance_clock(Duration::from_secs(2 * 3600));
+/// The row "Landed, with a child not yet moved: 2 hours. Not cleaned up".
+/// The child moves onto trunk only at its own safe moment. The hour
+/// starts again when it has moved off (`03-threads.md#cleanup-and-trash`),
+/// and then the landed thread goes.
+#[test]
+fn a_child_not_yet_moved_holds_a_landed_thread_back() {
+    let (w, auth, tests, at) = landed_with_child();
+
+    set_clock(&w, at + 120 * MINUTE);
     cleanups(&w);
     assert_still_there(&w, &auth, "arrived");
     let why = cleanup_waits(&w, "auth");
@@ -222,16 +232,48 @@ fn a_child_not_yet_moved_holds_a_landed_thread_back() {
     let text = w.kk(&["status", "auth"]);
     assert!(text.stdout.contains("cleanup   waits:"), "{}", text.stdout);
 
-    // `tests` moves onto trunk, and nothing holds `auth` back any more.
+    // `tests` moves onto trunk. The hour starts now, not at the landing.
     w.home.drive(&["due", "tests"]).expect_ok();
     let trunk = w.home.commit(&w.repo, "main@origin");
     assert_eq!(w.thread("tests")["synced_base"], json!(trunk));
     cleanups(&w);
+    assert_still_there(&w, &auth, "arrived");
+    // The reason is gone with the wait.
+    assert_eq!(w.home.meta(&format!("cleanup_waits.{}", auth.id)), None);
+
+    set_clock(&w, at + 179 * MINUTE);
+    cleanups(&w);
+    assert_still_there(&w, &auth, "arrived");
+
+    set_clock(&w, at + 181 * MINUTE);
+    cleanups(&w);
     assert_cleaned_up(&w, &auth);
     assert_eq!(w.thread("tests")["lifecycle"], "active");
     assert!(tests.workspace.is_dir());
-    // The reason is gone with the wait.
-    assert_eq!(w.home.meta(&format!("cleanup_waits.{}", auth.id)), None);
+}
+
+/// A child that moves off at minute 59, before any pass saw it there,
+/// still holds the landed thread for an hour after its move.
+#[test]
+fn a_child_that_moves_off_late_starts_the_hour_again() {
+    let (w, auth, _tests, at) = landed_with_child();
+
+    set_clock(&w, at + 59 * MINUTE);
+    w.home.drive(&["due", "tests"]).expect_ok();
+    let trunk = w.home.commit(&w.repo, "main@origin");
+    assert_eq!(w.thread("tests")["synced_base"], json!(trunk));
+
+    set_clock(&w, at + 61 * MINUTE);
+    cleanups(&w);
+    assert_still_there(&w, &auth, "arrived");
+
+    set_clock(&w, at + 118 * MINUTE);
+    cleanups(&w);
+    assert_still_there(&w, &auth, "arrived");
+
+    set_clock(&w, at + 120 * MINUTE);
+    cleanups(&w);
+    assert_cleaned_up(&w, &auth);
 }
 
 /// The row "Landed, with a new unsaved edit: Cleanup. Stops. `active`
@@ -252,6 +294,22 @@ fn a_new_edit_stops_the_cleanup_and_the_thread_is_active_again() {
     assert_eq!(late.len(), 1, "{late:#?}");
     assert_eq!(late[0]["level"], "loud");
     assert!(w.home.events_of("landed").is_empty());
+    // jj saved the edit while kiki looked, before the cleanup began, so
+    // no cleanup ran and no terminal was ended.
+    assert!(
+        w.home
+            .rows("SELECT 1 FROM operations WHERE kind = 'cleanup'")
+            .is_empty()
+    );
+    // The watcher sends the notification for the loud event.
+    let _watcher = w.home.start_watcher();
+    let sent = wait_for("the late-edit notification", SOON, || {
+        w.home
+            .notifications()
+            .into_iter()
+            .find(|sent| sent["event"]["kind"] == "cleanup_late_edit")
+    });
+    assert_eq!(sent["title"], "auth");
     // An active thread is never cleaned up by itself.
     set_clock(&w, at + 300 * MINUTE);
     cleanups(&w);
@@ -281,11 +339,22 @@ fn an_unsaved_file_refuses_automatic_cleanup_and_names_the_file_and_the_fix() {
     cleanups(&w);
     assert_eq!(w.home.events_of("cleanup_waits").len(), events);
 
-    // Once the file is moved out, the cleanup goes on.
+    // Once the file is moved out, the hour starts again, and then the
+    // cleanup goes on.
     std::fs::remove_file(auth.workspace.join("big.bin")).unwrap();
+    let fixed = at + 62 * MINUTE;
+    set_clock(&w, fixed);
+    cleanups(&w);
+    assert_still_there(&w, &auth, "arrived");
+    assert_eq!(cleanup_waits(&w, "auth"), "");
+
+    set_clock(&w, fixed + 59 * MINUTE);
+    cleanups(&w);
+    assert_still_there(&w, &auth, "arrived");
+
+    set_clock(&w, fixed + 61 * MINUTE);
     cleanups(&w);
     assert_cleaned_up(&w, &auth);
-    assert_eq!(cleanup_waits(&w, "auth"), "");
 }
 
 /// "A new turn starts the hour again", and kiki never cuts off a turn.
@@ -308,17 +377,46 @@ fn a_new_turn_starts_the_hour_again() {
         .agent_hook(
             &agent,
             "Stop",
-            json!({"last_assistant_message": "Nothing to do."}),
+            json!({"last_assistant_message": "Nothing to do.", "background_tasks": []}),
         )
         .expect_ok();
     set_clock(&w, at + 129 * MINUTE);
     cleanups(&w);
     assert_still_there(&w, &auth, "arrived");
 
+    // The stand-in harness ignores the polite request. Kiki waits on its
+    // own clock, then ends it by force; the test moves that clock.
     set_clock(&w, at + 131 * MINUTE);
-    cleanups(&w);
+    let pass = w.home.drive_in_background(&["cleanups"]);
+    let until = w.home.waiting_until(pass.id(), "end_wait");
+    set_clock(&w, until);
+    let out = pass.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
     assert_cleaned_up(&w, &auth);
     assert!(w.live_sessions("auth").is_empty());
+}
+
+/// Work that goes on after `Stop`, such as a background task, keeps the
+/// agent from being idle, so cleanup waits for it
+/// (`05-cascade.md#idle-agents`).
+#[test]
+fn a_background_task_after_stop_holds_the_cleanup_back() {
+    let Landed { w, auth, at, .. } = landed();
+    let agent = w.home.live_agent(&auth, "claude-code");
+    w.home
+        .agent_hook(&agent, "UserPromptSubmit", json!({"prompt": "look again"}))
+        .expect_ok();
+    w.home
+        .agent_hook(
+            &agent,
+            "Stop",
+            json!({"last_assistant_message": "Running the tests.", "background_tasks": [{"id": "b1"}]}),
+        )
+        .expect_ok();
+    set_clock(&w, at + 300 * MINUTE);
+    cleanups(&w);
+    assert_still_there(&w, &auth, "arrived");
+    assert_eq!(w.live_sessions("auth").len(), 1);
 }
 
 /// The row "Helper with no changes, parent closed: Catch-up. Cleaned up",
@@ -444,14 +542,29 @@ fn made_by(w: &World, helper: &Thread, parent: &Thread) {
 /// killed at a stop point, and `kk ls` catches up. Before the forget it
 /// is undone, and the thread is `arrived` again, so the next pass cleans
 /// it up. From the forget on, catch-up finishes it, `landed` event and all.
+///
+/// An undo point is reached in two crashes: the first leaves a cleanup to
+/// undo, and the catch-up that undoes it is killed at `point`.
 fn crashed_at(point: &str) {
     let Landed { w, auth, at, .. } = landed();
     set_clock(&w, at + 61 * MINUTE);
-    w.home.stop_at(point);
+    let undoing = point.contains(".undo") || point.contains("undone");
+    let first = if undoing {
+        "cleanup.record_folder:after"
+    } else {
+        point
+    };
+    w.home.stop_at(first);
     let run = w.home.drive(&["cleanups"]);
     assert_eq!(run.signal, Some(libc::SIGKILL), "{point}: {run:?}");
     std::fs::remove_file(w.home.layout().stop_at()).ok();
     assert_eq!(w.thread("auth")["lifecycle"], "closing", "{point}");
+    if undoing {
+        w.home.stop_at(point);
+        let run = w.kk(&["ls"]);
+        assert_eq!(run.signal, Some(libc::SIGKILL), "{point}: {run:?}");
+        std::fs::remove_file(w.home.layout().stop_at()).ok();
+    }
 
     w.kk(&["ls"]).expect_ok();
     // A second catch-up changes nothing.
@@ -467,10 +580,10 @@ fn crashed_at(point: &str) {
     let before = settled(&w);
     w.kk(&["ls"]).expect_ok();
     assert_eq!(settled(&w), before, "{point}");
-    let finished = point.starts_with("cleanup.forget_workspace")
-        || point.starts_with("cleanup.rename_to_trash")
-        || point.starts_with("cleanup.delete_bookmark")
-        || point.starts_with("cleanup.finish");
+    let finished = !undoing
+        && FINISHED_FROM
+            .iter()
+            .any(|step| point.starts_with(&format!("cleanup.{step}")));
     if finished {
         assert_cleaned_up(&w, &auth);
     } else {
@@ -483,38 +596,67 @@ fn crashed_at(point: &str) {
     assert_eq!(w.home.events_of("landed").len(), 1, "{point}");
 }
 
-// One test per stop point, so they run in parallel.
+/// The steps from which a cut-short cleanup is finished, not undone.
+const FINISHED_FROM: &[&str] = &[
+    "forget_workspace",
+    "rename_to_trash",
+    "delete_bookmark",
+    "finish",
+];
 
-#[test]
-fn a_crash_after_ending_terminals_leaves_the_landed_thread_for_the_next_pass() {
-    crashed_at("cleanup.end_terminals:after");
+/// One test per stop point, so they run in parallel.
+macro_rules! crash_tests {
+    ($($name:ident => $point:literal,)*) => {
+        const CRASH_POINTS: &[&str] = &[$($point),*];
+        $(
+            #[test]
+            fn $name() {
+                crashed_at($point);
+            }
+        )*
+    };
 }
 
-#[test]
-fn a_crash_after_recording_the_folder_leaves_the_landed_thread_for_the_next_pass() {
-    crashed_at("cleanup.record_folder:after");
+crash_tests! {
+    a_crash_before_ending_terminals => "cleanup.end_terminals:before",
+    a_crash_after_ending_terminals => "cleanup.end_terminals:after",
+    a_crash_before_the_snapshot => "cleanup.snapshot:before",
+    a_crash_after_the_snapshot => "cleanup.snapshot:after",
+    a_crash_before_recording_the_folder => "cleanup.record_folder:before",
+    a_crash_after_recording_the_folder => "cleanup.record_folder:after",
+    a_crash_before_the_forget => "cleanup.forget_workspace:before",
+    a_crash_after_the_forget => "cleanup.forget_workspace:after",
+    a_crash_before_the_rename => "cleanup.rename_to_trash:before",
+    a_crash_after_the_rename => "cleanup.rename_to_trash:after",
+    a_crash_before_deleting_the_bookmark => "cleanup.delete_bookmark:before",
+    a_crash_after_deleting_the_bookmark => "cleanup.delete_bookmark:after",
+    a_crash_before_the_finish => "cleanup.finish:before",
+    a_crash_before_undoing_the_record => "cleanup.record_folder.undo:before",
+    a_crash_after_undoing_the_record => "cleanup.record_folder.undo:after",
+    a_crash_before_undoing_the_snapshot => "cleanup.snapshot.undo:before",
+    a_crash_after_undoing_the_snapshot => "cleanup.snapshot.undo:after",
+    a_crash_before_undoing_ending_terminals => "cleanup.end_terminals.undo:before",
+    a_crash_after_undoing_ending_terminals => "cleanup.end_terminals.undo:after",
+    a_crash_before_marking_it_undone => "cleanup.undone:before",
 }
 
+/// The crash tests read kiki's own list of a cleanup's stop points, so
+/// none is left out (`14-testing.md#crash-tests`). Steps from the forget
+/// on are never undone, so their undo points cannot be reached.
 #[test]
-fn a_crash_after_the_rename_is_finished_by_catch_up() {
-    crashed_at("cleanup.rename_to_trash:after");
-}
-
-#[test]
-fn a_crash_before_the_finish_is_finished_by_catch_up() {
-    crashed_at("cleanup.finish:before");
-}
-
-/// The points the crash tests use are real stop points of a cleanup.
-#[test]
-fn the_crash_points_are_cleanups_own() {
-    let points = kiki::operations::forward_stop_points(&CLEANUP);
-    for point in [
-        "cleanup.end_terminals:after",
-        "cleanup.record_folder:after",
-        "cleanup.rename_to_trash:after",
-        "cleanup.finish:before",
-    ] {
-        assert!(points.contains(&point.to_string()), "{point}");
-    }
+fn the_crash_tests_cover_every_reachable_stop_point() {
+    let mut wanted = kiki::operations::forward_stop_points(&CLEANUP);
+    wanted.extend(
+        kiki::operations::undo_stop_points(&CLEANUP)
+            .into_iter()
+            .filter(|point| {
+                !FINISHED_FROM
+                    .iter()
+                    .any(|step| point.starts_with(&format!("cleanup.{step}.")))
+            }),
+    );
+    let mut covered: Vec<String> = CRASH_POINTS.iter().map(|p| p.to_string()).collect();
+    wanted.sort();
+    covered.sort();
+    assert_eq!(covered, wanted);
 }

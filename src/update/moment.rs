@@ -160,6 +160,33 @@ pub fn check(
     }
 }
 
+/// Why `thread_id`'s agent may still be working, or `None` when it is
+/// idle or no harness runs. These are the idle rules of moment 3
+/// (`05-cascade.md#idle-agents`) without the quiet period: background
+/// tasks, subagents, new programs below the harness, and anything kiki
+/// cannot tell all count as working.
+///
+/// Automatic cleanup uses it before it ends a thread's terminals. It
+/// already waits an hour after the agent's last hook, far longer than any
+/// quiet period, and an edit it did not cover stops it.
+pub fn agent_busy(
+    cx: &Context<'_>,
+    store: &Store,
+    thread_id: &str,
+) -> Result<Option<String>, Failure> {
+    let runs = runs(store, thread_id)?;
+    if runs
+        .iter()
+        .any(|run| matches!(run.state.as_str(), "planned" | "claimed"))
+    {
+        return Ok(Some("a launch of its agent is under way".into()));
+    }
+    match runs.iter().find(|run| run.state == "running") {
+        Some(run) => not_idle(cx, store, run, false),
+        None => Ok(None),
+    }
+}
+
 /// Whether a wake may end `thread_id`'s harness and resume it: its agent
 /// runs and is idle, quiet period included
 /// (`13-architecture/harness-adapter.md#the-fallback`). `idle` says what

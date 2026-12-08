@@ -7,8 +7,10 @@
 //! - **A landed thread.** Its work is on trunk. Kiki waits until its agent
 //!   is idle, no file is unsaved, and no open thread still sits on its
 //!   revisions. Then it waits `[cleanup] after_landing` (one hour by
-//!   default). The hour starts at the landing or at the agent's last hook,
-//!   whichever came later, so a new turn starts the hour again.
+//!   default). The hour starts at the latest of the landing, the agent's
+//!   last hook, the last child moving off, and the end of anything else
+//!   that blocked it, such as an unsaved file. So a new turn starts the
+//!   hour again, and so does a child that moves off at minute 59.
 //! - **A helper with no changes** whose parent landed or closed. A helper
 //!   is a thread that an agent made. When its parent landed, the landing
 //!   gave it no parent, so its maker (`created_by`) tells instead.
@@ -37,7 +39,7 @@
 //! owner declared with `kk landed` is still cleaned up. The book names no
 //! way to turn automatic cleanup back on, so it stays off for good.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -98,7 +100,9 @@ pub fn run_all(cx: &Context<'_>, store: &mut Store) -> Result<Vec<String>, Failu
     let mut warnings = Vec::new();
     let mut waiting: HashSet<String> = HashSet::new();
     let mut candidates = helpers(store.reader())?;
-    candidates.extend(landed(store.reader())?);
+    let landed = landed(store.reader())?;
+    let landed_ids: HashSet<String> = landed.iter().map(|c| c.thread_id.clone()).collect();
+    candidates.extend(landed);
     for candidate in candidates {
         match consider(cx, store, &candidate) {
             Ok(Some(why)) => {
@@ -115,6 +119,7 @@ pub fn run_all(cx: &Context<'_>, store: &mut Store) -> Result<Vec<String>, Failu
         }
     }
     forget_old_waits(store, &waiting)?;
+    forget_old_marks(store, &landed_ids)?;
     Ok(warnings)
 }
 
@@ -203,6 +208,13 @@ fn landed(conn: &Connection) -> Result<Vec<Candidate>, Failure> {
 
 /// Cleans up one thread if it is due. Returns why it waits, when the
 /// owner may need to know, or `None` when it ran or simply is not due yet.
+///
+/// For a landed thread, the hour starts at the latest of: the landing,
+/// the agent's last hook, the last child moving off the landed work, and
+/// the moment kiki first saw nothing blocking any more after something
+/// did ([`Mark`]). So a child that moves off at minute 59 holds the thread
+/// for another full hour, as the book's worked example says ("An hour
+/// after api is idle and ui has moved off", `07-publishing.md`).
 fn consider(
     cx: &Context<'_>,
     store: &mut Store,
@@ -212,6 +224,10 @@ fn consider(
         .map(|config| config.settings(Some(&candidate.root)))
         .map_err(|failure| failure.with_next("kk config show"))?;
     let switched_off = crate::store::meta(store.reader(), FALSE_LANDING)?.is_some();
+    let after = settings.cleanup.after_landing.as_millis() as i64;
+    // When the hour started, and whether something blocked the cleanup at
+    // the last look. Only a landed thread waits an hour.
+    let mut hour: Option<(i64, bool)> = None;
     match &candidate.why {
         Why::Landed { by, at, .. } => {
             let last_hook: Option<i64> = store
@@ -222,9 +238,21 @@ fn consider(
                     |row| row.get(0),
                 )
                 .map_err(db("read the agent's last hook"))?;
-            let after = settings.cleanup.after_landing.as_millis() as i64;
-            let since = (*at).max(last_hook.unwrap_or(0));
-            if cx.now() < since + after {
+            // A file that jj left unsaved blocks the cleanup. The row is
+            // cheap to read, so it is read on every pass, and the hour
+            // starts again once the file is fixed.
+            if has_unsaved(store.reader(), &candidate.thread_id)? {
+                set_mark(store, &candidate.thread_id, &Mark::Blocked)?;
+            }
+            let mark = mark(store.reader(), &candidate.thread_id)?;
+            let since = (*at).max(last_hook.unwrap_or(0)).max(match mark {
+                Mark::ClearSince(time) => time,
+                Mark::None | Mark::Blocked => 0,
+            });
+            let blocked = mark == Mark::Blocked;
+            // While something blocks it, each pass looks again, to see
+            // when the block ends.
+            if !blocked && cx.now() < since + after {
                 return Ok(None);
             }
             if switched_off && by != "owner" {
@@ -234,6 +262,7 @@ fn consider(
                         .to_string(),
                 ));
             }
+            hour = Some((since, blocked));
         }
         Why::NoChanges { on_landing } => {
             if switched_off && *on_landing {
@@ -245,14 +274,24 @@ fn consider(
             }
         }
     }
-    // Ending its terminals would cut off a turn: wait until it ends.
-    if crate::thread::view::in_a_turn(store.reader(), &candidate.thread_id)? {
+    // Ending its terminals would cut off a turn, or work that runs after
+    // it, such as a background task: wait until the agent is idle.
+    // Unknown counts as working (`02-invariants.md`).
+    if crate::update::moment::agent_busy(cx, store, &candidate.thread_id)?.is_some() {
         return Ok(None);
     }
-    if let Why::Landed { tip, base, .. } = &candidate.why
-        && let Some(child) = child_left(cx, store.reader(), candidate, base, tip)?
-    {
-        return Ok(Some(format!("{child} still sits on its revisions")));
+    if let Why::Landed { tip, base, .. } = &candidate.why {
+        let left = child_left(cx, store.reader(), candidate, base, tip)?;
+        if let Some(child) = left.child {
+            set_mark(store, &candidate.thread_id, &Mark::Blocked)?;
+            return Ok(Some(format!("{child} still sits on its revisions")));
+        }
+        if let Some((since, blocked)) = &mut hour {
+            *since = (*since).max(left.moved_off.unwrap_or(0));
+            if !*blocked && cx.now() < *since + after {
+                return Ok(None);
+            }
+        }
     }
     if candidate.workspace.symlink_metadata().is_err() {
         return Ok(Some(format!(
@@ -276,6 +315,10 @@ fn consider(
     if !still_due(store.reader(), candidate)? {
         return Ok(None);
     }
+    // A prompt may have come in before the lock was taken: ask again.
+    if crate::update::moment::agent_busy(cx, store, &candidate.thread_id)?.is_some() {
+        return Ok(None);
+    }
     match held.repo(&candidate.repo_id, CATCH_UP_WAIT) {
         Ok(()) => {}
         Err(Taken::Busy) => return Ok(None),
@@ -285,9 +328,20 @@ fn consider(
     held.release_repo();
     let head = match looked? {
         Looked::Head(head) => head,
-        Looked::Waits(why) => return Ok(Some(why)),
+        Looked::Waits(why, blocks) => {
+            if blocks {
+                set_mark(store, &candidate.thread_id, &Mark::Blocked)?;
+            }
+            return Ok(Some(why));
+        }
         Looked::NotDue => return Ok(None),
     };
+    // Nothing blocks it any more. If something did at the last look, the
+    // hour starts now.
+    if let Some((_, true)) = hour {
+        set_mark(store, &candidate.thread_id, &Mark::ClearSince(cx.now()))?;
+        return Ok(None);
+    }
 
     let plan = match &candidate.why {
         Why::Landed { tip, .. } => Plan {
@@ -343,8 +397,10 @@ enum Looked {
     /// All is ready. The cleanup covers this `@`; anything else that
     /// shows up before the rename is a late edit.
     Head(String),
-    /// The owner must act first.
-    Waits(String),
+    /// The owner must act first. The flag says that it blocks the
+    /// cleanup's hour, as an unsaved file does, so the hour starts again
+    /// once it is fixed.
+    Waits(String, bool),
     /// Not due after all, as when new work appeared. Catch-up sees it.
     NotDue,
 }
@@ -369,18 +425,24 @@ fn look_under_locks(
             match on_trunk(cx, store.reader(), candidate, commit)? {
                 Some(true) => {}
                 Some(false) if by == "owner" => {
-                    return Ok(Looked::Waits(format!(
-                        "the trunk commit {} that you said holds its work is no longer on trunk",
-                        crate::chain::short(commit)
-                    )));
+                    return Ok(Looked::Waits(
+                        format!(
+                            "the trunk commit {} that you said holds its work is no longer on trunk",
+                            crate::chain::short(commit)
+                        ),
+                        false,
+                    ));
                 }
                 Some(false) => {
                     false_landing(cx, store, candidate, commit)?;
-                    return Ok(Looked::Waits(format!(
-                        "its landing in {} is no longer on trunk, so automatic cleanup of \
-                         detected landings is now off",
-                        crate::chain::short(commit)
-                    )));
+                    return Ok(Looked::Waits(
+                        format!(
+                            "its landing in {} is no longer on trunk, so automatic cleanup of \
+                             detected landings is now off",
+                            crate::chain::short(commit)
+                        ),
+                        false,
+                    ));
                 }
                 None => return Ok(Looked::NotDue),
             }
@@ -412,7 +474,14 @@ fn look_under_locks(
             .iter()
             .map(|next| format!(" Or run: {next}"))
             .collect::<String>();
-        return Ok(Looked::Waits(format!("{}{fixes}", failure.message)));
+        return Ok(Looked::Waits(format!("{}{fixes}", failure.message), true));
+    }
+    // The guard let jj save the folder. If that saved a new edit, `@`
+    // moved: new work, which stops the cleanup before any terminal ends.
+    let after = super::head_of(cx, &candidate.workspace, &held.fds())?;
+    if after != head {
+        late_edit(cx, store, candidate)?;
+        return Ok(Looked::NotDue);
     }
     Ok(Looked::Head(head))
 }
@@ -475,17 +544,28 @@ fn false_landing(
     })
 }
 
+/// What [`child_left`] found on a landed thread's revisions.
+struct Left {
+    /// An open thread that still sits on them.
+    child: Option<String>,
+    /// When the last thread that sat on them moved off, if one did.
+    moved_off: Option<i64>,
+}
+
 /// The name of an open thread that has not moved off the landed work
 /// yet: a child of the thread, or any thread whose base is one of the
 /// landed revisions (`base..tip`). A landing gives the children a new
 /// parent at once, but each moves onto trunk only at its own safe moment.
+///
+/// It also finds when the last one moved off: the newest finished base
+/// update, of another thread, that started from one of those revisions.
 fn child_left(
     cx: &Context<'_>,
     conn: &Connection,
     candidate: &Candidate,
     base: &str,
     tip: &str,
-) -> Result<Option<String>, Failure> {
+) -> Result<Left, Failure> {
     let mut statement = conn
         .prepare(
             "SELECT slug, synced_base, parent_id = ?2 FROM threads
@@ -502,26 +582,139 @@ fn child_left(
         .collect::<Result<_, _>>()
         .map_err(db("list the threads on the landed work"))?;
     if let Some((slug, _, _)) = rows.iter().find(|(_, _, child)| *child == Some(true)) {
-        return Ok(Some(slug.clone()));
+        return Ok(Left {
+            child: Some(slug.clone()),
+            moved_off: None,
+        });
     }
-    let bases: Vec<&str> = rows
+    let mut statement = conn
+        .prepare(
+            "SELECT u.from_commit, MAX(u.ended_at) FROM base_updates u
+             JOIN threads t ON t.thread_id = u.thread_id
+             WHERE t.repo_id = ?1 AND u.thread_id <> ?2 AND u.state = 'done'
+               AND u.ended_at IS NOT NULL
+             GROUP BY u.from_commit",
+        )
+        .map_err(db("list the moves off the landed work"))?;
+    let moves: Vec<(String, i64)> = statement
+        .query_map(params![candidate.repo_id, candidate.thread_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(db("list the moves off the landed work"))?
+        .collect::<Result<_, _>>()
+        .map_err(db("list the moves off the landed work"))?;
+    let is_id = |text: &&str| !text.is_empty() && text.chars().all(|c| c.is_ascii_hexdigit());
+    let named: BTreeSet<&str> = rows
         .iter()
         .map(|(_, base, _)| base.as_str())
-        .filter(|base| base.chars().all(|c| c.is_ascii_hexdigit()) && !base.is_empty())
+        .chain(moves.iter().map(|(from, _)| from.as_str()))
+        .filter(is_id)
         .collect();
-    if bases.is_empty() {
-        return Ok(None);
+    if named.is_empty() {
+        return Ok(Left {
+            child: None,
+            moved_off: None,
+        });
     }
-    let named = bases
+    let named = named
         .iter()
-        .map(|base| format!("present({base})"))
+        .map(|commit| format!("present({commit})"))
         .collect::<Vec<_>>()
         .join(" | ");
     let on = crate::update::commits(cx, &candidate.root, &format!("({base}..{tip}) & ({named})"))?;
-    Ok(rows
-        .iter()
-        .find(|(_, base, _)| on.contains(base))
-        .map(|(slug, _, _)| slug.clone()))
+    Ok(Left {
+        child: rows
+            .iter()
+            .find(|(_, base, _)| on.contains(base))
+            .map(|(slug, _, _)| slug.clone()),
+        moved_off: moves
+            .iter()
+            .filter(|(from, _)| on.contains(from))
+            .map(|(_, at)| *at)
+            .max(),
+    })
+}
+
+/// What kiki saw at its last look of whether something blocks a landed
+/// thread's cleanup, saved in `meta` under [`mark_key`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// Nothing blocked it at any look.
+    None,
+    /// A child sat on its revisions, or jj left a file unsaved.
+    Blocked,
+    /// Something blocked it before, and from this time on nothing did.
+    ClearSince(i64),
+}
+
+fn mark_key(thread_id: &str) -> String {
+    format!("cleanup_clear.{thread_id}")
+}
+
+fn mark(conn: &Connection, thread_id: &str) -> Result<Mark, Failure> {
+    Ok(
+        match crate::store::meta(conn, &mark_key(thread_id))?.as_deref() {
+            None => Mark::None,
+            Some("blocked") => Mark::Blocked,
+            Some(time) => time.parse().map(Mark::ClearSince).unwrap_or(Mark::Blocked),
+        },
+    )
+}
+
+fn set_mark(store: &mut Store, thread_id: &str, mark: &Mark) -> Result<(), Failure> {
+    let value = match mark {
+        Mark::None => return Ok(()),
+        Mark::Blocked => "blocked".to_string(),
+        Mark::ClearSince(time) => time.to_string(),
+    };
+    let key = mark_key(thread_id);
+    if crate::store::meta(store.reader(), &key)?.as_deref() == Some(value.as_str()) {
+        return Ok(());
+    }
+    store.write(|tx| crate::store::set_meta(tx, &key, &value))
+}
+
+/// Whether the thread's row lists a file that jj left unsaved.
+fn has_unsaved(conn: &Connection, thread_id: &str) -> Result<bool, Failure> {
+    conn.query_row(
+        "SELECT unsaved <> '[]' FROM threads WHERE thread_id = ?1",
+        [thread_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(|found| found.unwrap_or(false))
+    .map_err(db("read the thread's unsaved files"))
+}
+
+/// A late edit found before the cleanup began: jj saved new work in the
+/// folder. Like the cleanup's own late edit (`super::Cleanup`), it raises
+/// a loud `cleanup_late_edit` event, and a landed thread is `active`
+/// again. No terminal was ended.
+fn late_edit(cx: &Context<'_>, store: &mut Store, candidate: &Candidate) -> Result<(), Failure> {
+    let now = cx.now();
+    store.write(|tx| {
+        tx.execute(
+            "UPDATE threads SET lifecycle = 'active', arrived_how = NULL, touched_at = ?1
+             WHERE thread_id = ?2 AND lifecycle = 'arrived' AND arrived_how = 'landed'",
+            params![now, candidate.thread_id],
+        )
+        .map_err(db("make the thread active again"))?;
+        record_event(
+            tx,
+            &Event {
+                at: now,
+                repo_id: Some(&candidate.repo_id),
+                thread_id: Some(&candidate.thread_id),
+                actor: "kiki",
+                kind: "cleanup_late_edit",
+                level: "loud",
+                detail: json!({
+                    "what": "the folder changed after the cleanup was decided",
+                }),
+            },
+        )?;
+        Ok(())
+    })
 }
 
 /// Whether the row, read again under the thread lock, still qualifies.
@@ -571,6 +764,39 @@ fn record_waits(
                 detail: json!({ "why": why }),
             },
         )?;
+        Ok(())
+    })
+}
+
+/// Drops the marks of threads that are no longer landed and open, so a
+/// thread that lands again starts with none.
+fn forget_old_marks(store: &mut Store, landed: &HashSet<String>) -> Result<(), Failure> {
+    let keys: Vec<String> = {
+        let mut statement = store
+            .reader()
+            .prepare("SELECT key FROM meta WHERE key LIKE 'cleanup\\_clear.%' ESCAPE '\\'")
+            .map_err(db("list the cleanup marks"))?;
+        statement
+            .query_map([], |row| row.get(0))
+            .map_err(db("list the cleanup marks"))?
+            .collect::<Result<_, _>>()
+            .map_err(db("list the cleanup marks"))?
+    };
+    let old: Vec<String> = keys
+        .into_iter()
+        .filter(|key| {
+            key.strip_prefix("cleanup_clear.")
+                .is_some_and(|id| !landed.contains(id))
+        })
+        .collect();
+    if old.is_empty() {
+        return Ok(());
+    }
+    store.write(|tx| {
+        for key in &old {
+            tx.execute("DELETE FROM meta WHERE key = ?1", [key])
+                .map_err(db("forget a cleanup mark"))?;
+        }
         Ok(())
     })
 }
