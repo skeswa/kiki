@@ -16,14 +16,17 @@
 //! | finished work, parent, by an agent    | fold: propose it to the parent            |
 //! | finished work, parent, by the owner   | ask whether to fold, or exit 3            |
 //! | finished work, no parent, no flag     | show the plan and ask; then trunk gates, if set, then as `--keep` |
+//! | finished work, no parent, `--pr`, or `approval = "pr"` | trunk gates, then a pull request, if `[github] prs = true` |
 //!
-//! A fold, or a trunk gate, makes the thread `proposed`, and the gates go
-//! on in the background ([`crate::arrive`]). Close does what it can at
-//! once and does not wait: with no gates and an idle parent, the fold
-//! happens before it returns.
+//! A fold, a pull request, or a trunk gate makes the thread `proposed`,
+//! and the gates go on in the background ([`crate::arrive`]). Close does
+//! what it can at once and does not wait: with no gates and an idle
+//! parent, the fold happens before it returns, and with no gates the pull
+//! request opens before it returns
+//! ([`crate::arrive::pull_request`]).
 //!
-//! Pull requests and `--keep` with children that must move come later
-//! (`docs/reference/book/15-build-sequencing.md`); close refuses them with
+//! `--keep` with children that must move comes later
+//! (`docs/reference/book/15-build-sequencing.md`); close refuses it with
 //! exit code 4 and says so.
 //!
 //! Close never asks while it holds a lock. After the owner answers, it
@@ -117,6 +120,21 @@ pub fn close(
     }
     check_flags(store, &row, request, &settings)?;
     if row.lifecycle == "proposed" {
+        if request.pr
+            && let Some(open) = crate::arrive::open_of(store.reader(), &row.thread_id)?
+            && !crate::arrive::pull_request::wanted(store.reader(), &open.arrival_id)?
+        {
+            return Err(Failure::new(
+                4,
+                "proposed",
+                format!(
+                    "{} is already proposed without a pull request; drop the wish to arrive \
+                     first, then close it with --pr",
+                    row.slug
+                ),
+            )
+            .with_next(format!("kk close {} --cancel", row.slug)));
+        }
         // `--keep` means: do not fold, and run no gates. The gates already
         // run, so kiki does not guess which the owner wants to stop.
         if request.keep {
@@ -187,9 +205,10 @@ pub fn close(
             drop(held);
             return fold(cx, store, &row, &decided.plan, &actor);
         }
-        "trunk" => {
+        "trunk" | "pr" => {
             drop(held);
-            return propose_to_trunk(cx, store, &row, &decided.plan, &settings, &actor);
+            let pr = decided.plan.how == "pr";
+            return propose_to_trunk(cx, store, &row, &decided.plan, &settings, &actor, pr);
         }
         _ => {}
     }
@@ -361,6 +380,9 @@ fn cancel(
 /// `kk close` on a thread that is already `proposed`: a new close starts
 /// the count of failed attempts again, and the gates go on.
 fn still_proposed(cx: &Context<'_>, store: &mut Store, row: &view::Row) -> Result<Closed, Failure> {
+    // You may have closed its pull request on GitHub; ask now, since you
+    // asked about the thread.
+    crate::arrive::pull_request::ask_now(cx, store, &row.thread_id)?;
     store.write(|tx| {
         tx.execute(
             &format!(
@@ -498,7 +520,8 @@ fn conflicted(row: &view::Row) -> Failure {
 }
 
 /// Proposes a root thread's finished tip to the `[arrive.trunk]` gates.
-/// Once they pass, its revisions and bookmark are kept for you to land.
+/// Once they pass, its revisions and bookmark are kept for you to land,
+/// or, with `pr`, pushed for a pull request.
 fn propose_to_trunk(
     cx: &Context<'_>,
     store: &mut Store,
@@ -506,6 +529,7 @@ fn propose_to_trunk(
     plan: &Plan,
     settings: &Settings,
     actor: &str,
+    pr: bool,
 ) -> Result<Closed, Failure> {
     let thread = crate::arrive::thread(store.reader(), &row.thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {}", row.slug)))?;
@@ -514,6 +538,28 @@ fn propose_to_trunk(
         .clone()
         .or_else(|| plan.tip.clone())
         .ok_or_else(|| Failure::new(4, "nothing_finished", "there is no finished work"))?;
+    if pr {
+        // Refuse now what the push would refuse later, so you hear it
+        // from this command (`07-publishing.md#pull-requests`).
+        let op = crate::arrive::pull_request::newest_op(store, &row.repo_id)?;
+        crate::arrive::pull_request::plan(
+            cx,
+            store.reader(),
+            &thread,
+            &op,
+            &tip,
+            &thread.synced_base,
+        )?;
+    }
+    let approval = match settings.arrive_trunk.approval {
+        // With `human`, you approve before anything is pushed.
+        Approval::Human => Approval::Human,
+        // Otherwise the pull request is the approval.
+        _ if pr => Approval::Pr,
+        // Without `[github] prs`, `pr` asks for nothing.
+        Approval::Pr => Approval::None,
+        other => other,
+    };
     let now = cx.now();
     store.write(|tx| {
         let arrival_id = crate::arrive::propose(
@@ -522,18 +568,34 @@ fn propose_to_trunk(
             None,
             &tip,
             &thread.synced_base,
-            match settings.arrive_trunk.approval {
-                // Without `[github] prs`, `pr` asks for nothing.
-                Approval::Pr => Approval::None,
-                other => other,
-            },
+            approval,
             actor,
             true,
             now,
         )?;
+        if pr {
+            crate::arrive::pull_request::mark_wanted(tx, &arrival_id)?;
+        }
         keep_unfinished(tx, &arrival_id, plan)
     })?;
-    after_proposing(cx, store, row, plan)
+    let closed = after_proposing(cx, store, row, plan)?;
+    // A push refused at once ends the close with its reason.
+    if pr
+        && let Some(arrival) = &closed.proposal
+        && arrival["state"] == "returned"
+    {
+        return Err(Failure::new(
+            4,
+            "pr_refused",
+            format!(
+                "{} is active again: {}",
+                row.slug,
+                arrival["reason"].as_str().unwrap_or("the push was refused")
+            ),
+        )
+        .with_next(format!("kk status {}", row.slug)));
+    }
+    Ok(closed)
 }
 
 /// After a close proposed the thread: moves its arrival as far as it goes
@@ -581,7 +643,7 @@ pub fn proposal(cx: &Context<'_>, store: &Store, thread_id: &str) -> Result<Valu
         .reader()
         .query_row(
             "SELECT a.arrival_id, p.slug, a.tip, a.base, a.state, a.approval, a.check_tries,
-                    a.reason
+                    a.reason, a.pushed_tip, a.pr_url
              FROM arrivals a LEFT JOIN threads p ON p.thread_id = a.target_id
              WHERE a.thread_id = ?1 ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1",
             [thread_id],
@@ -595,6 +657,8 @@ pub fn proposal(cx: &Context<'_>, store: &Store, thread_id: &str) -> Result<Valu
                     "approval": row.get::<_, String>(5)?,
                     "failed_attempts": row.get::<_, i64>(6)?,
                     "reason": row.get::<_, Option<String>>(7)?,
+                    "pushed_tip": row.get::<_, Option<String>>(8)?,
+                    "pr_url": row.get::<_, Option<String>>(9)?,
                 }))
             },
         )
@@ -687,6 +751,9 @@ fn with_children(
             thread: Some(id.clone()),
             with_children: false,
             confirmed: false,
+            // Only the thread you named is on trunk; the ones below it
+            // have parents, and fold or are kept.
+            pr: request.pr && id == row.thread_id,
             ..request.clone()
         };
         let closed = close(cx, store, cwd, &one, ask).map_err(|failure| {
@@ -959,7 +1026,14 @@ fn pick(
     let wants_fold = row.parent_id.is_some()
         && !request.keep
         && (request.fold || request.confirmed || row.created_by.is_some());
-    if !wants_fold && !moving_children(store, &row.thread_id)?.is_empty() {
+    // `approval = "pr"` has no effect unless `[github] prs = true`
+    // (`11-configuration.md#gates`).
+    let wants_pr = row.parent_id.is_none()
+        && !request.keep
+        && (request.pr || (settings.arrive_trunk.approval == Approval::Pr && settings.github.prs));
+    // A thread with a pull request stays open until it lands, so its
+    // children stay where they are.
+    if !wants_fold && !wants_pr && !moving_children(store, &row.thread_id)?.is_empty() {
         // A kept thread's children must move to its base first
         // (`03-threads.md#closing-a-thread`). That move is not built yet.
         return Err(not_built(&format!(
@@ -1015,14 +1089,14 @@ fn pick(
             question: Some(question),
         });
     }
-    let gate = &settings.arrive_trunk;
-    // `approval = "pr"` has no effect unless `[github] prs = true`
-    // (`11-configuration.md#gates`).
-    if gate.approval == Approval::Pr && settings.github.prs {
-        return Err(not_built(
-            "pull requests to trunk are not built yet (Stage 4); pass --keep to keep the work",
-        ));
+    if wants_pr {
+        plan.how = "pr".to_string();
+        return Ok(Decided {
+            plan,
+            question: None,
+        });
     }
+    let gate = &settings.arrive_trunk;
     let gated = !gate.checks.is_empty() || gate.approval == Approval::Human;
     if request.confirmed {
         if gated {
@@ -1200,6 +1274,13 @@ fn check_flags(
             ),
         ));
     }
+    if request.pr && (request.keep || request.fold) {
+        return Err(Failure::new(
+            2,
+            "bad_flags",
+            "--pr cannot be used with --keep or --fold",
+        ));
+    }
     if request.pr {
         if row.parent_id.is_some() {
             return Err(Failure::new(
@@ -1218,7 +1299,6 @@ fn check_flags(
                 "pull requests are off; set [github] prs = true to use --pr",
             ));
         }
-        return Err(not_built("pull requests are not built yet (Stage 4)"));
     }
     let children = live_children(store, &row.thread_id)?;
     if !children.is_empty() && !request.with_children {

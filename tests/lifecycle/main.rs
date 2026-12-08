@@ -1,5 +1,5 @@
 //! End-to-end tests of the end and the return of a thread: `kk close`,
-//! folds and their gates, cleanup and the trash, `kk trash`, `kk reopen`, `kk restart`, and
+//! folds and their gates, pull requests, cleanup and the trash, `kk trash`, `kk reopen`, `kk restart`, and
 //! `kk repair`. The rows are in the "Cleanup and reopening" table of
 //! `docs/reference/book/14-testing.md`, and the crash tests follow its
 //! "Crash tests" section.
@@ -15,6 +15,7 @@ mod arrive;
 mod autoclean;
 mod close;
 mod crash;
+mod pull_request;
 mod reopen;
 mod repair;
 mod restart;

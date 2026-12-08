@@ -142,6 +142,16 @@ fn arriving(closed: &close::Closed) -> Output {
                         closed.name
                     ));
                 }
+                _ if proposal["pr_url"].is_string() => {
+                    lines.push(format!(
+                        "review    the pull request {}",
+                        proposal["pr_url"].as_str().unwrap_or_default()
+                    ));
+                    lines.push(
+                        "next      review and merge it on GitHub; kiki notices when it lands"
+                            .to_string(),
+                    );
+                }
                 "ready" => {
                     let waits = proposal["waits"].as_str().unwrap_or("the parent is busy");
                     lines.push(format!("waits     {waits}"));

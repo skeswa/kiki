@@ -32,6 +32,10 @@
 //! trunk's newest commit, which the book allows as one move
 //! (`07-publishing.md#a-worked-example`).
 //! See [`crate::arrive::landing`].
+//!
+//! A root thread whose work was pushed for a pull request follows no
+//! trunk update while the pull request is open, so its reviewers see a
+//! branch that holds still ([`crate::arrive::pull_request`]).
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
@@ -196,7 +200,11 @@ fn follow_trunk(
                  WHERE t.repo_id = ?1 AND t.parent_id IS NULL
                    AND t.lifecycle IN ('active','proposed')
                    AND NOT EXISTS ({FOLDING_INTO})
-                 ORDER BY t.created_at, t.thread_id"
+                   -- Pushed for a pull request: the branch holds still for
+                   -- its reviewers (`07-publishing.md#pull-requests`).
+                   AND NOT {pushed}
+                 ORDER BY t.created_at, t.thread_id",
+                pushed = crate::arrive::pull_request::pushed_condition()
             ))
             .map_err(db("list the root threads"))?;
         statement

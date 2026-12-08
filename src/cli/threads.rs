@@ -317,6 +317,9 @@ fn gates_line(arrival: &Value) -> String {
     if !checks.is_empty() {
         line.push_str(&format!("; {}", checks.join(", ")));
     }
+    if let Some(url) = arrival["pr_url"].as_str() {
+        line.push_str(&format!("; pull request {url}"));
+    }
     if let Some(reason) = arrival["reason"].as_str() {
         line.push_str(&format!("; {reason}"));
     }

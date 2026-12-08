@@ -11,7 +11,7 @@
 //! | ------------------ | --------------------------------------------------------- |
 //! | `checking`         | the checks run at one exact tip ([`checks`])              |
 //! | `waiting_approval` | the checks passed; the owner runs `kk approve`            |
-//! | `ready`            | every gate passed; the fold waits for the parent          |
+//! | `ready`            | every gate passed; the fold waits for the parent, or the pull request is open |
 //! | `moving`           | the fold runs ([`fold`])                                  |
 //! | `arrived`          | the work is in the parent                                 |
 //! | `wanted`           | sent back by a check or a conflict; the thread still wants to arrive |
@@ -32,7 +32,8 @@
 //! | the watcher              | yes              | yes             | if the parent is idle   | yes       |
 //!
 //! [`landing`] notices work that reached trunk, and `kk landed` lets you
-//! say so. Pull requests are not built in this module yet.
+//! say so. [`pull_request`] pushes work to GitHub and opens a pull
+//! request, where the owner turned that on.
 //! In-place checks are not built either; the settings refuse
 //! `in_place = true` until they are.
 
@@ -50,6 +51,7 @@ use crate::update::moment::Moment;
 pub mod checks;
 pub mod fold;
 pub mod landing;
+pub mod pull_request;
 
 /// The states of an arrival that is still on its way.
 pub const OPEN: &str = "'wanted','checking','waiting_approval','ready','moving'";
@@ -68,10 +70,14 @@ pub struct Arrival {
     pub approved_tip: Option<String>,
     pub check_tries: i64,
     pub reason: Option<String>,
+    /// The tip that kiki pushed to GitHub for a pull request, if any.
+    pub pushed_tip: Option<String>,
+    /// The pull request's address, once kiki opened or found it.
+    pub pr_url: Option<String>,
 }
 
 const COLUMNS: &str = "arrival_id, thread_id, target_id, tip, base, state, approval,
-    approved_tip, check_tries, reason";
+    approved_tip, check_tries, reason, pushed_tip, pr_url";
 
 fn from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<Arrival> {
     Ok(Arrival {
@@ -85,6 +91,8 @@ fn from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<Arrival> {
         approved_tip: row.get(7)?,
         check_tries: row.get(8)?,
         reason: row.get(9)?,
+        pushed_tip: row.get(10)?,
+        pr_url: row.get(11)?,
     })
 }
 
@@ -343,7 +351,8 @@ pub struct May {
     /// `None` reads it from the records, as the watcher does.
     pub fold: Option<Option<Moment>>,
     /// Clean up a thread whose work arrived, or keep a trunk thread whose
-    /// gates passed.
+    /// gates passed. It also lets the caller push a trunk thread and open
+    /// its pull request ([`pull_request`]).
     pub cleanup: bool,
 }
 
@@ -579,12 +588,18 @@ fn next(
     }
     if thread.conflicted {
         // A base update left conflicts: the agent fixes them first, and
-        // every gate runs again later.
+        // every gate runs again later. Work already pushed for a pull
+        // request needs a new close, since it is pushed once for each.
+        let state = if arrival.pushed_tip.is_some() {
+            "returned"
+        } else {
+            "wanted"
+        };
         give_back(
             store,
             arrival,
             thread,
-            "wanted",
+            state,
             "its revisions have conflicts to fix first",
             now,
         )?;
@@ -618,6 +633,21 @@ fn next(
             thread,
             "returned",
             "it has no finished work any more",
+            now,
+        )?;
+        return Ok(Next::Stop);
+    }
+    if arrival.pushed_tip.is_some() && tip_now != arrival.tip {
+        // A pull request is pushed only once for each close. A new close
+        // runs every gate again and pushes to the same pull request
+        // (`07-publishing.md#pull-requests`).
+        give_back(
+            store,
+            arrival,
+            thread,
+            "returned",
+            "its tip changed after it was pushed for a pull request; run kk close again to \
+             push the new tip",
             now,
         )?;
         return Ok(Next::Stop);
@@ -725,6 +755,9 @@ fn next(
                 },
                 None => Ok(Next::Stop),
             },
+            None if pull_request::wanted(store.reader(), &arrival.arrival_id)? => {
+                pull_request::step(cx, store, arrival, thread, may.cleanup)
+            }
             None if may.cleanup => {
                 fold::keep_for_trunk(cx, store, arrival, thread)?;
                 Ok(Next::Stop)
