@@ -152,7 +152,8 @@ enum Command {
         message: String,
     },
 
-    /// Change a thread's mode, permission setting, or pin. Owner only.
+    /// Change a thread's mode, permission setting, pin, or base. Owner
+    /// only.
     Set {
         /// A thread's name or id.
         thread: String,
@@ -169,13 +170,11 @@ enum Command {
         /// Let it follow trunk again.
         #[arg(long)]
         no_pin: bool,
-    },
-
-    /// Make a child stop following its parent. Its base becomes the trunk
-    /// commit beneath it, and it keeps all its revisions.
-    Detach {
-        /// A thread's name or id.
-        thread: String,
+        /// `trunk`: make a child stop following its parent. Its base
+        /// becomes the trunk commit beneath it, and it keeps all its
+        /// revisions.
+        #[arg(long, conflicts_with_all = ["mode", "permissions", "pin", "no_pin"])]
+        base: Option<String>,
     },
 
     /// Show a thread's terminals in Rex.app, opening the app if needed.
@@ -431,7 +430,7 @@ const HELP_GROUPS: &[(&str, &[&str])] = &[
     ("For agents", &["done", "sync", "wait"]),
     (
         "Thread upkeep",
-        &["set", "detach", "reopen", "restart", "landed", "events"],
+        &["set", "reopen", "restart", "landed", "events"],
     ),
     ("Setup", &["init", "repo", "config", "account", "trash"]),
 ];
@@ -642,8 +641,16 @@ pub fn run(outside: Outside) -> ExitCode {
             thread,
             mode,
             permissions,
+            base: Some(base),
+            ..
+        }) => finish::detach(&outside, &thread, &base),
+        Some(Command::Set {
+            thread,
+            mode,
+            permissions,
             pin,
             no_pin,
+            base: None,
         }) => threads::set(
             &outside,
             &crate::thread::set::Request {
@@ -659,7 +666,6 @@ pub fn run(outside: Outside) -> ExitCode {
                 },
             },
         ),
-        Some(Command::Detach { thread }) => finish::detach(&outside, Some(&thread)),
         Some(Command::Switch { thread }) => switch::switch(&outside, thread.as_deref()),
         Some(Command::Close {
             thread,

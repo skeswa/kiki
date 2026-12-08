@@ -194,7 +194,7 @@ Build, in this order:
 [Observations](#observations) 7 and 10 come first. Build, in this order:
 
 1. The [finished tip](appendix-a-glossary.md#finished-tip) and the [owned chain](03-threads.md#the-owned-chain).
-2. [`kk done`](09-commands.md#kk-done), [`kk sync`](09-commands.md#kk-sync), [`kk detach`](09-commands.md#kk-detach), and parents in [`kk new`](09-commands.md#kk-new).
+2. [`kk done`](09-commands.md#kk-done), [`kk sync`](09-commands.md#kk-sync), [`kk set --base trunk`](09-commands.md#kk-set), and parents in [`kk new`](09-commands.md#kk-new).
 3. [Saving](05-cascade.md#saving-before-moving) and [proving](05-cascade.md#proving-nothing-was-lost), before anything moves a file.
 4. [Both shapes of update](05-cascade.md#two-shapes-of-update), while no [harness](appendix-a-glossary.md#harness) is running. Then while it is idle, then at `Stop`, then at `PostToolBatch`, if the [probe](appendix-a-glossary.md#probe) allowed it.
 5. The [`recovery`](appendix-a-glossary.md#recovery) choices in [`kk repair`](09-commands.md#kk-repair).

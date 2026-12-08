@@ -142,7 +142,7 @@ fn kiki_thread_alone_marks_an_agent_for_every_owner_command() {
     let auth = w.home.add_thread(&w.repo, &w.repo_id, "auth");
     for args in [
         vec!["set", "auth", "--pin", "--json"],
-        vec!["detach", "auth", "--json"],
+        vec!["set", "auth", "--base", "trunk", "--json"],
         vec!["trash", "empty", "--json"],
         vec!["config", "path", "--json"],
         vec!["repo", "unregister", "--json"],

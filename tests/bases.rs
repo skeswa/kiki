@@ -1,6 +1,6 @@
 //! Parents and bases: `kk new` on a parent thread, the waiting base
 //! updates that catch-up writes when a parent finishes more, `kk sync`,
-//! and `kk detach`. See `docs/reference/book/03-threads.md#parents-and-bases`,
+//! and `kk set --base trunk`. See `docs/reference/book/03-threads.md#parents-and-bases`,
 //! `docs/reference/book/05-cascade.md#what-starts-an-update`, and the
 //! "Finishing and bases" and "Updates" tables in
 //! `docs/reference/book/14-testing.md`.
@@ -365,7 +365,7 @@ fn detach_puts_the_child_on_the_trunk_commit_beneath_and_keeps_its_revisions() {
     };
     let before = history(&home);
 
-    let run = home.kk_in(&repo, &["detach", "tests"]);
+    let run = home.kk_in(&repo, &["set", "tests", "--base", "trunk"]);
     run.expect_ok();
     assert_eq!(
         run.stdout,
@@ -398,12 +398,12 @@ fn detach_puts_the_child_on_the_trunk_commit_beneath_and_keeps_its_revisions() {
 fn detach_refuses_a_root_thread_an_agent_and_a_thread_in_an_update() {
     let (home, repo, repo_id, auth) = setup();
     let trunk = home.commit(&repo, "main");
-    let run = home.kk_in(&repo, &["detach", "auth", "--json"]);
+    let run = home.kk_in(&repo, &["set", "auth", "--base", "trunk", "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "on_trunk");
 
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
-    home.kk_env(&repo, &["detach", "tests"], &[("KIKI_THREAD", &auth.id)])
+    home.kk_env(&repo, &["set", "tests", "--base", "trunk"], &[("KIKI_THREAD", &auth.id)])
         .expect_code(3);
     let now = home.now_ms();
     home.write_db(|tx| {
@@ -415,9 +415,18 @@ fn detach_refuses_a_root_thread_an_agent_and_a_thread_in_an_update() {
         )
         .unwrap();
     });
-    let run = home.kk_in(&repo, &["detach", "tests", "--json"]);
+    let run = home.kk_in(&repo, &["set", "tests", "--base", "trunk", "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "busy");
+
+    // Trunk is the only base a thread can move to, and a base change
+    // goes alone. The old command is gone (D-0038).
+    let run = home.kk_in(&repo, &["set", "tests", "--base", "auth", "--json"]);
+    run.expect_code(2);
+    assert_eq!(run.json()["error"]["reason"], "bad_base");
+    home.kk_in(&repo, &["set", "tests", "--base", "trunk", "--pin"])
+        .expect_code(2);
+    home.kk_in(&repo, &["detach", "tests"]).expect_code(2);
 }
 
 #[test]
@@ -426,7 +435,7 @@ fn a_detached_thread_gets_a_rewritten_update_when_its_old_parent_amends_a_shared
     let a1 = home.finish(&auth, "a1.txt", "A1");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
     home.finish(&tests, "u1.txt", "U1");
-    home.kk_in(&repo, &["detach", "tests"]).expect_ok();
+    home.kk_in(&repo, &["set", "tests", "--base", "trunk"]).expect_ok();
     let trunk = thread_row(&home, "tests")["synced_base"].clone();
 
     // `auth` amends A1, which `tests` now owns too. jj rebuilds `tests`

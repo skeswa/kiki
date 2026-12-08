@@ -322,8 +322,8 @@ pub fn problems(
                 choices.push(Choice {
                     name: "detach".to_string(),
                     text: "make it independent of its parent, keeping every revision".to_string(),
-                    // `kk detach` is the owner's command
-                    // (`09-commands.md#kk-detach`).
+                    // `kk set --base` is the owner's command
+                    // (`09-commands.md#kk-set`).
                     owner_only: true,
                 });
             }

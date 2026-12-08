@@ -53,7 +53,7 @@ Nothing is built. "I" is the [owner](appendix-a-glossary.md#owner), one develope
 33. I want a [conflict](appendix-a-glossary.md#ext-conflict) stored in the [revision](appendix-a-glossary.md#ext-revision), shown, and given to the child's agent, so that work goes on and nothing is thrown away. The note names the revision and `jj squash --into`. See [Conflicts](05-cascade.md#conflicts).
 34. I want grandchildren kept away from a [conflicted](appendix-a-glossary.md#conflicted) revision, so that one conflict stays one conflict.
 35. I want a [trunk](appendix-a-glossary.md#ext-trunk) that I fetched to reach idle [threads](appendix-a-glossary.md#thread) only, so that my fetch does not disturb running agents. See [Trunk](05-cascade.md#trunk).
-36. I want [`kk detach`](09-commands.md#kk-detach) to stop a thread from following its parent and keep its revisions, so that I can go a different way.
+36. I want [`kk set --base trunk`](09-commands.md#kk-set) to stop a thread from following its parent and keep its revisions, so that I can go a different way.
 37. I want a thread with an odd history marked [`diverged`](appendix-a-glossary.md#diverged) and left alone, so that kiki never guesses what I meant.
 
 ## Letting agents work alone

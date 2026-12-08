@@ -25,7 +25,7 @@ Every command starts with [catch-up](appendix-a-glossary.md#catch-up), even one 
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Every day     | [`new`](#kk-new), [`ls`](#kk-ls), [`status`](#kk-status), [`prompt`](#kk-prompt), [`switch`](#kk-switch), [`close`](#kk-close), [`approve`](#kk-approve), [`repair`](#kk-repair)                                                           |
 | For agents    | [`done`](#kk-done), [`sync`](#kk-sync), [`wait`](#kk-wait)                                                                                                                                                                                 |
-| Thread upkeep | [`set`](#kk-set), [`detach`](#kk-detach), [`reopen`](#kk-reopen), [`restart`](#kk-restart), [`landed`](#kk-landed), [`events`](#kk-events)                                                                                                 |
+| Thread upkeep | [`set`](#kk-set), [`reopen`](#kk-reopen), [`restart`](#kk-restart), [`landed`](#kk-landed), [`events`](#kk-events)                                                                                                 |
 | Setup         | [`init`](#kk-init), [`repo`](#kk-repo), [`config`](#kk-config), [`account`](#kk-account), [`trash`](#kk-trash)                                                                                                                             |
 
 The owner chose this smaller surface in [D-0038](https://github.com/skeswa/kiki/blob/main/journal/decisions/0038-fold-the-command-surface.md). The help leaves out [`kk watch`](#kk-watch) and the [hidden commands](#hidden-commands), because kiki runs those itself.
@@ -602,16 +602,20 @@ approved; fold waiting for a safe moment of checkout
 | `--mode <mode>`           | At once                                                                                                                           |
 | `--permissions <setting>` | At the next [`kk restart`](#kk-restart), because kiki only chooses the mode a [harness](appendix-a-glossary.md#harness) starts in |
 | `--pin`, `--no-pin`       | With the next [trunk update](appendix-a-glossary.md#base-update)                                                                  |
+| `--base trunk`            | At once. It goes alone, with no other flag                                                                                        |
 
 A [child](appendix-a-glossary.md#parent-thread) can never be wider than its parent. So narrowing a parent narrows its [descendants](appendix-a-glossary.md#descendant), and widening a child past its parent is refused with code 4.
 
-## `kk detach`
+`--base trunk` makes a child stop following its parent. Its [base](appendix-a-glossary.md#base) becomes the [trunk](appendix-a-glossary.md#ext-trunk) [commit](appendix-a-glossary.md#ext-commit) it sits on, and it keeps all its [revisions](appendix-a-glossary.md#ext-revision). [Detaching](03-threads.md#detaching) says what that means for revisions that came from the parent.
 
-`kk detach <thread>` makes a [child](appendix-a-glossary.md#parent-thread) stop following its parent. Its [base](appendix-a-glossary.md#base) becomes the [trunk](appendix-a-glossary.md#ext-trunk) [commit](appendix-a-glossary.md#ext-commit) it sits on, and it keeps all its [revisions](appendix-a-glossary.md#ext-revision). [Detaching](03-threads.md#detaching) says what that means for revisions that came from the parent.
+- `trunk` is the only base it takes; any other is refused with code 2. The [roadmap](16-roadmap.md) lists moving a thread to another parent.
+- It refuses with code 4 if the thread already sits on trunk, or is in the middle of an update or a close.
 
-**Who:** [owner](appendix-a-glossary.md#owner).
-
-It refuses with code 4 if the [thread](appendix-a-glossary.md#thread) already sits on trunk, or is in the middle of an update or a close.
+```text
+$ kk set cart-tests --base trunk
+cart-tests no longer follows checkout; its base is trunk 4f1c2a90
+1 revision from checkout is now its own
+```
 
 ## `kk repair`
 

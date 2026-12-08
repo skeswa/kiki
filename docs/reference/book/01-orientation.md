@@ -112,7 +112,7 @@ Build [Stage 2](15-build-sequencing.md#stage-2-base-updates):
 - [Save](05-cascade.md#saving-before-moving) before moving and [prove](05-cascade.md#proving-nothing-was-lost) afterward. If the proof fails, keep a [recovery copy](appendix-a-glossary.md#recovery-copy) and ask.
 - Tell the [agent](appendix-a-glossary.md#ext-agent) with a [note](05-cascade.md#notes) that is safe to repeat.
 - Follow [trunk](05-cascade.md#trunk) after you fetch, unless the thread is [pinned](appendix-a-glossary.md#pinned-thread).
-- Let an agent update itself with [`kk sync`](09-commands.md#kk-sync), and let you take a thread off its parent with [`kk detach`](09-commands.md#kk-detach).
+- Let an agent update itself with [`kk sync`](09-commands.md#kk-sync), and let you take a thread off its parent with [`kk set --base trunk`](09-commands.md#kk-set).
 
 Every child may update when a turn ends, while idle, or when its agent runs [`kk sync`](09-commands.md#kk-sync). Claude Code children may also update between steps. Codex children do not (documented, not yet tested; see [Observations](15-build-sequencing.md#observations)).
 

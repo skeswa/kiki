@@ -1,4 +1,4 @@
-//! Making a child independent of its parent: `kk detach`. See
+//! Making a child independent of its parent: `kk set --base trunk`. See
 //! `docs/reference/book/03-threads.md#detaching` and
 //! `docs/reference/book/09-commands.md#kk-detach`.
 //!
@@ -24,7 +24,7 @@ use crate::operations::locks::{COMMAND_WAIT, Held};
 use crate::operations::{self, Context};
 use crate::store::{Event, Store, record_event};
 
-/// What `kk detach` did.
+/// What `kk set --base trunk` did.
 #[derive(Debug, Clone)]
 pub struct Detached {
     pub thread_id: String,
@@ -36,15 +36,15 @@ pub struct Detached {
     pub taken_over: usize,
 }
 
-/// Detaches the thread meant by `thread`, as `kk detach` does.
+/// Detaches the thread meant by `thread`, as `kk set --base trunk` does.
 pub fn detach(
     cx: &Context<'_>,
     store: &mut Store,
     cwd: &Path,
     thread: Option<&str>,
 ) -> Result<Detached, Failure> {
-    crate::caller::require_owner("kk detach")?;
-    let thread_id = which::one(store, thread, cwd, "kk detach")?;
+    crate::caller::require_owner("kk set --base")?;
+    let thread_id = which::one(store, thread, cwd, "kk set --base")?;
     detach_thread(cx, store, thread_id, None, "owner")
 }
 
@@ -85,7 +85,7 @@ fn detach_thread(
     // Under the lock, so no update or close can start in between.
     check_not_busy(store, &row)?;
 
-    let op = &crate::catchup::one_head(&repo, "kk detach")?;
+    let op = &crate::catchup::one_head(&repo, "kk set --base")?;
     let chain = chain::read_thread(cx, store.reader(), &repo.root_path, op, &thread_id)?
         .ok_or_else(|| {
             Failure::new(
@@ -153,7 +153,7 @@ fn detach_thread(
                 4,
                 "changed",
                 format!(
-                    "{} changed while kiki detached it; run kk detach again",
+                    "{0} changed while kiki detached it; run kk set {0} --base trunk again",
                     row.slug
                 ),
             ));

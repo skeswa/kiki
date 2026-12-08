@@ -342,7 +342,7 @@ A restart keeps the thread's [account](appendix-a-glossary.md#account) if that a
 
 ## Detaching
 
-[`kk detach`](09-commands.md#kk-detach) makes a child independent of its [parent](appendix-a-glossary.md#parent-thread). Its [base](appendix-a-glossary.md#base) becomes the [trunk](appendix-a-glossary.md#ext-trunk) [commit](appendix-a-glossary.md#ext-commit) beneath the whole chain, and it keeps all its [revisions](appendix-a-glossary.md#ext-revision). No files change.
+[`kk set <thread> --base trunk`](09-commands.md#kk-set) makes a child independent of its [parent](appendix-a-glossary.md#parent-thread). Its [base](appendix-a-glossary.md#base) becomes the [trunk](appendix-a-glossary.md#ext-trunk) [commit](appendix-a-glossary.md#ext-commit) beneath the whole chain, and it keeps all its [revisions](appendix-a-glossary.md#ext-revision). No files change.
 
 The chain now includes revisions that the old parent also has. The row records `detached_from` and `detached_at_commit`, so those do not count as foreign. Say `ui` is detached from `api`, which has `r1` and `r2`. Now `ui` owns `r1`, `r2`, and its own `u1`. If `api` amends `r1`, [jj](appendix-a-glossary.md#ext-jj) rewrites `ui` too, and `ui` gets an ordinary [rewritten update](05-cascade.md#two-shapes-of-update). If `api` [lands](appendix-a-glossary.md#land), kiki sees that `ui`'s chain [has landed up to `r2`](07-publishing.md#noticing-a-landing) and moves only `u1`.
 

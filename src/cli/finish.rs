@@ -1,4 +1,4 @@
-//! `kk done`, `kk sync`, and `kk detach`: finishing work, and how a thread
+//! `kk done`, `kk sync`, and `kk set --base`: finishing work, and how a thread
 //! follows its base. The rules are in `docs/reference/book/09-commands.md`.
 
 use serde_json::{Value, json};
@@ -117,10 +117,20 @@ pub(crate) fn sync(outside: &Outside, thread: Option<&str>) -> Result<Output, Fa
     Ok(Output { json, text })
 }
 
-/// `kk detach <thread>`: the thread stops following its parent.
-pub(crate) fn detach(outside: &Outside, thread: Option<&str>) -> Result<Output, Failure> {
+/// `kk set <thread> --base trunk`: the thread stops following its parent.
+///
+/// `trunk` is the only base a thread can move to in v1
+/// (`docs/reference/book/16-roadmap.md` lists moving to another parent).
+pub(crate) fn detach(outside: &Outside, thread: &str, base: &str) -> Result<Output, Failure> {
+    if base != "trunk" {
+        return Err(Failure::new(
+            2,
+            "bad_base",
+            format!("a thread can only move to trunk, not to {base}; use --base trunk"),
+        ));
+    }
     let Started { cx, mut store, cwd } = begin(outside)?;
-    let detached = detach::detach(&cx, &mut store, &cwd, thread)?;
+    let detached = detach::detach(&cx, &mut store, &cwd, Some(thread))?;
     let (_, view) = one_view(&cx, store.reader(), &detached.thread_id)?;
     let mut json = view.shape();
     json["detached_from"] = json!(detached.from);
