@@ -330,6 +330,14 @@ fn attention_line(item: &Item, now: i64) -> AttentionModel {
             "conflict",
             "enter: show",
         ),
+        ("base_change_undone", _) => (
+            "·",
+            about.map_or("base change undone".to_string(), |file| {
+                format!("base change undone in {file}")
+            }),
+            "undone",
+            "enter: show",
+        ),
         ("recovery", _) => ("!", "recovery".to_string(), "recovery", "f: repair"),
         ("diverged", _) => ("!", "diverged".to_string(), "diverged", "f: repair"),
         ("gate_failed", _) => ("◐", "checks failed".to_string(), "checks", "p: prompt"),

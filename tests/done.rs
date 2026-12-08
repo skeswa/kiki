@@ -390,14 +390,15 @@ fn a_crash_before_the_commit_leaves_the_edit_for_another_run() {
 }
 
 /// `tests` on A1 in `auth`, moved by a real update onto A2, which changed
-/// `f.txt` from "one" to "two". Returns the home, `tests`, and the update.
-fn moved_by_an_update() -> (Home, Thread, String) {
+/// `f.txt` from `old` to `new`. Returns the home, the repo, `tests`, and
+/// the update.
+fn moved_from_to(old: &str, new: &str) -> (Home, PathBuf, Thread, String) {
     let (home, repo, repo_id, auth) = setup();
-    write(&auth, "f.txt", "one\n");
+    write(&auth, "f.txt", old);
     home.jj(&auth.workspace, &["commit", "-m", "A1"]);
     let a1 = home.commit(&auth.workspace, "@-");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
-    write(&auth, "f.txt", "two\n");
+    write(&auth, "f.txt", new);
     home.jj(&auth.workspace, &["commit", "-m", "A2"]);
     let a2 = home.commit(&auth.workspace, "@-");
     let moved = home.drive(&["update", "tests", &a2]);
@@ -412,14 +413,26 @@ fn moved_by_an_update() -> (Home, Thread, String) {
         "{moved}"
     );
     let update_id = moved["update_id"].as_str().unwrap().to_string();
-    (home, tests, update_id)
+    (home, repo, tests, update_id)
 }
 
-/// Provisional rule for issue #3: a child's edit that puts back the old
-/// base's version of a file its last update brought is refused once.
+/// Five lines, and the same with a line that the base update adds.
+const BEFORE: &str = "alpha\nbeta\ngamma\ndelta\nepsilon\n";
+const AFTER: &str = "alpha\nfrom the base\nbeta\ngamma\ndelta\nepsilon\n";
+
+/// The attention items of the repo, from `kk status` outside any thread.
+fn attention(home: &Home, repo: &Path) -> Vec<serde_json::Value> {
+    let status = home.kk_in(repo, &["status", "--json"]);
+    status.expect_ok();
+    status.json()["attention"].as_array().unwrap().clone()
+}
+
+/// D-0032: an edit that puts back the old base's version of a file that
+/// the last update changed is refused once. The second `kk done` goes
+/// ahead, records a soft event, and the attention list shows it.
 #[test]
-fn an_edit_that_undoes_the_last_update_is_refused_once() {
-    let (home, tests, update_id) = moved_by_an_update();
+fn an_edit_that_undoes_the_last_update_is_refused_once_then_listed() {
+    let (home, repo, tests, update_id) = moved_from_to("one\n", "two\n");
     // An editor that still held the old file saves it again.
     write(&tests, "f.txt", "one\n");
 
@@ -431,15 +444,75 @@ fn an_edit_that_undoes_the_last_update_is_refused_once() {
         "SELECT kind, cause FROM notes WHERE cause = '{cause}'"
     ));
     assert_eq!(notes, [json!({ "kind": "update", "cause": cause })]);
+    assert!(home.events_of("base_change_undone").is_empty());
+
     // Once is enough: the agent may mean it.
     home.kk_in(&tests.workspace, &["done", "-m", "Put it back"])
         .expect_ok();
     assert_eq!(description(&home, &tests.workspace, "@-"), "Put it back");
+    let events = home.events_of("base_change_undone");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["level"], "soft");
+    assert_eq!(events[0]["thread_id"], json!(tests.id));
+    let detail: serde_json::Value =
+        serde_json::from_str(events[0]["detail"].as_str().unwrap()).unwrap();
+    assert_eq!(detail["update_id"], json!(update_id));
+    assert_eq!(detail["files"], json!(["f.txt"]));
+
+    let items = attention(&home, &repo);
+    let undone: Vec<_> = items
+        .iter()
+        .filter(|item| item["kind"] == "base_change_undone")
+        .collect();
+    assert_eq!(undone.len(), 1, "{items:?}");
+    assert_eq!(undone[0]["thread"], "tests");
+    assert_eq!(undone[0]["about"], "f.txt");
+    assert_eq!(
+        undone[0]["detail"],
+        "base change undone on purpose in f.txt"
+    );
+}
+
+/// The probe's failing case (observation 4): a shell command rewrites the
+/// whole file from the agent's memory. The agent's own edit is in it, but
+/// the line the base update added is not. The file equals neither base,
+/// so only a line-by-line check sees it.
+#[test]
+fn a_rewrite_that_keeps_the_agents_edit_but_drops_the_bases_line_is_refused() {
+    let (home, _, tests, _) = moved_from_to(BEFORE, AFTER);
+    write(&tests, "f.txt", &format!("{BEFORE}from the agent\n"));
+
+    let run = home.kk_in(&tests.workspace, &["done", "-m", "Add a line", "--json"]);
+    run.expect_code(4);
+    assert_eq!(run.json()["error"]["reason"], "undoes_update");
+    assert!(
+        run.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("f.txt"),
+        "{}",
+        run.stdout
+    );
+}
+
+/// Changing the base's new line on purpose is the agent's own work, not
+/// an undo, even though the added line is gone.
+#[test]
+fn an_edit_of_the_bases_new_line_is_not_an_undo() {
+    let (home, _, tests, _) = moved_from_to(BEFORE, AFTER);
+    write(
+        &tests,
+        "f.txt",
+        "alpha\nfrom the base, improved\nbeta\ngamma\ndelta\nepsilon\n",
+    );
+    home.kk_in(&tests.workspace, &["done", "-m", "Improve it"])
+        .expect_ok();
+    assert!(home.events_of("base_change_undone").is_empty());
 }
 
 #[test]
 fn an_edit_that_changes_the_file_further_is_not_an_undo() {
-    let (home, tests, _) = moved_by_an_update();
+    let (home, _, tests, _) = moved_from_to("one\n", "two\n");
     write(&tests, "f.txt", "three\n");
     home.kk_in(&tests.workspace, &["done", "-m", "Three"])
         .expect_ok();

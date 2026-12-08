@@ -336,6 +336,7 @@ During [`proposed`](appendix-a-glossary.md#proposed), `arrival` holds `target`, 
 - If you set `[done] check`, that command runs first. If it fails, nothing is committed, its output is printed, and `kk done` exits with 1.
 - It refuses with code 4 when there are no changes, and when the thread is stale, [`diverged`](appendix-a-glossary.md#diverged), or in [`recovery`](appendix-a-glossary.md#recovery). For a stale [workspace](appendix-a-glossary.md#workspace) it names [`kk sync`](#kk-sync).
 - It also refuses with code 4 while the working revision or a [revision](appendix-a-glossary.md#ext-revision) beneath it has [conflicts](appendix-a-glossary.md#ext-conflict). Editing files fixes only the working revision. `kk done` prints the command that moves the fix down.
+- It refuses once with code 4, reason `undoes_update`, when the work undoes part of the thread's last [base update](appendix-a-glossary.md#base-update). A second `kk done` goes ahead and puts a `base_change_undone` line in the attention list. [Finishing work](03-threads.md#finishing-work) has the rule.
 - If [jj](appendix-a-glossary.md#ext-jj) left a file out, because it is above jj's size limit (1 MiB by default), `kk done` finishes the rest. It names that file, which still counts as [unfinished work](appendix-a-glossary.md#unfinished-work).
 - `jj commit` works too. [Catch-up](appendix-a-glossary.md#catch-up) notices it, but `[done] check` does not run.
 

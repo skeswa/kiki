@@ -41,13 +41,14 @@ An [attention event](appendix-a-glossary.md#attention-event) is something you ma
 | [`landed`](appendix-a-glossary.md#land)           | `soft` | Work landed and its [thread](appendix-a-glossary.md#thread) was cleaned up                                                                       | Nothing                                                                                                   |
 | `children_stopped`                                | `soft` | No [helper](appendix-a-glossary.md#helper) of a [parent](appendix-a-glossary.md#parent-thread) is running or proposed any more                   | Nothing; the parent is told                                                                               |
 | `handed_off`                                      | `soft` | Kiki moved a thread to another account after a usage limit                                                                                       | Nothing                                                                                                   |
+| `base_change_undone`                              | `soft` | An [agent](appendix-a-glossary.md#ext-agent) finished work that undoes part of a [base update](appendix-a-glossary.md#base-update), on purpose   | Read the files it names. The line stays until the thread closes                                           |
 
 - A permission prompt raises `agent_blocked` only when the harness reports it. Kiki never answers the prompt.
 - A [guarded](appendix-a-glossary.md#guarded) thread is never woken for conflicts, so they wait for you.
 - Some states are only listed, such as a `stale` thread. They raise no event.
 - [At a usage limit](13-architecture/harness-adapter.md#at-a-usage-limit) says when `usage_limit` and `handed_off` are raised. While a thread waits at a limit, [Claude Code](appendix-a-glossary.md#claude-code) continues by itself after the reset.
 
-The [attention list](10-interface/spec.md#attention-list) shows an event until its cause is gone. Good news, such as `landed`, never enters that list.
+The [attention list](10-interface/spec.md#attention-list) shows an event until its cause is gone. Good news, such as `landed`, never enters that list. `base_change_undone` stays in the list while its thread is open.
 
 ## Notifications
 

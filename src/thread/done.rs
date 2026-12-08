@@ -7,7 +7,8 @@
 //!
 //! 1. Save the folder with jj (a snapshot). Refuse with exit code 4 a
 //!    stale workspace, a `diverged` thread, one in `recovery`, an empty
-//!    `@`, or a conflict anywhere in the owned chain.
+//!    `@`, or a conflict anywhere in the owned chain. Refuse once work
+//!    that undoes the last base update ([`super::undone`]).
 //! 2. Run `[done] check`, if it is set, holding no repo lock. If it fails,
 //!    nothing is committed. If files changed while it ran, stop.
 //! 3. `jj commit -m <text>`.
@@ -30,7 +31,7 @@ use crate::config;
 use crate::failure::Failure;
 use crate::operations::locks::{COMMAND_WAIT, Held, Taken};
 use crate::operations::{self, Context};
-use crate::outside::{self, OutsideError, jj};
+use crate::outside::{self, OutsideError};
 use crate::store::Store;
 
 /// What `kk done` made.
@@ -79,7 +80,7 @@ pub fn done(
     take(held.repo(&repo.repo_id, COMMAND_WAIT))?;
     let (chain, left_out) = look(cx, store, &held, &repo, &row)?;
     let head = chain.head.clone().map(|(commit, _)| commit);
-    refuse_undo_once(cx, store, &repo, &row, &chain)?;
+    let on_purpose = super::undone::refuse_once(cx, store, &repo, &row, &chain)?;
 
     // The check may run for minutes, so it never holds the repo lock
     // (`docs/reference/book/13-architecture/crates.md#locks`).
@@ -106,6 +107,9 @@ pub fn done(
     cx.stop("done.commit:after");
     let finished = read_head_parent(cx, &row.workspace, &held)?;
     drop(held);
+    if let Some(on_purpose) = &on_purpose {
+        super::undone::record(cx, store, &row, on_purpose, &finished.0)?;
+    }
 
     // The same catch-up that follows a plain `jj commit`: it moves the
     // bookmark and writes each child's waiting update.
@@ -380,115 +384,6 @@ fn read_head_parent(
             Failure::outside("jj_unreadable", "jj did not show the finished revision")
         })?;
     Ok((commit.to_string(), title.to_string()))
-}
-
-/// Refuses once when the working copy puts back what the thread's last
-/// base update replaced: a file whose bytes in `@` equal the old base's,
-/// not the new one's. An editor that still held the old file, and saved
-/// it, does this without anyone meaning to.
-///
-/// Provisional, until the owner decides issue #3: kiki says so in a note,
-/// and refuses `kk done` once for that update. A second `kk done` goes
-/// ahead, since the agent may mean it.
-fn refuse_undo_once(
-    cx: &Context<'_>,
-    store: &mut Store,
-    repo: &Repo,
-    row: &view::Row,
-    chain: &Chain,
-) -> Result<(), Failure> {
-    let Some((head, _)) = &chain.head else {
-        return Ok(());
-    };
-    let last: Option<(String, String, String, Option<String>)> = store
-        .reader()
-        .query_row(
-            "SELECT update_id, from_commit, to_commit, changed_paths FROM base_updates
-             WHERE thread_id = ?1 AND state = 'done'
-             ORDER BY ended_at DESC, created_at DESC LIMIT 1",
-            [&row.thread_id],
-            |found| Ok((found.get(0)?, found.get(1)?, found.get(2)?, found.get(3)?)),
-        )
-        .optional()
-        .map_err(db("read the last update"))?;
-    let Some((update_id, from, to, changed)) = last else {
-        return Ok(());
-    };
-    let cause = format!("undo:{update_id}");
-    let warned: bool = store
-        .reader()
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM notes
-               WHERE thread_id = ?1 AND kind = 'update' AND cause = ?2)",
-            [&row.thread_id, &cause],
-            |found| found.get(0),
-        )
-        .map_err(db("read the thread's notes"))?;
-    if warned {
-        return Ok(());
-    }
-    let undone: Vec<String> = changed_paths(changed.as_deref())
-        .into_iter()
-        .filter(|path| chain.unfinished_files.contains(path))
-        .filter(|path| {
-            let at = |commit: &str| file_bytes(cx, repo, commit, path);
-            let now = at(head);
-            now.is_some() && now == at(&from) && now != at(&to)
-        })
-        .collect();
-    if undone.is_empty() {
-        return Ok(());
-    }
-    let text = format!(
-        "{} put back what the last base update replaced, in {}: the files hold the old \
-         base's version again. If that is what you meant, run kk done again; if not, \
-         read them from {} and redo your edit.",
-        row.slug,
-        undone.join(", "),
-        chain::short(&to)
-    );
-    let now = cx.now();
-    store.write(|tx| {
-        crate::note::store(tx, &row.thread_id, "update", &cause, &text, now)?;
-        Ok(())
-    })?;
-    Err(Failure::new(4, "undoes_update", text))
-}
-
-/// The paths in `base_updates.changed_paths`: a JSON list of paths, or
-/// of objects with a `path`.
-fn changed_paths(text: Option<&str>) -> Vec<String> {
-    let Some(list) = text.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-    else {
-        return Vec::new();
-    };
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| item.as_str().or_else(|| item["path"].as_str()))
-        .map(str::to_string)
-        .collect()
-}
-
-/// A file's bytes in one commit, or `None` if it is not there.
-fn file_bytes(cx: &Context<'_>, repo: &Repo, commit: &str, path: &str) -> Option<Vec<u8>> {
-    let fileset = format!(
-        "root-file:\"{}\"",
-        path.replace('\\', "\\\\").replace('"', "\\\"")
-    );
-    let op = jj::list_op_heads(&repo.op_heads_path)
-        .ok()?
-        .into_iter()
-        .next()?;
-    cx.outside
-        .jj
-        .read_at(
-            &repo.root_path,
-            &op,
-            &["file", "show", "-r", commit, &fileset],
-        )
-        .ok()
-        .map(|output| output.stdout)
 }
 
 /// A sentence about a bookmark that someone else moved or deleted, which

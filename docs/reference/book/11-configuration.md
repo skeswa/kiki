@@ -202,6 +202,7 @@ If `rex` is not on [`PATH`](appendix-a-glossary.md#ext-environment-variable), ki
 | [`landed`](appendix-a-glossary.md#land)           | level        | `"soft"`  | Work landed and was cleaned up                                                                                                 |
 | `children_stopped`                                | level        | `"soft"`  | No [helper](appendix-a-glossary.md#helper) of a [parent](appendix-a-glossary.md#parent-thread) is running or proposed any more |
 | `handed_off`                                      | level        | `"soft"`  | Kiki moved a thread to another account after a usage limit                                                                     |
+| `base_change_undone`                              | level        | `"soft"`  | An agent finished work that undoes part of a [base update](appendix-a-glossary.md#base-update), on purpose                     |
 
 | Level    | What you get                 |
 | -------- | ---------------------------- |
@@ -326,6 +327,7 @@ usage_limit      = "loud"
 landed           = "soft"
 children_stopped = "soft"
 handed_off       = "soft"
+base_change_undone      = "soft"
 
 [paths]
 state_dir       = "~/.local/share/kiki"

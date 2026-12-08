@@ -182,6 +182,26 @@ fn thread_items(conn: &Connection, view: &View, items: &mut Vec<Item>) -> Result
             ..item("diverged", since("diverged")?)
         });
     }
+    // The agent undid part of a base update on purpose
+    // (`docs/reference/book/03-threads.md#finishing-work`). Only an open
+    // thread is in `views`, so the line leaves when the work lands and
+    // the thread closes.
+    if let Some((at, detail)) = newest(conn, "base_change_undone", Some(id))? {
+        let files: Vec<&str> = detail["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        items.push(Item {
+            detail: Some(format!(
+                "base change undone on purpose in {}",
+                files.join(", ")
+            )),
+            about: files.first().map(|file| file.to_string()),
+            ..item("base_change_undone", Some(at))
+        });
+    }
     if let Some(arrival) = crate::arrive::open_of(conn, id)? {
         match arrival.state.as_str() {
             "waiting_approval" => items.push(item("approval_wanted", since("approval_wanted")?)),

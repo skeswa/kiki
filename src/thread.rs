@@ -30,6 +30,7 @@ pub mod restart;
 pub mod rex_server;
 pub mod set;
 pub mod sync;
+pub mod undone;
 pub mod unsaved;
 pub mod view;
 pub mod wait;

@@ -70,21 +70,22 @@ The tree hides `closed` threads. Press `z` to show them, as [`kk ls --all`](../0
 
 The [attention list](../appendix-a-glossary.md#attention-list) names everything that waits for a person, newest first. Each line has a [thread](../appendix-a-glossary.md#thread), the problem in words, its age, and the key that helps.
 
-| What happened                                                                       | Shown as                           | What to do                                                     |
-| ----------------------------------------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------- |
-| The [agent](../appendix-a-glossary.md#ext-agent) crashed                            | `◐ agent crashed`                  | [`kk restart`](../09-commands.md#kk-restart)                   |
-| The Mac or [Rex](../appendix-a-glossary.md#rex) restarted                           | `· Rex restarted, 3 stopped`       | `kk restart --all`                                             |
-| Kiki's Rex server does not answer as it should                                      | `! Rex server`                     | [`kk repair`](../09-commands.md#kk-repair)                     |
-| An operation cannot be finished or undone                                           | `! stuck operation`                | `kk repair`                                                    |
-| A trashed folder changed after [cleanup](../appendix-a-glossary.md#cleanup)         | `! late edit in trash`             | [`kk trash restore`](../09-commands.md#kk-trash)               |
-| The agent waits on a permission [prompt](../appendix-a-glossary.md#ext-prompt)      | `◐ waiting on a permission prompt` | Answer it in [Rex.app](../appendix-a-glossary.md#rex-app)      |
-| The agent gave up, or a [wake](../appendix-a-glossary.md#wake) failed every attempt | `◐ could not continue`             | [`kk prompt`](../09-commands.md#kk-prompt)                     |
-| An update left a [conflict](../appendix-a-glossary.md#ext-conflict)                 | `✗ conflict in <file>`             | Wait for its agent, or help in Rex.app with `jj squash --into` |
-| An update could not prove every edit was kept                                       | `! recovery`                       | `kk repair`                                                    |
-| The thread's history has an odd shape                                               | `! diverged`                       | `kk repair`                                                    |
-| A [check](../appendix-a-glossary.md#check) failed for the last time                 | `◐ checks failed`                  | Read the output, then `kk prompt`                              |
-| Work waits for you                                                                  | `⇡ approval wanted`                | See [Approvals](#approvals)                                    |
-| The disk is low                                                                     | `! trash 14 GB`                    | `kk trash empty`                                               |
+| What happened                                                                            | Shown as                           | What to do                                                     |
+| ---------------------------------------------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------- |
+| The [agent](../appendix-a-glossary.md#ext-agent) crashed                                 | `◐ agent crashed`                  | [`kk restart`](../09-commands.md#kk-restart)                   |
+| The Mac or [Rex](../appendix-a-glossary.md#rex) restarted                                | `· Rex restarted, 3 stopped`       | `kk restart --all`                                             |
+| Kiki's Rex server does not answer as it should                                           | `! Rex server`                     | [`kk repair`](../09-commands.md#kk-repair)                     |
+| An operation cannot be finished or undone                                                | `! stuck operation`                | `kk repair`                                                    |
+| A trashed folder changed after [cleanup](../appendix-a-glossary.md#cleanup)              | `! late edit in trash`             | [`kk trash restore`](../09-commands.md#kk-trash)               |
+| The agent waits on a permission [prompt](../appendix-a-glossary.md#ext-prompt)           | `◐ waiting on a permission prompt` | Answer it in [Rex.app](../appendix-a-glossary.md#rex-app)      |
+| The agent gave up, or a [wake](../appendix-a-glossary.md#wake) failed every attempt      | `◐ could not continue`             | [`kk prompt`](../09-commands.md#kk-prompt)                     |
+| An update left a [conflict](../appendix-a-glossary.md#ext-conflict)                      | `✗ conflict in <file>`             | Wait for its agent, or help in Rex.app with `jj squash --into` |
+| An agent undid part of a [base update](../appendix-a-glossary.md#base-update) on purpose | `· base change undone in <file>`   | Read the file, or ask the agent with `kk prompt`               |
+| An update could not prove every edit was kept                                            | `! recovery`                       | `kk repair`                                                    |
+| The thread's history has an odd shape                                                    | `! diverged`                       | `kk repair`                                                    |
+| A [check](../appendix-a-glossary.md#check) failed for the last time                      | `◐ checks failed`                  | Read the output, then `kk prompt`                              |
+| Work waits for you                                                                       | `⇡ approval wanted`                | See [Approvals](#approvals)                                    |
+| The disk is low                                                                          | `! trash 14 GB`                    | `kk trash empty`                                               |
 
 A line leaves the list when its cause is gone. There is no "mark as read", so the list always equals what is true now. Good news, such as a [landed](../appendix-a-glossary.md#land) thread, goes to [notifications](../12-observability.md#notifications) and to [`kk events`](../09-commands.md#kk-events).
 

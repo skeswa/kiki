@@ -219,6 +219,16 @@ At session start, the [agent](appendix-a-glossary.md#ext-agent) gets a few hundr
 
 If kiki is killed after step 3, the next [catch-up](appendix-a-glossary.md#catch-up) moves the bookmark and queues the updates. A plain `jj commit` works too. Catch-up sees it the same way, but no `[done]` check runs.
 
+**When work undoes a base update.** An agent can lose the lines that a [base update](appendix-a-glossary.md#base-update) brought in. An editor may save an old copy of a file. A [shell](appendix-a-glossary.md#ext-shell) command may rewrite a whole file from memory, with the agent's own edit but without the base's new line. [Observation 4](15-build-sequencing.md#observations) saw the second one. So before step 2, `kk done` compares each file that the thread's last update changed, line by line. It looks at each place where the update changed lines. That place counts as undone when all three hold:
+
+- a line that the update added is missing from `@`,
+- the agent's own work did not change that place, and
+- the lines that the update removed are back.
+
+Example: the update turned `one` into `two`. An `@` that says `one` again undoes it. An `@` that says `three` does not, because the agent changed that place itself.
+
+The first time, `kk done` leaves a [note](appendix-a-glossary.md#note) that names the files and refuses with code 4, reason `undoes_update`. A second `kk done` for the same update goes ahead, since the agent may mean it. It records a soft `base_change_undone` [attention event](12-observability.md#attention-events), "base change undone on purpose in `<files>`". The [attention list](10-interface/spec.md#attention-list) shows it while the thread is open. [D-0032](https://github.com/skeswa/kiki/blob/main/journal/decisions/0032-find-undone-base-updates-by-lines.md) records why.
+
 **When a turn ends.** Suppose there is [unfinished work](appendix-a-glossary.md#unfinished-work), and the thread is a [helper](appendix-a-glossary.md#helper), has children, or was asked to [arrive](appendix-a-glossary.md#arrive). The `Stop` [hook](appendix-a-glossary.md#ext-hook) then continues the turn with one [note](appendix-a-glossary.md#note). It asks the agent to finish, or to say why not. Kiki asks at most `[done] ask_attempts` times per [prompt](appendix-a-glossary.md#ext-prompt) (default 1). Then it lets the agent stop. The thread shows `unfinished, 3 files` after that, or when `[done] ask_timeout` (default `10m`) has passed. Continuing a turn this way is documented, not yet tested; see [Observations](15-build-sequencing.md#observations).
 
 **[Codex](appendix-a-glossary.md#codex).** `jj commit` failed inside Codex's `workspace-write` [sandbox](appendix-a-glossary.md#ext-sandbox) in every [colocated](appendix-a-glossary.md#ext-colocated-repository) repo tried (measured 2026-11-30). Every `kk` command there also needs to write kiki's [database](appendix-a-glossary.md#ext-sqlite) and [locks](appendix-a-glossary.md#thread-lock). Kiki will try these in order, and [observation 8](15-build-sequencing.md#observations) decides for all agent commands:
