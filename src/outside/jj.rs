@@ -3,8 +3,10 @@
 //! Kiki uses the `jj` you installed instead of linking jj's code, so it
 //! works with your version (`docs/reference/book/13-architecture/crates.md#stack`).
 
+use std::collections::HashMap;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use super::{OutsideError, ProgramCall, ProgramOutput, run_program};
 
@@ -38,12 +40,23 @@ pub trait Jj: Send + Sync {
 /// The `jj` program.
 pub struct JjCli {
     program: PathBuf,
+    /// Each successful [`Jj::read_at`] answer, by folder, operation, and
+    /// arguments, for the rest of this run. See [`JjCli::read_at`].
+    reads: Mutex<HashMap<ReadKey, ProgramOutput>>,
 }
+
+/// The most answers a [`JjCli`] keeps. One command makes far fewer reads.
+const MAX_READS: usize = 256;
+
+/// What a [`Jj::read_at`] answer depends on: the folder, which names the
+/// workspace that `@` means, the operation, and the arguments.
+type ReadKey = (PathBuf, String, Vec<String>);
 
 impl JjCli {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         JjCli {
             program: program.into(),
+            reads: Mutex::new(HashMap::new()),
         }
     }
 
@@ -82,13 +95,40 @@ impl Jj for JjCli {
         )
     }
 
+    /// Asks jj once for each question. An operation never changes, and
+    /// the read ignores the files on disk, so the same read gives the same
+    /// answer for as long as the operation exists. Like a page of a printed
+    /// book, it can be looked up once and remembered. A failure is not
+    /// kept, so the next try asks jj again.
     fn read_at(&self, dir: &Path, op: &str, args: &[&str]) -> Result<ProgramOutput, OutsideError> {
-        self.call(
+        let key: ReadKey = (
+            dir.to_path_buf(),
+            op.to_string(),
+            args.iter().map(|arg| arg.to_string()).collect(),
+        );
+        if let Some(known) = self
+            .reads
+            .lock()
+            .ok()
+            .and_then(|reads| reads.get(&key).cloned())
+        {
+            return Ok(known);
+        }
+        let output = self.call(
             dir,
             &[format!("--at-op={op}"), "--ignore-working-copy".to_string()],
             args,
             &[],
-        )
+        )?;
+        if let Ok(mut reads) = self.reads.lock() {
+            // `kk watch` runs for hours and reads at each new operation, so
+            // it starts over now and then instead of keeping every answer.
+            if reads.len() >= MAX_READS {
+                reads.clear();
+            }
+            reads.insert(key, output.clone());
+        }
+        Ok(output)
     }
 }
 
