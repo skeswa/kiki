@@ -249,10 +249,25 @@ impl Step for Swap {
         };
 
         let mut first = true;
+        // Folders in the thread's folder that the copy has as something
+        // else. Trading one away would carry off every file inside it that
+        // jj does not track, such as an ignored `.env`, and an update must
+        // never move those (`02-invariants.md#the-one-limit`). jj 0.46.0
+        // leaves such a folder alone in the copy too, so this is a second
+        // guard. A folder kept here sends the update to recovery.
+        let mut kept: Vec<String> = Vec::new();
         for path in &changed {
+            if kept.iter().any(|folder| path.starts_with(&format!("{folder}/"))) {
+                continue;
+            }
             let wanted: Entry =
                 serde_json::from_value(written["files"][path].clone()).unwrap_or(Entry::Missing);
-            if entry(&live.join(path))? == wanted {
+            let here = entry(&live.join(path))?;
+            if here == wanted {
+                continue;
+            }
+            if here == Entry::Folder {
+                kept.push(path.clone());
                 continue;
             }
             exchange(cx.outside.files.as_ref(), &live, &moving, path)?;
@@ -268,7 +283,8 @@ impl Step for Swap {
                 .exchange(&ours, &theirs)
                 .map_err(|error| save_failed(&ours, error))?;
         }
-        Ok(json!({ "swapped": true, "changed": changed }))
+        write_json(&plan.recovery.join("kept.json"), &json!(kept))?;
+        Ok(json!({ "swapped": true, "changed": changed, "kept": kept }))
     }
 
     /// Always runs again: it skips what is already done.

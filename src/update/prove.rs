@@ -164,6 +164,14 @@ impl Step for Prove {
                 }));
             }
         }
+        if let Some(kept) = super::read_json(&plan.recovery.join("kept.json")) {
+            for path in list(&kept) {
+                failures.push(json!({
+                    "path": path,
+                    "why": "a folder here holds files jj does not track, and the new base has something else; kiki left the folder in place",
+                }));
+            }
+        }
         if swap {
             let moving = plan.moving();
             for path in &changed {

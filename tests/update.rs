@@ -432,6 +432,83 @@ fn a_byte_changed_after_the_move_means_recovery_with_the_copy_kept() {
     assert_eq!(sent["sound"], true);
 }
 
+/// The new base turns folder `cfg/` into a file `cfg`, while the thread's
+/// `cfg/` also holds an ignored `.env`. Trading the whole folder away
+/// would carry the `.env` out of the folder, and an update must never
+/// move it (`docs/reference/book/02-invariants.md#the-one-limit`). Returns
+/// the home, the thread, and what `kk-test drive update` printed.
+///
+/// With `copy_has_a_file`, a program replaces the copy's `cfg/` with a
+/// file right after jj moves it, as a jj that does not leave the folder
+/// alone would.
+fn folder_becomes_a_file(copy_has_a_file: bool) -> (Home, Thread, Value) {
+    let (home, repo, auth, tests) = base_world();
+    write(&auth.workspace, "cfg/a.txt", b"a\n");
+    home.jj(&auth.workspace, &["commit", "-m", "A2"]);
+    let (a2, a2_change) = ids(&home, &repo, "description(substring:A2)");
+    home.jj(&tests.workspace, &["rebase", "-b", "@", "-d", &a2]);
+    home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET synced_base = ?1, base_change = ?2 WHERE thread_id = ?3",
+            [&a2, &a2_change, &tests.id],
+        )
+        .unwrap();
+    });
+    write(&tests.workspace, "cfg/.env", b"SECRET=tests\n");
+    std::fs::remove_dir_all(auth.workspace.join("cfg")).unwrap();
+    write(&auth.workspace, "cfg", b"now a file\n");
+    home.jj(&auth.workspace, &["commit", "-m", "A3"]);
+    let (a3, _) = ids(&home, &repo, "description(substring:A3)");
+    if copy_has_a_file {
+        let copies = home.path().join(".local/share/kiki/recovery");
+        let script = format!(
+            "for c in '{}'/*/move/cfg; do rm -rf \"$c\"; printf 'now a file\\n' > \"$c\"; done",
+            copies.display()
+        );
+        home.jj_fault(
+            "file",
+            json!({"match": ["rebase"], "action": "run", "when": "after",
+                   "argv": ["/bin/sh", "-c", script]}),
+        );
+    }
+
+    let run = home.drive(&["update", "tests", &a3]);
+    run.expect_ok();
+    assert_eq!(
+        std::fs::read(tests.workspace.join("cfg/.env")).unwrap(),
+        b"SECRET=tests\n"
+    );
+    (home, tests, run.json())
+}
+
+/// jj 0.46.0 leaves such a folder as it is, in the copy too, so the swap
+/// leaves it in place, and the note says so.
+#[test]
+fn a_folder_with_ignored_files_that_becomes_a_file_stays_in_place() {
+    let (_home, _tests, answer) = folder_becomes_a_file(false);
+    assert_eq!(answer["state"], "done", "{answer}");
+    assert_eq!(answer["skipped"], json!(["cfg"]), "{answer}");
+    let note = answer["note"]["text"].as_str().unwrap();
+    assert!(note.contains("jj left these files as this folder had them"), "{note}");
+}
+
+/// If the copy has a file there anyway, the swap still leaves the folder,
+/// and the update needs a repair.
+#[test]
+fn a_folder_the_copy_turned_into_a_file_stays_and_means_recovery() {
+    let (_home, _tests, answer) = folder_becomes_a_file(true);
+    assert_eq!(answer["state"], "recovery", "{answer}");
+    let proof = read_json(&PathBuf::from(answer["recovery_path"].as_str().unwrap()).join("proof.json"));
+    assert!(
+        proof["failures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|failure| failure["path"] == "cfg"),
+        "{proof}"
+    );
+}
+
 #[test]
 fn a_write_during_the_jj_call_keeps_both_versions_and_means_recovery() {
     let w = moving_world();
