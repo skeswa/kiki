@@ -14,7 +14,7 @@ flowchart LR
     E -- no --> G[Stop: recovery]
 ```
 
-Nothing here is built. What this page says about [harnesses](appendix-a-glossary.md#harness) comes from reading their documentation. [What is not proven yet](#what-is-not-proven-yet) lists those claims. [D-0021](https://github.com/skeswa/kiki/blob/main/journal/decisions/0021-follow-finished-revisions.md), [D-0022](https://github.com/skeswa/kiki/blob/main/journal/decisions/0022-deliver-repeatable-notes.md), [D-0031](https://github.com/skeswa/kiki/blob/main/journal/decisions/0031-move-files-by-swapping-a-clone.md), and [D-0032](https://github.com/skeswa/kiki/blob/main/journal/decisions/0032-catch-edits-that-undo-a-base-update.md) record the choices.
+Nothing here is built. What this page says about [harnesses](appendix-a-glossary.md#harness) comes from reading their documentation. [What is not proven yet](#what-is-not-proven-yet) lists those claims. [D-0021](https://github.com/skeswa/kiki/blob/main/journal/decisions/0021-follow-finished-revisions.md), [D-0022](https://github.com/skeswa/kiki/blob/main/journal/decisions/0022-deliver-repeatable-notes.md), [D-0031](https://github.com/skeswa/kiki/blob/main/journal/decisions/0031-move-files-by-swapping-a-clone.md), [D-0032](https://github.com/skeswa/kiki/blob/main/journal/decisions/0032-catch-edits-that-undo-a-base-update.md), and [D-0033](https://github.com/skeswa/kiki/blob/main/journal/decisions/0033-give-lost-notes-at-stop.md) record the choices.
 
 ## What starts an update
 
@@ -293,7 +293,14 @@ Kiki stores the note in the same [transaction](appendix-a-glossary.md#ext-transa
 | At `Stop`, or while idle               | With the next [prompt](appendix-a-glossary.md#ext-prompt)                      |
 | No harness was running                 | At [session](appendix-a-glossary.md#ext-session) start                         |
 
-A note that waits goes out with the first hook that can carry text, whichever comes first. At `Stop`, adding text would [continue the turn](https://code.claude.com/docs/en/hooks#stop-decision-control), so kiki does it only for conflicts (documented, not yet tested; see [Observations](15-build-sequencing.md#observations)).
+A note that waits goes out with the first hook that can carry text, whichever comes first. At `Stop`, adding text would [continue the turn](https://code.claude.com/docs/en/hooks#stop-decision-control). So kiki does it only in two cases (documented, not yet tested; see [Observations](15-build-sequencing.md#observations)):
+
+- **A conflict**, as [Conflicts](#conflicts) says.
+- **A lost note.** The note was waiting before this `Stop` and never reached the agent: no hook took it, or a hook took it and died before printing it. [Observation 3](15-build-sequencing.md#results-so-far) showed that without this, the agent ends its turn with an old answer.
+
+A note made by an update at this same `Stop` is not lost. It waits for the next [prompt](appendix-a-glossary.md#ext-prompt).
+
+Kiki continues a turn for a lost note at most once for each `Stop`, as [D-0033](https://github.com/skeswa/kiki/blob/main/journal/decisions/0033-give-lost-notes-at-stop.md) decided. The `Stop` input's `stop_hook_active` field says that the turn was already continued. If the agent stops again and the note still shows as not seen, kiki stops trying. It marks the note undelivered and raises the loud event [`delivery_failed`](12-observability.md#attention-events).
 
 Kiki counts a note as seen when a later hook from the same session shows that the agent went on. Until then it repeats the note at each chance, up to [`[deliver] attempts = 3`](11-configuration.md#notes-and-wakes) times. After that you get a notification, and [`kk status`](09-commands.md#kk-status) still shows the note. A new session, such as one after `/clear`, gets an unseen note again.
 
