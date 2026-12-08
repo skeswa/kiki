@@ -29,6 +29,16 @@ use crate::store::{Event, new_id, record_event};
 /// message is cut, and the note says so.
 const MESSAGE_LIMIT: usize = 4000;
 
+/// A child's slug and maker, its parent, its finished tip, and its last
+/// message.
+type ChildRow = (
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
 /// Called in the transaction that ends a child's turn: stores the child's
 /// result for its parent, and, for a helper, wakes the parent if no other
 /// helper still runs or is proposed. A thread with no parent thread does
@@ -40,13 +50,7 @@ pub fn turn_ended(
     outcome: &str,
     now: i64,
 ) -> Result<(), Failure> {
-    let found: Option<(
-        String,
-        Option<String>,
-        String,
-        Option<String>,
-        Option<String>,
-    )> = tx
+    let found: Option<ChildRow> = tx
         .query_row(
             "SELECT t.slug, t.created_by, p.thread_id, t.tip_commit,
                     json_extract(t.result, '$.last_message')
