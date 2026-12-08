@@ -418,6 +418,11 @@ pub(crate) fn status(
     let tip_above = view.chain.as_ref().is_some_and(|chain| chain.tip_above);
     shape["tip_above"] = json!(tip_above);
     shape["problems"] = json!(problems(&cx, &store, &repo, &row.thread_id)?);
+    // Why automatic cleanup has not put the thread away, when the owner
+    // may need to act, such as on an unsaved file (`crate::cleanup::automatic`).
+    let cleanup_waits =
+        crate::store::meta(conn, &crate::cleanup::automatic::waits_key(&row.thread_id))?;
+    shape["cleanup_waits"] = json!(cleanup_waits);
     shape["events"] = json!(events);
 
     let mut states = vec![row.lifecycle.clone()];
@@ -476,6 +481,9 @@ pub(crate) fn status(
     }
     if !row.unsaved.is_empty() {
         lines.push(format!("  unsaved   {}", row.unsaved.join(", ")));
+    }
+    if let Some(why) = &cleanup_waits {
+        lines.push(format!("  cleanup   waits: {why}"));
     }
     lines.push(format!(
         "  agent     {}, {}, {}",

@@ -48,6 +48,7 @@ use crate::operations::{self, Context, Mode, OperationKind, OperationRow, Outcom
 use crate::store::{Event, Store, record_event};
 use crate::thread::{ending, unsaved};
 
+pub mod automatic;
 pub mod restore;
 pub mod trash;
 
@@ -283,14 +284,57 @@ impl OperationKind for Cleanup {
                     }),
                 },
             )?;
+            // Good news for the owner, as a soft notification: work landed
+            // and its thread is put away (`12-observability.md`).
+            let landed: bool = tx
+                .query_row(
+                    "SELECT arrived_how = 'landed' FROM threads WHERE thread_id = ?1",
+                    [&op.thread_id],
+                    |row| Ok(row.get::<_, Option<bool>>(0)?.unwrap_or(false)),
+                )
+                .map_err(db("read how the thread arrived"))?;
+            if landed && op.plan["from"] == "arrived" {
+                record_event(
+                    tx,
+                    &Event {
+                        at: now,
+                        repo_id: Some(&op.repo_id),
+                        thread_id: Some(&op.thread_id),
+                        actor: &op.actor,
+                        kind: "landed",
+                        level: "soft",
+                        detail: json!({
+                            "operation_id": op.operation_id,
+                            "tip": op.plan["tip"],
+                            "trash_path": op.plan["trash_path"],
+                        }),
+                    },
+                )?;
+            }
         }
         Ok(())
     }
 
     /// Cleanup stopped before the folder moved, so the thread goes back to
-    /// where it was, usually `active`.
+    /// where it was, usually `active`. A late edit is new work, so an
+    /// `arrived` thread goes back to `active` then
+    /// (`03-threads.md#cleanup-and-trash`). Any other stop, such as a crash,
+    /// leaves it `arrived`, and the cleanup can run again.
     fn undone(&self, tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failure> {
-        let from = op.plan["from"].as_str().unwrap_or("active");
+        let error: Option<String> = tx
+            .query_row(
+                "SELECT error FROM operations WHERE operation_id = ?1",
+                [&op.operation_id],
+                |row| row.get(0),
+            )
+            .map_err(db("read the operation's error"))?;
+        let late_edit = error
+            .as_deref()
+            .is_some_and(|error| error.contains("late edit"));
+        let from = match op.plan["from"].as_str().unwrap_or("active") {
+            "arrived" if late_edit => "active",
+            from => from,
+        };
         let changed = tx
             .execute(
                 // Work that came back after it arrived did not arrive,
@@ -303,13 +347,6 @@ impl OperationKind for Cleanup {
             )
             .map_err(db("reopen a thread"))?;
         if changed == 1 {
-            let error: Option<String> = tx
-                .query_row(
-                    "SELECT error FROM operations WHERE operation_id = ?1",
-                    [&op.operation_id],
-                    |row| row.get(0),
-                )
-                .map_err(db("read the operation's error"))?;
             record_event(
                 tx,
                 &Event {
