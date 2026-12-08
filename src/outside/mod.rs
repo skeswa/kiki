@@ -25,6 +25,7 @@
 //! | `Clock`     | [`SystemClock`]              | a clock that reads a file the test writes          |
 //! | `Notifier`  | macOS, or your command       | a macOS fake that records; your command as is      |
 //! | `Starter`   | [`StartWatcher`]             | the same, but only in tests that ask for a watcher |
+//! | `Screen`    | [`TerminalScreen`]           | a screen in memory that types a test's keys        |
 //!
 //! So a fast test drives the real adapters, and only the far end is fake.
 //!
@@ -48,6 +49,7 @@ pub mod jj;
 pub mod notifier;
 pub mod processes;
 pub mod rex;
+pub mod screen;
 pub mod stops;
 pub mod watcher;
 
@@ -61,6 +63,7 @@ pub use jj::{Jj, JjCli};
 pub use notifier::{CommandNotifier, MacNotifier, NoNotifier, Notification, Notifier, NotifyLevel};
 pub use processes::{Liveness, OsProcesses, ProcessId, Processes};
 pub use rex::{Rex, RexCli, RexConnection, RexError};
+pub use screen::{Screen, TerminalScreen};
 pub use stops::{NoStops, StopPoints};
 pub use watcher::{StartWatcher, Starter};
 
@@ -80,6 +83,8 @@ pub struct Outside {
     pub watcher: Box<dyn Starter>,
     /// Places where the test program may kill itself, for crash tests.
     pub stops: Box<dyn StopPoints>,
+    /// The terminal the TUI draws on.
+    pub screen: Box<dyn Screen>,
 }
 
 impl Outside {
@@ -100,6 +105,7 @@ impl Outside {
             notifier: Box::new(MacNotifier),
             watcher: Box::new(StartWatcher),
             stops: Box::new(NoStops),
+            screen: Box::new(TerminalScreen),
         }
     }
 

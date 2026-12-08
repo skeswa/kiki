@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+pub mod screen;
+
 use super::processes::{Lookup, ProcessId, Signal, Signalled};
 use super::{
     ClaudeCode, Clock, Codex, GhCli, JjCli, Notification, Notifier, NotifyLevel, OsProcesses,
@@ -139,6 +141,11 @@ impl Layout {
         self.root.join("waits")
     }
 
+    /// The scripted screen's files. See [`screen`].
+    pub fn screen(&self) -> PathBuf {
+        self.root.join("screen")
+    }
+
     /// The fake clock's time.
     pub fn now_ms(&self) -> i64 {
         std::fs::read_to_string(self.clock())
@@ -173,6 +180,9 @@ pub fn outside(layout: &Layout) -> Outside {
             layout: layout.clone(),
         }),
         stops: Box::new(FileStops {
+            layout: layout.clone(),
+        }),
+        screen: Box::new(screen::ScriptedScreen {
             layout: layout.clone(),
         }),
     }
