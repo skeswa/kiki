@@ -196,6 +196,23 @@ impl OperationKind for Update {
                     "skipped": proof["skipped"],
                 }),
             )?;
+            // Conflicts are loud: the owner hears of them at once, even if
+            // the agent is told only later (`05-cascade.md#conflicts`).
+            if proof["conflicts"]
+                .as_array()
+                .is_some_and(|conflicts| !conflicts.is_empty())
+            {
+                event(
+                    "conflicted",
+                    "loud",
+                    json!({
+                        "update_id": plan.update_id,
+                        "to": plan.to_commit,
+                        "conflicts": proof["conflicts"],
+                        "revisions": proof["conflicted_revisions"],
+                    }),
+                )?;
+            }
             // The recovery copy is kept as long as trash is
             // (`docs/reference/book/13-architecture/schema.md#trash`).
             keep_as_trash(tx, op, &plan, now)?;

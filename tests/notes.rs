@@ -237,35 +237,75 @@ fn after_three_tries_the_note_is_not_given_and_the_owner_is_told() {
     assert_eq!(json["notes_waiting"], 1);
 }
 
-#[test]
-fn an_update_at_stop_with_conflicts_continues_the_turn_with_its_note() {
-    for harness in ["claude-code", "codex"] {
-        let w = world();
-        let agent = w.home.live_agent(&w.tests, harness);
-        assert_eq!(context(&prompt(&w.home, &agent)), None);
-        w.conflicting_a2();
+/// An update at `Stop` leaves a conflict in an autonomous thread run by
+/// `harness`: the turn goes on with the note. One test for each harness,
+/// so they run in parallel.
+fn stop_with_conflicts_continues_the_turn(harness: &str) {
+    let w = world();
+    let agent = w.home.live_agent(&w.tests, harness);
+    assert_eq!(context(&prompt(&w.home, &agent)), None);
+    w.conflicting_a2();
 
-        let run = stop(&w.home, &agent, false);
-        let note = context(&run).unwrap_or_else(|| panic!("{harness}: the note"));
-        assert!(note.contains("Conflicts: a1.txt."), "{harness}: {note}");
-        let out: Value = serde_json::from_str(&run.stdout).unwrap();
-        match harness {
-            // Claude Code: text at `Stop` continues the turn.
-            "claude-code" => assert_eq!(out["hookSpecificOutput"]["hookEventName"], "Stop"),
-            // Codex: a block continues it, and the reason is the prompt.
-            _ => assert_eq!(out["decision"], "block"),
-        }
-        // Kiki recorded the turn as working before the text went out, so
-        // the agent never looks idle.
-        assert_eq!(turn(&w.home, &agent), "working", "{harness}");
-        assert_eq!(w.home.events_of("turn_continued").len(), 1, "{harness}");
-
-        // The continued turn ends again: the note was seen, nothing more
-        // is said, and kiki knows it continued the turn itself.
-        assert_eq!(context(&stop(&w.home, &agent, true)), None, "{harness}");
-        assert_eq!(w.notes()[0]["seen"], 1, "{harness}");
-        assert!(w.home.events_of("turn_continued_elsewhere").is_empty());
+    let run = stop(&w.home, &agent, false);
+    let note = context(&run).unwrap_or_else(|| panic!("{harness}: the note"));
+    assert!(note.contains("Conflicts: a1.txt."), "{harness}: {note}");
+    let out: Value = serde_json::from_str(&run.stdout).unwrap();
+    match harness {
+        // Claude Code: text at `Stop` continues the turn.
+        "claude-code" => assert_eq!(out["hookSpecificOutput"]["hookEventName"], "Stop"),
+        // Codex: a block continues it, and the reason is the prompt.
+        _ => assert_eq!(out["decision"], "block"),
     }
+    // Kiki recorded the turn as working before the text went out, so
+    // the agent never looks idle.
+    assert_eq!(turn(&w.home, &agent), "working", "{harness}");
+    assert_eq!(w.home.events_of("turn_continued").len(), 1, "{harness}");
+    // The owner hears of the conflict at once, loudly.
+    let loud = w.home.events_of("conflicted");
+    assert_eq!(loud.len(), 1, "{harness}");
+    assert_eq!(loud[0]["level"], "loud");
+
+    // The continued turn ends again: the note was seen, nothing more
+    // is said, and kiki knows it continued the turn itself.
+    assert_eq!(context(&stop(&w.home, &agent, true)), None, "{harness}");
+    assert_eq!(w.notes()[0]["seen"], 1, "{harness}");
+    assert!(w.home.events_of("turn_continued_elsewhere").is_empty());
+}
+
+#[test]
+fn an_update_at_claude_codes_stop_with_conflicts_continues_the_turn_with_its_note() {
+    stop_with_conflicts_continues_the_turn("claude-code");
+}
+
+#[test]
+fn an_update_at_codexs_stop_with_conflicts_continues_the_turn_with_its_note() {
+    stop_with_conflicts_continues_the_turn("codex");
+}
+
+#[test]
+fn a_guarded_threads_conflict_note_at_stop_waits_for_the_next_prompt() {
+    let w = world();
+    w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET mode = 'guarded' WHERE thread_id = ?1",
+            [&w.tests.id],
+        )
+        .unwrap();
+    });
+    let agent = w.home.live_agent(&w.tests, "claude-code");
+    assert_eq!(context(&prompt(&w.home, &agent)), None);
+    w.conflicting_a2();
+
+    // The update runs at `Stop` and leaves a conflict, but a guarded
+    // thread's turn is not continued (`05-cascade.md#conflicts`).
+    assert_eq!(context(&stop(&w.home, &agent, false)), None);
+    assert_eq!(turn(&w.home, &agent), "finished");
+    assert!(w.home.events_of("turn_continued").is_empty());
+    assert_eq!(w.home.base_updates(&w.tests.id)[0]["state"], "done");
+    // The owner is told now, and the agent with its next prompt.
+    assert_eq!(w.home.events_of("conflicted").len(), 1);
+    let note = context(&prompt(&w.home, &agent)).expect("the note");
+    assert!(note.contains("Conflicts: a1.txt."), "{note}");
 }
 
 #[test]

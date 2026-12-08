@@ -74,6 +74,8 @@ struct Found {
     repo_id: String,
     session_id: String,
     workspace: PathBuf,
+    /// `autonomous` or `guarded`.
+    mode: String,
     harness: HarnessKind,
     event: HookEvent,
     /// The chance this hook gives to carry notes, if any.
@@ -224,6 +226,7 @@ pub fn record(
             repo_id: live.repo_id.clone(),
             session_id: live.session_id.clone(),
             workspace: live.workspace.clone(),
+            mode: live.mode.clone(),
             harness: live.harness,
             event,
             chance,
@@ -410,7 +413,13 @@ fn give(
         .into_iter()
         .filter(|waiting| waiting.kind != ask::KIND)
         .filter(|waiting| match chance {
-            Chance::Stop => waiting.kind == "conflict" || found.missed.contains(&waiting.note_id),
+            // Only an autonomous thread's turn goes on for a conflict. A
+            // guarded thread's note waits for the next prompt
+            // (the table in `05-cascade.md#conflicts`).
+            Chance::Stop => {
+                (waiting.kind == "conflict" && found.mode == "autonomous")
+                    || found.missed.contains(&waiting.note_id)
+            }
             _ => true,
         })
         .collect();
