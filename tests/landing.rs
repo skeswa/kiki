@@ -7,7 +7,11 @@
 //! test's own `origin` so that `main@origin` (trunk) moves as a fetch
 //! would move it. Then a plain `kk ls` catches up, and the test checks
 //! what a user could see: the thread's row, its arrivals, its waiting
-//! updates, the events, and jj's history. No test runs `gh`.
+//! updates, the events, and jj's history.
+//!
+//! The GitHub lookup tests push the thread's bookmark to `origin` and
+//! write the fake `gh`'s pull requests. They check that `gh` was only
+//! asked to read, and that kiki pushed nothing.
 
 mod support;
 
@@ -270,8 +274,8 @@ fn a_squash_where_a_reviewer_changed_the_same_line_needs_kk_landed() {
         .unwrap();
     w.kk(&["ls"]).expect_ok();
 
-    // jj alone cannot see it, and the lookup is not built, so `gh` never
-    // ran: nothing was pushed, and kiki only reads jj.
+    // jj alone cannot see it. The thread has no pushed bookmark, so `gh`
+    // never ran.
     let row = w.row("auth");
     assert_eq!(row["lifecycle"], "active");
     assert_eq!(row["landing_seen"], json!(t2));
@@ -521,12 +525,235 @@ fn a_kept_and_closed_thread_is_noticed_too() {
     assert_eq!(last["landed_commit"], json!(s1));
 }
 
+/// `auth` with a bookmark and two finished revisions, as in
+/// [`two_revisions`], with its bookmark moved to A2 by catch-up. With
+/// `push`, the bookmark is pushed to `origin`, as `jj git push` would.
+fn with_bookmark(push: bool) -> (World, String, String) {
+    let w = world();
+    w.home.add_bookmark(&w.repo, &w.auth);
+    let a1 = w.home.finish(&w.auth, "a.txt", "A1");
+    let a2 = w.home.finish(&w.auth, "b.txt", "A2");
+    w.kk(&["ls"]).expect_ok();
+    assert_eq!(w.home.commit(&w.repo, "auth"), a2);
+    if push {
+        w.home.jj(&w.repo, &["git", "push", "--bookmark", "auth"]);
+        assert_eq!(w.home.commit(&w.repo, "auth@origin"), a2);
+    }
+    (w, a1, a2)
+}
+
+/// Trunk gets a squash of `auth` in which a reviewer changed the line
+/// that A1 wrote, so jj alone cannot see the landing. Returns the squash.
+fn reviewed_squash(w: &World) -> String {
+    let [s1]: [String; 1] = w
+        .land(&[(
+            "Add auth (#12)",
+            &[
+                ("a.txt", Some("A1, as reviewed\n")),
+                ("b.txt", Some("A2\n")),
+            ],
+        )])
+        .try_into()
+        .unwrap();
+    s1
+}
+
+/// Gives the fake `gh` these pull requests from `auth`, each a merged one
+/// with its head commit and merge commit.
+fn merged_prs(w: &World, prs: &[(&str, &str)]) {
+    let all: Vec<Value> = prs
+        .iter()
+        .enumerate()
+        .map(|(at, (head, merge))| {
+            json!({
+                "number": at + 1,
+                "url": format!("https://github.com/kiki-test/app/pull/{}", at + 1),
+                "state": "MERGED",
+                "headRefName": "auth",
+                "headRefOid": head,
+                "mergeCommit": { "oid": merge },
+            })
+        })
+        .collect();
+    let dir = w.home.layout().gh();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("prs.json"), serde_json::to_vec(&all).unwrap()).unwrap();
+}
+
+/// How many `jj git push` runs the shim has seen.
+fn pushes(w: &World) -> usize {
+    w.home
+        .jj_calls()
+        .iter()
+        .filter(|call| {
+            let args: Vec<&str> = call["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            args.windows(2).any(|pair| pair == ["git", "push"])
+        })
+        .count()
+}
+
+/// Checks that each `gh` call was the lookup's one read: a list of the
+/// merged pull requests from `auth`. Returns how many there were.
+fn lookups(w: &World) -> usize {
+    let calls = w.home.gh_calls();
+    for call in &calls {
+        let args: Vec<&str> = call["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            &args[..2],
+            ["pr", "list"],
+            "gh was asked to write: {args:?}"
+        );
+        assert!(
+            args.windows(2).any(|pair| pair == ["--head", "auth"]),
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2).any(|pair| pair == ["--state", "merged"]),
+            "{args:?}"
+        );
+    }
+    calls.len()
+}
+
+#[test]
+fn a_merged_pull_request_with_the_tip_as_its_head_lands_a_pushed_thread() {
+    let (w, _a1, a2) = with_bookmark(true);
+    let s1 = reviewed_squash(&w);
+    merged_prs(&w, &[(&a2, &s1)]);
+    let pushed = pushes(&w);
+    w.kk(&["ls"]).expect_ok();
+
+    assert_landed(&w, "auth", &a2, &s1, "github");
+    let noticed = w.home.events_of("landing_noticed");
+    assert_eq!(noticed.len(), 1, "{noticed:#?}");
+    let detail: Value = serde_json::from_str(noticed[0]["detail"].as_str().unwrap()).unwrap();
+    assert_eq!(detail["by"], "github");
+    // One read, and nothing written: no `gh` write and no push.
+    assert_eq!(lookups(&w), 1);
+    assert_eq!(pushes(&w), pushed);
+    w.assert_no_test_commit();
+    // Trunk did not move, so a second look asks nothing.
+    w.kk(&["ls"]).expect_ok();
+    assert_eq!(lookups(&w), 1);
+}
+
+#[test]
+fn a_bookmark_that_was_never_pushed_is_never_looked_up() {
+    let (w, _a1, a2) = with_bookmark(false);
+    let s1 = reviewed_squash(&w);
+    merged_prs(&w, &[(&a2, &s1)]);
+    w.kk(&["ls"]).expect_ok();
+    assert_eq!(w.row("auth")["lifecycle"], "active");
+    assert!(w.arrivals(&w.auth.id).is_empty());
+    assert!(w.home.gh_calls().is_empty());
+}
+
+#[test]
+fn lookup_false_turns_the_lookup_off() {
+    let (w, _a1, a2) = with_bookmark(true);
+    w.home.write_config("[github]\nlookup = false\n");
+    let s1 = reviewed_squash(&w);
+    merged_prs(&w, &[(&a2, &s1)]);
+    w.kk(&["ls"]).expect_ok();
+    let row = w.row("auth");
+    assert_eq!(row["lifecycle"], "active");
+    assert_eq!(row["landing_seen"], json!(s1));
+    assert!(w.arrivals(&w.auth.id).is_empty());
+    assert!(w.home.gh_calls().is_empty());
+}
+
+#[test]
+fn a_merged_pull_request_lands_nothing_unless_its_head_is_a_finished_revision_and_its_merge_is_on_trunk()
+ {
+    let (w, _a1, a2) = with_bookmark(true);
+    let s1 = reviewed_squash(&w);
+    // A commit that is not on trunk: one in the main folder, never pushed.
+    w.home.jj(&w.repo, &["new", "main", "-m", "Not fetched"]);
+    let elsewhere = w.home.commit(&w.repo, "@");
+    merged_prs(
+        &w,
+        &[
+            // An older copy of the branch, not a finished revision.
+            (&elsewhere, &s1),
+            // The tip, but merged where this Mac has not fetched.
+            (&a2, &elsewhere),
+            // A merge commit that jj does not know at all.
+            (&a2, "0123456789abcdef0123456789abcdef01234567"),
+        ],
+    );
+    w.kk(&["ls"]).expect_ok();
+    let row = w.row("auth");
+    assert_eq!(row["lifecycle"], "active");
+    assert_eq!(row["landing_seen"], json!(s1));
+    assert!(w.arrivals(&w.auth.id).is_empty());
+    assert_eq!(lookups(&w), 1);
+}
+
+#[test]
+fn when_gh_is_offline_the_lookup_waits_for_the_next_time_trunk_moves() {
+    let (w, _a1, a2) = with_bookmark(true);
+    let s1 = reviewed_squash(&w);
+    merged_prs(&w, &[(&a2, &s1)]);
+    let offline = w.home.layout().gh().join("offline");
+    std::fs::create_dir_all(offline.parent().unwrap()).unwrap();
+    std::fs::write(&offline, "").unwrap();
+
+    let run = w.kk(&["ls"]);
+    run.expect_ok();
+    assert!(
+        run.stderr
+            .contains("could not ask GitHub whether auth was merged"),
+        "{}",
+        run.stderr
+    );
+    let row = w.row("auth");
+    assert_eq!(row["lifecycle"], "active");
+    assert_eq!(row["landing_seen"], json!(s1));
+    assert_eq!(lookups(&w), 1);
+    // Back online, but trunk has not moved, so kiki does not ask again.
+    std::fs::remove_file(&offline).unwrap();
+    w.kk(&["ls"]).expect_ok();
+    assert_eq!(lookups(&w), 1);
+    assert_eq!(w.row("auth")["lifecycle"], "active");
+
+    // Trunk moves, and the lookup finds the merged pull request.
+    w.land(&[("Fix the docs", &[("README.md", Some("new docs\n"))])]);
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a2, &s1, "github");
+    assert_eq!(lookups(&w), 2);
+}
+
 /// Runs `kk ls` with a stop point, and checks that it killed itself there.
 fn killed_at(w: &World, point: &str) {
     w.home.stop_at(point);
     let run = w.kk(&["ls"]);
     assert_eq!(run.signal, Some(libc::SIGKILL), "{point}: {run:?}");
     std::fs::remove_file(w.home.layout().stop_at()).ok();
+}
+
+#[test]
+fn a_crash_in_the_last_merge_test_does_not_skip_the_lookup() {
+    let (w, _a1, a2) = with_bookmark(true);
+    let s1 = reviewed_squash(&w);
+    merged_prs(&w, &[(&a2, &s1)]);
+    // The merge test of the squash is cut short, before the lookup.
+    killed_at(&w, "check.finish:before");
+    assert!(w.home.gh_calls().is_empty());
+    assert_eq!(w.row("auth")["landing_seen"], Value::Null);
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a2, &s1, "github");
+    assert_eq!(lookups(&w), 1);
+    w.assert_no_test_commit();
 }
 
 /// What a second catch-up could change.
