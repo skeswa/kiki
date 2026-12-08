@@ -511,7 +511,10 @@ impl OperationKind for Restart {
             },
         )?;
         if let Some(wake_id) = op.plan["wake_id"].as_str() {
-            if error.as_deref().is_some_and(|error| error.contains(STARTED_A_TURN)) {
+            if error
+                .as_deref()
+                .is_some_and(|error| error.contains(STARTED_A_TURN))
+            {
                 crate::note::wake::restart_waits(tx, wake_id)?;
             } else {
                 crate::note::wake::restart_undone(tx, wake_id, now)?;

@@ -625,7 +625,10 @@ fn the_parent_is_woken_once_after_its_last_running_helper_stops_with_both_result
     ));
     assert_eq!(results.len(), 1);
     let text = results[0]["text"].as_str().unwrap();
-    assert!(text.contains("Your child h1 ended its turn: done."), "{text}");
+    assert!(
+        text.contains("Your child h1 ended its turn: done."),
+        "{text}"
+    );
     assert!(text.contains("Added the login form."), "{text}");
 
     // The second stops: one wake, holding both results. `tests` still

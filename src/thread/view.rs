@@ -155,9 +155,7 @@ pub const IN_A_TURN: &str = "(s.state IN ('planned','claimed')
 /// cuts off a turn (`docs/reference/book/03-threads.md#closing-a-thread`).
 pub fn in_a_turn(conn: &Connection, thread_id: &str) -> Result<bool, Failure> {
     conn.query_row(
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM sessions s WHERE s.thread_id = ?1 AND {IN_A_TURN})"
-        ),
+        &format!("SELECT EXISTS (SELECT 1 FROM sessions s WHERE s.thread_id = ?1 AND {IN_A_TURN})"),
         [thread_id],
         |row| row.get(0),
     )

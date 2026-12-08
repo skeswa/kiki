@@ -76,16 +76,6 @@ impl World {
         });
     }
 
-    fn set_lifecycle(&self, thread_id: &str, lifecycle: &str) {
-        self.home.write_db(|tx| {
-            tx.execute(
-                "UPDATE threads SET lifecycle = ?1 WHERE thread_id = ?2",
-                [lifecycle, thread_id],
-            )
-            .unwrap();
-        });
-    }
-
     /// The trunk commit, for a child made by hand on it.
     fn trunk(&self) -> String {
         self.home
@@ -482,8 +472,15 @@ fn event_detail(event: &Value) -> Value {
 #[test]
 fn proposed_work_frees_a_place_and_a_thread_sent_back_may_go_over_the_cap() {
     let w = world();
-    w.home.write_config("[limits]\nlive_agents = 2\n");
-    let one = w.home.add_thread(&w.repo, &w.repo_id, "one");
+    w.home.write_config(
+        "[limits]\nlive_agents = 2\n[update]\nquiet_period = \"0s\"\n\
+         [arrive.parent]\nchecks = [\"exit 3\"]\n",
+    );
+    let lead = w.home.add_thread(&w.repo, &w.repo_id, "lead");
+    let one = w
+        .home
+        .add_child(&w.repo, &w.repo_id, "one", &lead, &w.trunk());
+    w.home.finish(&one, "one.txt", "Add one");
     let two = w.home.add_thread(&w.repo, &w.repo_id, "two");
     let first = w.home.live_agent(&one, "claude-code");
     let second = w.home.live_agent(&two, "claude-code");
@@ -495,13 +492,22 @@ fn proposed_work_frees_a_place_and_a_thread_sent_back_may_go_over_the_cap() {
         "2 of 2 agents are live in app"
     );
 
-    // `one` waits for review, so its agent takes no place.
-    w.set_lifecycle(&one.id, "proposed");
+    // The owner folds `one` into `lead`. It waits for its check, so its
+    // agent takes no place.
+    let run = w.kk(&["close", "one", "--fold", "--json"]);
+    run.expect_ok();
+    assert_eq!(run.json()["lifecycle"], "proposed");
     w.kk(&["new", "three"]).expect_ok();
 
-    // A failed check sends `one` back (the gates are not built yet, so
-    // the test makes the change they will make). It goes on, over the cap.
-    w.set_lifecycle(&one.id, "active");
+    // The check fails and sends `one` back. It goes on, over the cap.
+    wait_for("the check to fail", SOON, || {
+        w.kk(&["status", "one"]).expect_ok();
+        let row = &w.home.rows(&format!(
+            "SELECT lifecycle FROM threads WHERE thread_id = '{}'",
+            one.id
+        ))[0];
+        (row["lifecycle"] == "active").then_some(())
+    });
     let run = w.kk(&["new", "four", "--json"]);
     run.expect_code(4);
     assert_eq!(

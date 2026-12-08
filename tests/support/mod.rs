@@ -476,8 +476,8 @@ impl Home {
             let method = request["method"].as_str().unwrap_or_default();
             // Showing a thread in Rex.app selects its session, and nothing
             // more (`kk switch`).
-            let shows = method == "client.perform"
-                && request["payload"]["action"] == "select_session";
+            let shows =
+                method == "client.perform" && request["payload"]["action"] == "select_session";
             assert!(
                 ALLOWED.contains(&method) || shows,
                 "kiki sent {method}, which may type into a terminal: {request}"

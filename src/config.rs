@@ -692,8 +692,7 @@ const CODEX_MODE_ARGS: &[&str] = &[
 /// is idle, and hold base updates back (`07-publishing.md#checks`). They
 /// are not built yet, so `in_place = true` is refused rather than silently
 /// run in a separate workspace (part of issue #48).
-const IN_PLACE_NOT_BUILT: &str =
-    "in-place checks are not built yet, so only false is allowed; checks run in their own workspace";
+const IN_PLACE_NOT_BUILT: &str = "in-place checks are not built yet, so only false is allowed; checks run in their own workspace";
 
 /// Every key, in the order of the configuration chapter.
 const KEYS: &[Key] = &[

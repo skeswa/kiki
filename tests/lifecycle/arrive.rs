@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 
 use kiki::arrive::fold::FOLD;
-use kiki::operations::forward_stop_points;
+use kiki::operations::{forward_stop_points, undo_stop_points};
 use serde_json::{Value, json};
 
 use super::support::{Thread, wait_for};
@@ -668,15 +668,10 @@ fn two_helpers_fold_one_at_a_time_and_the_second_is_updated_first() {
 fn a_helper_proposed_into_a_thread_that_closes_is_active_again_with_the_reason() {
     let f = family("[arrive.parent]\napproval = \"human\"\n");
     f.as_auth(&["close", "helper"]).expect_ok();
-    // The owner closes `auth` first, keeping its work, via the database
-    // stand-in for a landing.
-    f.w.home.write_db(|tx| {
-        tx.execute(
-            "UPDATE threads SET lifecycle = 'closed' WHERE thread_id = ?1",
-            [&f.auth.id],
-        )
-        .unwrap();
-    });
+    // The owner closes `auth` first, keeping its unfinished work. It has
+    // nothing finished, so `helper` already sits on its base.
+    f.w.kk(&["close", "auth", "--unfinished"]).expect_ok();
+    assert_eq!(f.row("auth")["lifecycle"], "closed");
     f.w.kk(&["ls"]).expect_ok();
     assert_eq!(f.row("helper")["lifecycle"], "active");
     let arrival = f.arrival();
@@ -863,9 +858,8 @@ fn keeping_a_proposed_thread_is_refused_naming_cancel() {
 #[test]
 fn the_owners_approval_folds_only_once_the_parents_folder_is_quiet() {
     let f = family("");
-    f.w.home.write_config(
-        "[update]\nquiet_period = \"30s\"\n[arrive.parent]\napproval = \"human\"\n",
-    );
+    f.w.home
+        .write_config("[update]\nquiet_period = \"30s\"\n[arrive.parent]\napproval = \"human\"\n");
     f.as_auth(&["close", "helper"]).expect_ok();
     // The owner may have just saved a file in the parent's folder, so the
     // fold waits for the quiet period, as the watcher's does.
@@ -920,7 +914,8 @@ fn a_fold_with_unfinished_kept_records_and_prints_the_kept_revisions() {
     let run = f.as_auth(&["close", "helper", "--unfinished"]);
     run.expect_ok();
     assert!(
-        run.stdout.contains("kept      1 unfinished revision(s) in jj"),
+        run.stdout
+            .contains("kept      1 unfinished revision(s) in jj"),
         "{}",
         run.stdout
     );
@@ -940,7 +935,11 @@ fn a_folded_helpers_cleanup_waits_until_its_agent_ends_its_turn() {
     f.as_auth(&["close", "helper"]).expect_ok();
     // The owner types into the helper's terminal, and a turn starts.
     f.w.home
-        .agent_hook(&agent, "UserPromptSubmit", json!({"prompt": "one more thing"}))
+        .agent_hook(
+            &agent,
+            "UserPromptSubmit",
+            json!({"prompt": "one more thing"}),
+        )
         .expect_ok();
 
     // The fold goes ahead, but the cleanup would cut off the turn.
@@ -1046,6 +1045,70 @@ const FOLD_POINTS: &[&str] = &[
 #[test]
 fn the_crash_tests_name_every_stop_point_of_a_fold() {
     assert_eq!(forward_stop_points(&FOLD), FOLD_POINTS);
+    // Only the save comes before the fold's point, so only it is ever
+    // undone.
+    let undone: Vec<String> = undo_stop_points(&FOLD)
+        .into_iter()
+        .filter(|point| point.starts_with("arrive.save.") || point.ends_with(".undone:before"))
+        .collect();
+    assert_eq!(undone, FOLD_UNDO_POINTS);
+}
+
+const FOLD_UNDO_POINTS: &[&str] = &[
+    "arrive.save.undo:before",
+    "arrive.save.undo:after",
+    "arrive.undone:before",
+];
+
+/// A fold killed after its save is undone by the next catch-up. Here that
+/// catch-up is killed too, at `point` of the undo. The parent then edits
+/// its file, and a plain catch-up ends the undo. The fold that follows
+/// proves its move against the newest save, so the edit is kept.
+fn fold_undo_crash(point: &str) {
+    let f = family("");
+    f.w.home.stop_at("arrive.save:after");
+    let run = f.w.kk(&["close", "helper", "--fold"]);
+    assert_eq!(run.signal, Some(libc::SIGKILL), "{run:?}");
+    f.w.home.stop_at(point);
+    let run = f.w.kk(&["ls"]);
+    assert_eq!(run.signal, Some(libc::SIGKILL), "{point}: {run:?}");
+    std::fs::remove_file(f.w.home.layout().stop_at()).ok();
+
+    std::fs::write(f.auth.workspace.join("wip.txt"), "edited after the crash\n").unwrap();
+    f.w.kk(&["ls"]).expect_ok();
+    assert!(
+        f.w.home
+            .rows("SELECT 1 FROM operations WHERE state IN ('running','undoing','stuck')")
+            .is_empty(),
+        "{point}: an operation did not settle"
+    );
+    assert_eq!(f.arrival()["state"], "ready", "{point}");
+    f.w.kk(&["close", "helper"]).expect_ok();
+    assert_eq!(f.row("auth")["tip_commit"], json!(f.tip), "{point}");
+    assert_eq!(f.auth_below_at(), f.tip, "{point}");
+    assert_eq!(
+        read(&f.auth.workspace.join("wip.txt")),
+        "edited after the crash\n",
+        "{point}"
+    );
+    assert_eq!(f.row("helper")["lifecycle"], "closed", "{point}");
+    assert_eq!(f.notes(&f.auth, "folded").len(), 1, "{point}");
+    assert_eq!(f.w.home.events_of("folded").len(), 1, "{point}");
+}
+
+#[test]
+fn a_fold_undo_killed_before_the_saves_undo() {
+    fold_undo_crash("arrive.save.undo:before");
+}
+
+#[test]
+fn a_fold_undo_killed_after_the_saves_undo() {
+    fold_undo_crash("arrive.save.undo:after");
+}
+
+#[test]
+fn a_fold_undo_killed_before_it_is_recorded() {
+    fold_undo_crash("arrive.undone:before");
 }
 
 macro_rules! fold_crash_tests {

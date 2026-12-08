@@ -411,6 +411,15 @@ fn an_idle_agent_is_updated_once_its_folder_has_been_quiet() {
         .home
         .rows("SELECT given_at FROM notes WHERE kind = 'update'");
     assert_eq!(notes, [json!({"given_at": null})]);
+    let pass = w.home.drive(&["wakes"]);
+    pass.expect_ok();
+    assert!(w.home.rows("SELECT * FROM wakes").is_empty());
+    assert!(w.home.harness_starts().is_empty());
+    let given = w
+        .home
+        .agent_hook(&agent, "UserPromptSubmit", json!({"prompt": "go on"}));
+    given.expect_ok();
+    assert!(given.stdout.contains("a2.txt"), "{}", given.stdout);
 }
 
 #[test]

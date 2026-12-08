@@ -40,7 +40,13 @@ pub fn turn_ended(
     outcome: &str,
     now: i64,
 ) -> Result<(), Failure> {
-    let found: Option<(String, Option<String>, String, Option<String>, Option<String>)> = tx
+    let found: Option<(
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+    )> = tx
         .query_row(
             "SELECT t.slug, t.created_by, p.thread_id, t.tip_commit,
                     json_extract(t.result, '$.last_message')

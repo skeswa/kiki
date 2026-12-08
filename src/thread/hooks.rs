@@ -594,19 +594,18 @@ fn clear_prompt_mark(store: &mut Store, session_id: &str) -> Result<(), Failure>
 /// record the move, so it only goes forward. A wake waits for it too, so
 /// a turn never starts on half-moved files ([`crate::note::wake`]).
 pub(crate) fn moving(conn: &rusqlite::Connection, thread_id: &str) -> Result<bool, Failure> {
-    conn
-        .query_row(
-            // A fold moves the parent's files, and its row sits on the
-            // child, with the parent in its plan.
-            "SELECT EXISTS (SELECT 1 FROM operations o JOIN operation_steps s USING (operation_id)
+    conn.query_row(
+        // A fold moves the parent's files, and its row sits on the
+        // child, with the parent in its plan.
+        "SELECT EXISTS (SELECT 1 FROM operations o JOIN operation_steps s USING (operation_id)
                WHERE ((o.thread_id = ?1 AND o.kind = 'update')
                    OR (o.kind = 'arrive' AND json_extract(o.plan, '$.parent_id') = ?1))
                  AND o.state = 'running'
                  AND s.kind = 'prepare' AND s.state IN ('started','done'))",
-            [thread_id],
-            |row| row.get(0),
-        )
-        .map_err(db("look for files that move"))
+        [thread_id],
+        |row| row.get(0),
+    )
+    .map_err(db("look for files that move"))
 }
 
 /// Whether a crash cut an update short after files began to move.
