@@ -86,6 +86,10 @@ pub struct Closed {
     pub folded: Option<Value>,
 }
 
+/// The flag named by the question for the owner's own child, which may
+/// fold or be kept. The TUI's card offers both keys for it.
+pub const FOLD_OR_KEEP: &str = "--fold or --keep";
+
 /// Asks the owner a question at the terminal: `(plan, question, flag)`.
 pub type Ask<'a> = &'a mut dyn FnMut(&str, &str, Option<&str>) -> Result<bool, Failure>;
 
@@ -986,7 +990,7 @@ fn pick(
         let question = Question {
             plan: fold_plan,
             ask: format!("Fold it into {parent}?"),
-            flag: "--fold or --keep",
+            flag: FOLD_OR_KEEP,
             then: Request {
                 fold: true,
                 confirmed: true,

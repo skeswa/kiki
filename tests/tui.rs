@@ -1275,3 +1275,50 @@ fn with_the_pr_setting_the_card_shows_the_pull_request_and_has_no_a_key() {
     assert!(still.contains("╭ approve helper"), "{still}");
     assert_eq!(arrival_row(&home, &helper.id)["approved_tip"], json!(null));
 }
+
+#[test]
+fn x_on_the_owners_own_child_offers_fold_and_keep() {
+    let (home, repo, _) = setup();
+    home.kk_in(&repo, &["new", "auth"]).expect_ok();
+    let base = std::fs::canonicalize(home.path()).unwrap();
+    let commit = |slug: &str, file: &str| {
+        let folder = base.join(format!("kestrel-kiki-{slug}"));
+        std::fs::write(folder.join(file), "done\n").unwrap();
+        home.jj(&folder, &["commit", "-m", &format!("Add {file}")]);
+    };
+    commit("auth", "auth.txt");
+    home.kk_in(&repo, &["new", "docs", "--base", "auth"])
+        .expect_ok();
+    commit("docs", "docs.txt");
+
+    // The card shows both plans, with `f` and `k` in place of `y`.
+    let shown = home.kk_on_screen(
+        &repo,
+        "size 100 30\nkey j\nkey x\nsnap\nkey y\nsnap\nkey k\nsnap\nkey q\n",
+    );
+    shown.run.expect_ok();
+    let card = &shown.screens[0];
+    assert!(card.contains("╭ close docs"), "{card}");
+    assert!(card.contains("If you keep it instead:"), "{card}");
+    assert!(
+        card.contains("f fold it      k keep it      esc keep working"),
+        "{card}"
+    );
+    // `y` means nothing on this card.
+    assert!(
+        shown.screens[1].contains("╭ close docs"),
+        "{}",
+        shown.screens[1]
+    );
+    assert_eq!(lifecycle(&home, "docs"), "closed");
+    assert!(home.rows("SELECT * FROM arrivals").is_empty());
+
+    // `f` folds a second child, like `kk close --fold`.
+    home.kk_in(&repo, &["new", "tests", "--base", "auth"])
+        .expect_ok();
+    commit("tests", "tests.txt");
+    let shown = home.kk_on_screen(&repo, "size 100 30\nkey j\nkey x\nkey f\nsnap\nkey q\n");
+    shown.run.expect_ok();
+    assert_ne!(lifecycle(&home, "tests"), "active", "{}", shown.last());
+    assert_eq!(home.rows("SELECT * FROM arrivals").len(), 1);
+}

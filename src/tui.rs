@@ -94,6 +94,9 @@ enum Overlay {
         plan: String,
         question: String,
         changed: bool,
+        /// For the owner's own child: the plan if it is kept instead. The
+        /// card then offers `f fold` and `k keep` in place of `y`.
+        keep_plan: Option<String>,
     },
     /// The choices `kk repair` lists for a thread.
     Repair {
@@ -486,9 +489,16 @@ impl Tui<'_> {
                 plan,
                 question,
                 changed,
-            } => match key {
-                Key::Char('y') => self.close(&thread_id, &title, Some(plan)),
-                Key::Esc | Key::Char('n') | Key::Char('q') => {}
+                keep_plan,
+            } => match (key, &keep_plan) {
+                (Key::Char('y'), None) | (Key::Char('f'), Some(_)) => {
+                    self.close(&thread_id, &title, Some(Agreed::First(plan)))
+                }
+                (Key::Char('k'), Some(keep)) => {
+                    let keep = keep.clone();
+                    self.close(&thread_id, &title, Some(Agreed::Keep(keep)))
+                }
+                (Key::Esc | Key::Char('n') | Key::Char('q'), _) => {}
                 _ => {
                     self.overlay = Overlay::Confirm {
                         thread_id,
@@ -496,6 +506,7 @@ impl Tui<'_> {
                         plan,
                         question,
                         changed,
+                        keep_plan,
                     }
                 }
             },
@@ -611,23 +622,39 @@ impl Tui<'_> {
     /// `x`: runs `kk close`. Its question, if it asks one, becomes a card.
     /// After `y`, the plan is built again; if it changed, nothing is done
     /// and the new plan is shown.
-    fn close(&mut self, thread_id: &str, name: &str, agreed: Option<String>) {
-        let mut card = Card::new(agreed.clone());
+    ///
+    /// For the owner's own child, `kk close` asks "fold it?" and then "keep
+    /// it instead?". The card shows both plans, and `k` answers no to the
+    /// first and yes to the second (`10-interface/spec.md`).
+    fn close(&mut self, thread_id: &str, name: &str, agreed: Option<Agreed>) {
+        let mut card = Card::new(None);
+        match &agreed {
+            Some(Agreed::First(plan)) => card.agreed = Some(plan.clone()),
+            Some(Agreed::Keep(plan)) => {
+                card.agreed = Some(plan.clone());
+                card.not_fold = true;
+            }
+            None => {}
+        }
         let request = crate::thread::close::Request {
             thread: Some(thread_id.to_string()),
             ..Default::default()
         };
         let result = cli::lifecycle::close(self.outside, &mut card, &request);
         if result.is_err()
-            && let Some((plan, question)) = card.asked
+            && let Some((plan, question, flag)) = card.asked.first().cloned()
         {
             let _ = cli::held_warnings();
+            let keep_plan = (flag.as_deref() == Some(crate::thread::close::FOLD_OR_KEEP))
+                .then(|| card.asked.get(1).map(|(plan, _, _)| plan.clone()))
+                .flatten();
             self.overlay = Overlay::Confirm {
                 thread_id: thread_id.to_string(),
                 title: name.to_string(),
                 plan,
                 question,
                 changed: agreed.is_some(),
+                keep_plan,
             };
             self.reread();
             return;
@@ -664,31 +691,49 @@ impl Tui<'_> {
 /// yes, it answers yes only if the plan is still the one they read.
 struct Card {
     agreed: Option<String>,
-    asked: Option<(String, String)>,
+    /// `k` on a fold-or-keep card: answer no to the fold question.
+    not_fold: bool,
+    /// Each question asked, in order: `(plan, question, flag)`.
+    asked: Vec<(String, String, Option<String>)>,
     choices: Option<(String, Vec<String>)>,
+}
+
+/// Which answer the person gave on a close card, with the plan they read.
+enum Agreed {
+    /// `y`, or `f` on a fold-or-keep card: yes to the first question.
+    First(String),
+    /// `k`: no to folding, and yes to keeping.
+    Keep(String),
 }
 
 impl Card {
     fn new(agreed: Option<String>) -> Card {
         Card {
             agreed,
-            asked: None,
+            not_fold: false,
+            asked: Vec::new(),
             choices: None,
         }
     }
 }
 
 impl Asker for Card {
-    fn ask(&mut self, plan: &str, question: &str, _flag: Option<&str>) -> Result<bool, Failure> {
+    fn ask(&mut self, plan: &str, question: &str, flag: Option<&str>) -> Result<bool, Failure> {
+        if self.not_fold && flag == Some(crate::thread::close::FOLD_OR_KEEP) {
+            return Ok(false);
+        }
         if self.agreed.as_deref() == Some(plan) {
             return Ok(true);
         }
         // A command may ask a second question after a no, as `kk close`
         // asks "keep it instead?" after "fold it?". The card shows the
-        // first, and `n` on a card cancels the command.
-        if self.asked.is_none() {
-            self.asked = Some((plan.to_string(), question.to_string()));
-        }
+        // first; for a fold-or-keep question it also shows the second.
+        // `n` on a card cancels the command.
+        self.asked.push((
+            plan.to_string(),
+            question.to_string(),
+            flag.map(str::to_string),
+        ));
         match self.agreed {
             Some(_) => Err(confirm::plan_changed(plan)),
             None => Ok(false),

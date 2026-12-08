@@ -416,6 +416,7 @@ fn overlay(tui: &Tui<'_>, frame: &mut Frame<'_>, area: Rect, palette: &Palette) 
             plan,
             question,
             changed,
+            keep_plan,
             ..
         } => {
             let mut lines = Vec::new();
@@ -426,9 +427,19 @@ fn overlay(tui: &Tui<'_>, frame: &mut Frame<'_>, area: Rect, palette: &Palette) 
             }
             lines.extend(plan.lines().map(str::to_string));
             lines.push(String::new());
-            lines.push(question.clone());
-            lines.push(String::new());
-            lines.push("y close it      esc keep working".to_string());
+            match keep_plan {
+                Some(keep) => {
+                    lines.push("If you keep it instead:".to_string());
+                    lines.extend(keep.lines().map(str::to_string));
+                    lines.push(String::new());
+                    lines.push("f fold it      k keep it      esc keep working".to_string());
+                }
+                None => {
+                    lines.push(question.clone());
+                    lines.push(String::new());
+                    lines.push("y close it      esc keep working".to_string());
+                }
+            }
             (format!("close {title}"), lines, false)
         }
         Overlay::Repair {
