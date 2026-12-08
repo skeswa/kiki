@@ -26,6 +26,7 @@ mod repo;
 mod settings;
 pub(crate) mod switch;
 pub(crate) mod threads;
+mod wait;
 mod watch;
 
 #[derive(Parser)]
@@ -126,6 +127,33 @@ enum Command {
     Sync {
         /// A thread's name or id. The default is the current thread.
         thread: Option<String>,
+    },
+
+    /// Wait until threads reach a state, such as `finished` or `ready`.
+    Wait {
+        /// Names or ids. The default is the current thread.
+        threads: Vec<String>,
+        /// Wait for the current thread's children. Without --for, until
+        /// each child's agent is finished, blocked, or stopped.
+        #[arg(long)]
+        children: bool,
+        /// A state from kk status, such as finished, blocked, conflicted,
+        /// proposed, ready, or arrived.
+        #[arg(long = "for", value_name = "STATE")]
+        state: Option<String>,
+        /// Give up after this long, such as 90s, 10m, or 1h, with exit
+        /// code 6. Without it there is no limit.
+        #[arg(long)]
+        timeout: Option<String>,
+    },
+
+    /// Give an agent a new message, as a turn of its own.
+    Prompt {
+        /// A thread's name or id.
+        thread: String,
+        /// The message.
+        #[arg(short = 'm', long = "message")]
+        message: String,
     },
 
     /// Change a thread's mode, permission setting, or pin. Owner only.
@@ -406,6 +434,32 @@ pub fn run(outside: Outside) -> ExitCode {
     if !runs_as_itself {
         identify_caller(&outside);
     }
+    // `kk wait` may end with code 6 and still print its usual answer,
+    // with `reached` false (`docs/reference/book/09-commands.md#kk-wait`).
+    if let Some(Command::Wait {
+        threads,
+        children,
+        state,
+        timeout,
+    }) = &cli.command
+    {
+        let request = crate::thread::wait::Request {
+            threads: threads.clone(),
+            children: *children,
+            state: state.clone(),
+            timeout: timeout.clone(),
+        };
+        return match wait::wait(&outside, &request) {
+            Ok((output, code)) => {
+                print(cli.json, &output);
+                ExitCode::from(code)
+            }
+            Err(failure) => {
+                report(cli.json, &failure);
+                ExitCode::from(failure.code)
+            }
+        };
+    }
     let result = match cli.command {
         // With no command, `kk` opens the TUI. With no terminal, with
         // `--json`, or for an agent, it prints `kk ls` instead
@@ -450,6 +504,8 @@ pub fn run(outside: Outside) -> ExitCode {
             finish::done(&outside, thread.as_deref(), &message)
         }
         Some(Command::Sync { thread }) => finish::sync(&outside, thread.as_deref()),
+        Some(Command::Prompt { thread, message }) => wait::prompt(&outside, &thread, &message),
+        Some(Command::Wait { .. }) => unreachable!("kk wait returns above"),
         Some(Command::Set {
             thread,
             mode,

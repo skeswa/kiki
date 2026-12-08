@@ -7,8 +7,10 @@
 //! creating a root thread ([`create`]), working out how a thread stands
 //! ([`view`]), which thread a command means ([`which`]), closing
 //! ([`close`]), ending terminals ([`ending`]), reopening ([`reopen`]),
-//! restarting an agent ([`restart`]), repair ([`repair`]), and asking an
-//! agent to finish its work at the end of a turn ([`ask`]).
+//! restarting an agent ([`restart`]), repair ([`repair`]), asking an
+//! agent to finish its work at the end of a turn ([`ask`]), giving an
+//! agent a new message ([`prompt`]), and waiting for threads to reach a
+//! state ([`wait`]).
 
 pub mod accounts;
 pub mod ask;
@@ -19,6 +21,7 @@ pub mod done;
 pub mod ending;
 pub mod hooks;
 pub mod launch;
+pub mod prompt;
 pub mod reopen;
 pub mod repair;
 pub mod restart;
@@ -27,4 +30,5 @@ pub mod set;
 pub mod sync;
 pub mod unsaved;
 pub mod view;
+pub mod wait;
 pub mod which;

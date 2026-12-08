@@ -179,6 +179,12 @@ fn an_autonomous_agent_manages_the_helper_it_made_and_each_step_names_it() {
     assert_eq!(made.json()["parent"], json!(auth));
     let helper = w.id("helper");
 
+    w.kk_as(
+        &auth,
+        &at_auth,
+        &["prompt", "helper", "-m", "Add the tests"],
+    )
+    .expect_ok();
     w.kk_as(&auth, &at_auth, &["restart", "helper"]).expect_ok();
 
     // Someone deletes the helper's bookmark. Putting it back discards
@@ -198,6 +204,7 @@ fn an_autonomous_agent_manages_the_helper_it_made_and_each_step_names_it() {
 
     for kind in [
         "thread_created",
+        "message_saved",
         "agent_restarted",
         "repair_applied",
         "thread_closed",

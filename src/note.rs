@@ -1,7 +1,14 @@
 //! Notes for agents: storing them, giving them at a hook, and noticing
 //! that the agent read them. See `docs/reference/book/05-cascade.md#notes`
-//! and `docs/reference/book/13-architecture/schema.md#notes`. Wakes, which
-//! start a turn in an idle agent, come with Stage 3.
+//! and `docs/reference/book/13-architecture/schema.md#notes`.
+//!
+//! A message from `kk prompt` is a note too, of kind `prompt`
+//! ([`save_message`]). It is not extra text for a hook to carry: it starts
+//! a new turn, as if the person had typed it. So it joins a wake, a row in
+//! the `wakes` table that says "start a turn in this agent". Sending a wake
+//! by each route comes in the next step of Stage 3
+//! (`docs/reference/book/15-build-sequencing.md#stage-3-autonomy`); until
+//! then a message waits, and the next start of the harness gets it.
 //!
 //! A note is a short text that tells an agent what changed, such as the
 //! files that a base update moved. Like a sticky note left on a desk until
@@ -28,7 +35,7 @@
 //! given again. Kiki gives up on it and raises `delivery_failed`, which
 //! sends a notification. `kk status` still counts it.
 
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
 
 use crate::failure::Failure;
@@ -320,6 +327,108 @@ pub fn given_by_command(
         .map_err(db("mark a note as given"))?;
         Ok(())
     })
+}
+
+/// A message saved by [`save_message`].
+#[derive(Debug, Clone)]
+pub struct Message {
+    /// The message's id, such as `m-41`, which the agent sees with it.
+    pub message_id: String,
+    /// The wake it joined, or `None` while an earlier wake is on its way.
+    pub wake_id: Option<String>,
+}
+
+/// Saves a message for `kk prompt`, as a `prompt` note that joins the
+/// thread's waiting wake (`docs/reference/book/13-architecture/schema.md#wakes`).
+///
+/// All messages for one thread join one wake, like letters that wait in
+/// one envelope until the mail goes out. So two quick `kk prompt` calls
+/// start one turn that holds both. A wake already `sent` is closed: the
+/// message waits for it to end and then gets a new one, as the schema
+/// chapter says.
+///
+/// The id is `m-` and a number, short enough for a person to type, such
+/// as `m-41`. It counts every message ever saved on this Mac, so it never
+/// repeats while the rows stay.
+pub fn save_message(
+    tx: &Transaction<'_>,
+    thread_id: &str,
+    text: &str,
+    now: i64,
+) -> Result<Message, Failure> {
+    let count: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM notes WHERE kind = 'prompt'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db("count the messages"))?;
+    // Rows of a forgotten repo may have left a gap, so look for a free id.
+    let mut number = count + 1;
+    let message_id = loop {
+        let id = format!("m-{number}");
+        let taken: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM notes WHERE note_id = ?1)",
+                [&id],
+                |row| row.get(0),
+            )
+            .map_err(db("look for a message id"))?;
+        if !taken {
+            break id;
+        }
+        number += 1;
+    };
+    let open: Option<(String, String)> = tx
+        .query_row(
+            "SELECT wake_id, state FROM wakes WHERE thread_id = ?1 AND state IN ('waiting','sent')",
+            [thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(db("read the thread's wake"))?;
+    let wake_id = match open {
+        Some((wake_id, state)) if state == "waiting" => Some(wake_id),
+        Some(_) => None,
+        None => {
+            let wake_id = new_id();
+            tx.execute(
+                "INSERT INTO wakes (wake_id, thread_id, state, created_at) VALUES (?1, ?2, 'waiting', ?3)",
+                params![wake_id, thread_id, now],
+            )
+            .map_err(db("save a wake"))?;
+            Some(wake_id)
+        }
+    };
+    // The cause is the message's own id, so two equal messages are two
+    // notes (`schema.md#notes`).
+    tx.execute(
+        "INSERT INTO notes (note_id, thread_id, kind, text, cause, wake_id, created_at)
+         VALUES (?1, ?2, 'prompt', ?3, ?1, ?4, ?5)",
+        params![message_id, thread_id, text, wake_id, now],
+    )
+    .map_err(db("save a message"))?;
+    Ok(Message {
+        message_id,
+        wake_id,
+    })
+}
+
+/// Whether a message from `kk prompt` still waits to reach the thread's
+/// agent. No harness took it, kiki has not given up on it, and its wake,
+/// if any, was not delivered. `kk wait` does not count such a thread as
+/// `finished`, so a script may prompt and then wait
+/// (`docs/reference/book/09-commands.md#kk-wait`).
+pub fn message_waiting(conn: &rusqlite::Connection, thread_id: &str) -> Result<bool, Failure> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM notes n LEFT JOIN wakes w ON w.wake_id = n.wake_id
+           WHERE n.thread_id = ?1 AND n.kind = 'prompt'
+             AND n.given_at IS NULL AND n.gave_up_at IS NULL AND n.seen_at IS NULL
+             AND (w.state IS NULL OR w.state IN ('waiting','sent')))",
+        [thread_id],
+        |row| row.get(0),
+    )
+    .map_err(db("look for a waiting message"))
 }
 
 /// `[deliver] attempts` for a repo. A mistake in the file, or no home

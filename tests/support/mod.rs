@@ -900,7 +900,14 @@ impl Home {
     /// while it runs, such as moving the fake clock. Its input is empty,
     /// and its output is kept for [`Background::finish`].
     pub fn spawn_kk(&self, dir: &Path, args: &[&str]) -> Background {
+        self.spawn_kk_env(dir, args, &[])
+    }
+
+    /// [`Home::spawn_kk`] with extra environment variables, such as
+    /// `KIKI_THREAD` for a `kk` that an agent runs.
+    pub fn spawn_kk_env(&self, dir: &Path, args: &[&str], extra: &[(&str, &str)]) -> Background {
         let mut command = self.command(KK_TEST);
+        command.envs(extra.iter().copied());
         command
             .args(args)
             .current_dir(dir)
