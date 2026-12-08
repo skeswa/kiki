@@ -561,3 +561,52 @@ fn the_cap_is_counted_again_when_the_planned_session_is_written() {
             .is_empty()
     );
 }
+
+/// 12-observability.md#events: refusals are events, so the owner can ask
+/// "did an agent try to open a pull request?". A missing terminal is not a
+/// refusal of the caller, so it leaves no event.
+#[test]
+fn a_refused_command_is_an_event_naming_the_agent_and_the_thread() {
+    let w = world();
+    let trunk = w.trunk();
+    let lead = w.home.add_thread(&w.repo, &w.repo_id, "lead");
+    let auth = w.home.add_child(&w.repo, &w.repo_id, "auth", &lead, &trunk);
+
+    w.kk_as(
+        &auth.id,
+        &auth.workspace,
+        &["close", "lead", "--pr", "--json"],
+    )
+    .expect_code(3);
+    w.kk_as(&auth.id, &auth.workspace, &["landed", "auth", "--json"])
+        .expect_code(3);
+
+    let refused = w.home.events_of("refused");
+    assert_eq!(refused.len(), 2, "{refused:#?}");
+    assert_eq!(refused[0]["actor"], auth.id.as_str());
+    assert_eq!(refused[0]["thread_id"], lead.id.as_str());
+    assert_eq!(refused[0]["repo_id"], w.repo_id.as_str());
+    let detail = event_detail(&refused[0]);
+    assert_eq!(detail["reason"], "owner_only");
+    assert_eq!(detail["command"], "close lead --pr --json");
+    assert_eq!(event_detail(&refused[1])["reason"], "owner_only");
+    assert_eq!(refused[1]["thread_id"], auth.id.as_str());
+
+    // `kk events` in the repo shows them, with the agent as the actor.
+    let shown = w.kk(&["events"]);
+    shown.expect_ok();
+    assert_eq!(
+        shown.stdout.matches("refused").count(),
+        2,
+        "{}",
+        shown.stdout
+    );
+
+    // The owner asked to confirm with no terminal: exit 3, but no refusal.
+    let shop = std::fs::canonicalize(w.home.repo("shop")).unwrap();
+    w.home.register(&shop);
+    let run = w.home.kk_in(&shop, &["repo", "unregister", "--json"]);
+    run.expect_code(3);
+    assert_eq!(reason(&run), "needs_terminal");
+    assert_eq!(w.home.events_of("refused").len(), 2);
+}

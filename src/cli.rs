@@ -674,10 +674,77 @@ pub fn run(outside: Outside) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(failure) => {
+            record_refusal(&outside, &failure);
             report(cli.json, &failure);
             ExitCode::from(failure.code)
         }
     }
+}
+
+/// Saves a `refused` event when this caller may not run the command, so
+/// `kk events` can answer "did an agent try to open a pull request?"
+/// (`docs/reference/book/12-observability.md#events`).
+///
+/// Exit code 3 means either "this caller may not" or "the owner must be at
+/// a terminal". Only the first is a refusal of the caller, so a missing
+/// terminal is not saved. This is best effort: with no database yet, or a
+/// busy one, the refusal is still printed, just not saved.
+fn record_refusal(outside: &Outside, failure: &Failure) {
+    if failure.code != 3 || failure.reason == "needs_terminal" {
+        return;
+    }
+    let Some(mut store) = config::state_dir()
+        .ok()
+        .and_then(|dir| Store::open_for_hook(&dir).ok().flatten())
+    else {
+        return;
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let repo = crate::thread::which::current_repo(&store, &cwd)
+        .ok()
+        .flatten();
+    let thread_id = refused_thread(&store, &cwd, &words);
+    let actor = crate::caller::actor();
+    let at = outside.clock.now_ms();
+    let _ = store.write(|tx| {
+        crate::store::record_event(
+            tx,
+            &crate::store::Event {
+                at,
+                repo_id: repo.as_ref().map(|repo| repo.repo_id.as_str()),
+                thread_id: thread_id.as_deref(),
+                actor: &actor,
+                kind: "refused",
+                level: "silent",
+                detail: json!({
+                    "command": words.join(" "),
+                    "reason": failure.reason,
+                    "message": failure.message,
+                }),
+            },
+        )
+    });
+}
+
+/// The thread a refused command was about: the first word that names a
+/// thread, as in `kk close auth --pr`, or else the thread the folder or
+/// `KIKI_THREAD` means. The command never got far enough to say, so this
+/// reads the words again.
+fn refused_thread(store: &Store, cwd: &Path, words: &[String]) -> Option<String> {
+    use crate::thread::which::{Meant, resolve};
+    let named = words
+        .iter()
+        .skip(1)
+        .filter(|word| !word.starts_with('-'))
+        .find_map(|word| match resolve(store, Some(word), cwd) {
+            Ok(Meant::Thread(id)) => Some(id),
+            _ => None,
+        });
+    named.or_else(|| match resolve(store, None, cwd) {
+        Ok(Meant::Thread(id)) => Some(id),
+        _ => None,
+    })
 }
 
 /// Works out the caller before the command runs
