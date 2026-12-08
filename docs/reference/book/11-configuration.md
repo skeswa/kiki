@@ -186,7 +186,7 @@ If `rex` is not on [`PATH`](appendix-a-glossary.md#ext-environment-variable), ki
 | ------------------------------------------------- | ------------ | --------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `provider`                                        | text         | `"macos"` | `macos`, `command`, or `off`                                                                                                   |
 | `command`                                         | list of text | `[]`      | Program and arguments, used when `provider = "command"`                                                                        |
-| `agent_blocked`                                   | level        | `"loud"`  | The [agent](appendix-a-glossary.md#ext-agent) waits on a permission prompt, or gave up                                         |
+| `agent_blocked`                                   | level        | `"loud"`  | The [agent](appendix-a-glossary.md#ext-agent) waits on a permission prompt, or its turn ended `blocked`                        |
 | `agent_crashed`                                   | level        | `"loud"`  | The [harness](appendix-a-glossary.md#harness) [process](appendix-a-glossary.md#ext-process) is gone                            |
 | [`conflicted`](appendix-a-glossary.md#conflicted) | level        | `"loud"`  | An update left [conflicts](appendix-a-glossary.md#ext-conflict)                                                                |
 | [`recovery`](appendix-a-glossary.md#recovery)     | level        | `"loud"`  | An update could not prove that every edit was kept                                                                             |

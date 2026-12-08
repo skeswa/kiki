@@ -88,7 +88,7 @@ One [thread](appendix-a-glossary.md#thread) always has the same JSON shape:
 - `lifecycle`, `conditions`, and `agent` use the words in [States](03-threads.md#states).
 - `arrived_how` is `"folded"`, `"landed"`, or `null`.
 - `unsaved_files` names files that [jj](appendix-a-glossary.md#ext-jj) did not save and does not ignore. Kiki counts them as [unfinished work](appendix-a-glossary.md#unfinished-work); see [Saving before moving](05-cascade.md#saving-before-moving).
-- `outcome` is `"done"`, `"blocked"`, `"conflicted"`, or `null` while no turn has ended.
+- `outcome` is `"done"`, `"blocked"`, `"conflicted"`, or `null` while no turn has ended. [Results from children](13-architecture/harness-adapter.md#results-from-children) says when each applies.
 - `account` is the [account](appendix-a-glossary.md#account) that the next launch uses. See [Accounts](13-architecture/harness-adapter.md#accounts).
 
 The examples shorten long commit ids with `…`.

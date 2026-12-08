@@ -335,6 +335,15 @@ A message counts as delivered when the [session](../appendix-a-glossary.md#ext-s
 
 When a child's turn ends, kiki stores its `last_assistant_message`, its [finished revisions](../appendix-a-glossary.md#finished-revision), and an outcome: `done`, `blocked`, or `conflicted`. The parent gets them as a note at its next chance. Both [harnesses](../appendix-a-glossary.md#harness) document that field at `Stop`, and say it can be empty.
 
+[D-0036](https://github.com/skeswa/kiki/blob/main/journal/decisions/0036-say-when-a-turn-is-blocked.md) sets the rule:
+
+- `conflicted` if the thread is [conflicted](../appendix-a-glossary.md#conflicted). It wins over `blocked`.
+- `blocked` if kiki [asked the agent to finish](../03-threads.md#finishing-work) at an earlier `Stop`, and it stopped again with unfinished files. The reason is its last message.
+- `blocked` if an error ended the turn (`StopFailure`), or a [usage limit](#at-a-usage-limit) ended it and kiki did not hand it off. The reason is the error.
+- `done` otherwise.
+
+There is no command for an agent to say that it gives up.
+
 ## Blocked agents
 
 Kiki shows an [agent](../appendix-a-glossary.md#ext-agent) as `blocked` in these cases only:
@@ -346,7 +355,7 @@ Kiki shows an [agent](../appendix-a-glossary.md#ext-agent) as `blocked` in these
 | [Codex](../appendix-a-glossary.md#codex): no `SessionStart` within 10 seconds of starting     | Its hooks do not run, most likely because their [trust](#hook-trust) is missing. Run `kk account trust <name> --harness codex`                                       |
 | [Codex](../appendix-a-glossary.md#codex): `PermissionRequest`                                 | It may wait for you, or a reviewer may answer                                                                                                                        |
 | Claude Code: `StopFailure`                                                                    | The [model](../appendix-a-glossary.md#ext-model) service gave an error, or a [usage limit](#at-a-usage-limit) was reached. Its `error` field says which (documented) |
-| The turn ended, and the stored outcome is `blocked`                                           | It gave up and said why                                                                                                                                              |
+| The turn ended, and the stored outcome is [`blocked`](#results-from-children)                 | It was asked to finish and stopped again with unfinished files. Its last message says why                                                                            |
 
 The next [hook](../appendix-a-glossary.md#ext-hook) of a turn clears the sign. Claude Code documents that `permission_prompt` comes about six seconds after the question, and only if nobody types (not yet tested; see [Observations](../15-build-sequencing.md#observations)).
 
