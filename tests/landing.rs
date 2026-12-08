@@ -1,4 +1,4 @@
-//! Noticing that work landed on trunk, by jj alone, and `kk landed`. The
+//! Noticing that work landed on trunk, by jj alone, and `kk close --landed`. The
 //! rows are in the "Landing" table of `docs/reference/book/14-testing.md`,
 //! and the crash tests follow its "Crash tests" section.
 //!
@@ -268,30 +268,34 @@ fn a_squash_where_a_reviewer_changed_the_same_line_needs_kk_landed() {
     w.home
         .kk_env(
             &w.repo,
-            &["landed", "auth", "--as", &s1],
+            &["close", "auth", "--landed", "--as", &s1],
             &[("KIKI_THREAD", &w.auth.id)],
         )
         .expect_code(3);
     w.home
-        .kk_below_harness(&w.auth.id, &w.repo, &["landed", "auth", "--as", &s1])
+        .kk_below_harness(
+            &w.auth.id,
+            &w.repo,
+            &["close", "auth", "--landed", "--as", &s1],
+        )
         .expect_code(3);
     // A commit that is not on trunk is refused.
-    let run = w.kk(&["landed", "auth", "--as", &a1, "--json"]);
+    let run = w.kk(&["close", "auth", "--landed", "--as", &a1, "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "not_on_trunk");
     // A commit jj cannot find is not there at all: code 2
     // (`09-commands.md#exit-codes`).
-    let run = w.kk(&["landed", "auth", "--as", "deadbeef", "--json"]);
+    let run = w.kk(&["close", "auth", "--landed", "--as", "deadbeef", "--json"]);
     run.expect_code(2);
     assert_eq!(run.json()["error"]["reason"], "no_commit");
     // The trunk commit the thread started on came before its work.
     let base = w.row("auth")["synced_base"].as_str().unwrap().to_string();
-    let run = w.kk(&["landed", "auth", "--as", &base, "--json"]);
+    let run = w.kk(&["close", "auth", "--landed", "--as", &base, "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "before_the_work");
     assert_eq!(w.row("auth")["lifecycle"], "active");
 
-    let run = w.kk(&["landed", "auth", "--as", &s1, "--json"]);
+    let run = w.kk(&["close", "auth", "--landed", "--as", &s1, "--json"]);
     run.expect_ok();
     let answer = run.json();
     assert_eq!(answer["revision"], json!(a2));
@@ -301,7 +305,7 @@ fn a_squash_where_a_reviewer_changed_the_same_line_needs_kk_landed() {
     let noticed = w.home.events_of("landing_noticed");
     assert_eq!(noticed[0]["actor"], "owner");
     // Saying it again is refused.
-    w.kk(&["landed", "auth"]).expect_code(4);
+    w.kk(&["close", "auth", "--landed"]).expect_code(4);
     assert!(w.home.gh_calls().is_empty());
 }
 
@@ -309,7 +313,7 @@ fn a_squash_where_a_reviewer_changed_the_same_line_needs_kk_landed() {
 fn kk_landed_defaults_to_the_newest_trunk_commit_and_prints_what_it_did() {
     let (w, _a1, a2) = two_revisions();
     w.land(&[("Fix the docs", &[("README.md", Some("new docs\n"))])]);
-    let run = w.kk(&["landed", "auth"]);
+    let run = w.kk(&["close", "auth", "--landed"]);
     run.expect_ok();
     let t1 = trunk(&w);
     assert_eq!(
@@ -428,7 +432,7 @@ fn a_landed_parents_child_moves_only_its_own_revision_and_its_child_follows() {
     w.kk(&["ls"]).expect_ok();
 
     // While `auth` has not landed, `tests` cannot be said to have.
-    w.kk(&["landed", "tests"]).expect_code(4);
+    w.kk(&["close", "tests", "--landed"]).expect_code(4);
 
     let [s1]: [String; 1] = w
         .land(&[("Add auth (#12)", &[("a.txt", Some("A1\n"))])])
@@ -653,7 +657,7 @@ fn a_tip_saved_during_the_merge_test_is_not_called_landed() {
     w.assert_no_test_commit();
 }
 
-/// `kk landed` refuses a thread whose parent closed without landing: the
+/// `kk close --landed` refuses a thread whose parent closed without landing: the
 /// parent's work below it never reached trunk (`07-publishing.md`, step
 /// 4). Detection does not test such a child either.
 #[test]
@@ -679,7 +683,7 @@ fn a_child_of_a_parent_that_closed_without_landing_cannot_land() {
     ));
     assert!(tested.is_empty(), "{tested:?}");
 
-    let run = w.kk(&["landed", "tests", "--json"]);
+    let run = w.kk(&["close", "tests", "--landed", "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "parent_not_landed");
     assert_eq!(w.row("tests")["lifecycle"], "active");

@@ -73,7 +73,7 @@ Example: the agent in `auth` starts `auth-tests`, and the agent there starts `au
 - Set up and remove: [`kk init`](09-commands.md#kk-init), [`kk repo unregister`](09-commands.md#kk-repo).
 - Change rights: [`kk set`](09-commands.md#kk-set) with a mode or [permission setting](appendix-a-glossary.md#permission-setting), and [`kk config`](09-commands.md#kk-config).
 - Go past the [agent cap](appendix-a-glossary.md#agent-cap) with `--over-limit`.
-- Judge work: [`kk approve`](09-commands.md#kk-approve), [`kk landed`](09-commands.md#kk-landed).
+- Judge work: [`kk approve`](09-commands.md#kk-approve), [`kk close --landed`](09-commands.md#kk-close).
 - Delete for good: [`kk trash empty`](09-commands.md#kk-trash).
 - Stop the [watcher](appendix-a-glossary.md#watcher): [`kk watch --stop`](09-commands.md#kk-watch).
 - List [accounts](appendix-a-glossary.md#account) and sign in to one: [`kk account`](09-commands.md#kk-account).

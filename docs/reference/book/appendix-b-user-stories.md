@@ -94,7 +94,7 @@ Nothing is built. "I" is the [owner](appendix-a-glossary.md#owner), one develope
 ## Landing and cleaning up
 
 64. I want kiki to notice that my work is on [trunk](appendix-a-glossary.md#ext-trunk), even after a [squash](appendix-a-glossary.md#ext-squash), so that I can [land](appendix-a-glossary.md#land) it with my usual tools. See [Noticing a landing](07-publishing.md#noticing-a-landing).
-65. I want to tell kiki about a landing it missed, so that one odd squash does not block [cleanup](appendix-a-glossary.md#cleanup). [`kk landed`](09-commands.md#kk-landed) does this.
+65. I want to tell kiki about a landing it missed, so that one odd squash does not block [cleanup](appendix-a-glossary.md#cleanup). [`kk close --landed`](09-commands.md#kk-close) does this.
 66. I want only a child's own [revisions](appendix-a-glossary.md#ext-revision) moved to trunk after its parent lands, so that the stack stays clean.
 67. I want [pull requests](appendix-a-glossary.md#ext-pull-request) opened only where I turned them on, so that nothing reaches GitHub by surprise. See [Pull requests](07-publishing.md#pull-requests).
 68. I want kiki never to [merge](appendix-a-glossary.md#ext-merge) or comment on GitHub, so that those stay my decisions. See [What kiki sends to GitHub](07-publishing.md#what-kiki-sends-to-github).

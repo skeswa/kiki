@@ -21,12 +21,12 @@ Every command starts with [catch-up](appendix-a-glossary.md#catch-up), even one 
 
 `kk --help` lists the commands in four groups. The first follows a [thread](appendix-a-glossary.md#thread)'s story: start it, look at it, steer it, and end it.
 
-| Group         | Commands                                                                                                                                                                                                                                   |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Every day     | [`new`](#kk-new), [`ls`](#kk-ls), [`status`](#kk-status), [`prompt`](#kk-prompt), [`switch`](#kk-switch), [`close`](#kk-close), [`approve`](#kk-approve), [`repair`](#kk-repair)                                                           |
-| For agents    | [`done`](#kk-done), [`sync`](#kk-sync), [`wait`](#kk-wait)                                                                                                                                                                                 |
-| Thread upkeep | [`set`](#kk-set), [`reopen`](#kk-reopen), [`restart`](#kk-restart), [`landed`](#kk-landed), [`events`](#kk-events)                                                                                                 |
-| Setup         | [`init`](#kk-init), [`repo`](#kk-repo), [`config`](#kk-config), [`account`](#kk-account), [`trash`](#kk-trash)                                                                                                                             |
+| Group         | Commands                                                                                                                                                                         |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Every day     | [`new`](#kk-new), [`ls`](#kk-ls), [`status`](#kk-status), [`prompt`](#kk-prompt), [`switch`](#kk-switch), [`close`](#kk-close), [`approve`](#kk-approve), [`repair`](#kk-repair) |
+| For agents    | [`done`](#kk-done), [`sync`](#kk-sync), [`wait`](#kk-wait)                                                                                                                       |
+| Thread upkeep | [`set`](#kk-set), [`reopen`](#kk-reopen), [`restart`](#kk-restart), [`events`](#kk-events)                                                                                       |
+| Setup         | [`init`](#kk-init), [`repo`](#kk-repo), [`config`](#kk-config), [`account`](#kk-account), [`trash`](#kk-trash)                                                                   |
 
 The owner chose this smaller surface in [D-0038](https://github.com/skeswa/kiki/blob/main/journal/decisions/0038-fold-the-command-surface.md). The help leaves out [`kk watch`](#kk-watch) and the [hidden commands](#hidden-commands), because kiki runs those itself.
 
@@ -481,6 +481,7 @@ message m-41 saved for cart-tests
 ```text
 kk close <thread> [--fold | --keep] [--pr] [--unfinished] [--with-children]
 kk close <thread> --cancel
+kk close <thread> --landed [--as <commit>]
 ```
 
 **Who:** [descendants](appendix-a-glossary.md#descendant). An [agent](appendix-a-glossary.md#ext-agent) can never close its own thread: it stops, and the [owner](appendix-a-glossary.md#owner) or its [parent](appendix-a-glossary.md#parent-thread) closes it.
@@ -502,6 +503,7 @@ kk close <thread> --cancel
 | `--unfinished`    | Save unfinished work in [jj](appendix-a-glossary.md#ext-jj) as its own revision, which is never folded                                  |
 | `--cancel`        | Drop the wish to [arrive](appendix-a-glossary.md#arrive). A [`proposed`](appendix-a-glossary.md#proposed) thread becomes `active` again |
 | `--with-children` | Close the children too, deepest first. It always asks, so it needs a [terminal](appendix-a-glossary.md#ext-terminal)                    |
+| `--landed`        | Say that the work is on trunk, when kiki did not notice. Owner only, and it goes with no flag but `--as`                                |
 
 It refuses with code 4 when:
 
@@ -542,6 +544,15 @@ trash     ~/code/shop-kiki-tax-rules (until 2026-12-07)
 
 Kiki records the jj operations of a fold. The `before` line names the old tips, in case you want to undo it with jj. Kiki suggests no undo command until a probe shows that one is safe.
 
+**When kiki missed a landing.** `kk close <thread> --landed` tells kiki that the thread's work is on trunk, when [landing detection](07-publishing.md#noticing-a-landing) missed it. One cause is a [squash](appendix-a-glossary.md#ext-squash) in which a reviewer changed the same line.
+
+`--as <commit>` names the trunk [commit](appendix-a-glossary.md#ext-commit) that holds the work. The default is the newest trunk commit. Kiki refuses with code 4 if the commit is not on trunk, or if the thread's parent has not [landed](appendix-a-glossary.md#land). Kiki then moves the children's own revisions onto it, and cleans up as for any landing. A thread with newer work stays `active`, and that work moves onto trunk.
+
+```text
+$ kk close offline-sync --landed
+offline-sync  e02b7714 landed as 4f1c2a90
+```
+
 ## `kk approve`
 
 `kk approve <thread>` says yes to [proposed](appendix-a-glossary.md#proposed) work that waits for a `human` [approval](appendix-a-glossary.md#approval). See [Approval](07-publishing.md#approval).
@@ -557,14 +568,6 @@ $ kk approve tax-rules
 tax-rules  e02b7714  2 revisions, 4 files, +61 −12
 approved; fold waiting for a safe moment of checkout
 ```
-
-## `kk landed`
-
-`kk landed <thread>` tells kiki that a [thread](appendix-a-glossary.md#thread)'s work is on [trunk](appendix-a-glossary.md#ext-trunk), when [landing detection](07-publishing.md#noticing-a-landing) missed it. One cause is a [squash](appendix-a-glossary.md#ext-squash) in which a reviewer changed the same line.
-
-**Who:** [owner](appendix-a-glossary.md#owner).
-
-`--as <commit>` names the trunk [commit](appendix-a-glossary.md#ext-commit) that holds the work. It must be on trunk. The default is the newest trunk commit. Kiki refuses with code 4 if it is not on trunk, or if the thread's [parent](appendix-a-glossary.md#parent-thread) has not [landed](appendix-a-glossary.md#land). Kiki then moves the children's own [revisions](appendix-a-glossary.md#ext-revision) onto it, and [cleans up](appendix-a-glossary.md#cleanup) as for any landing.
 
 ## `kk reopen`
 

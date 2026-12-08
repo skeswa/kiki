@@ -278,13 +278,13 @@ pub(crate) fn approve(
     })
 }
 
-/// `kk landed <thread> [--as <commit>]`.
+/// `kk close <thread> --landed [--as <commit>]`.
 pub(crate) fn landed(
     outside: &Outside,
-    thread: &str,
+    thread: Option<&str>,
     as_commit: Option<&str>,
 ) -> Result<Output, Failure> {
-    caller::require_owner("kk landed")?;
+    caller::require_owner("kk close --landed")?;
     let Started { cx, mut store, cwd } = begin(outside)?;
     let done = crate::arrive::landing::landed(&cx, &mut store, &cwd, thread, as_commit)?;
     let after = if done.lifecycle == "active" {

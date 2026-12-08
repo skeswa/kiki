@@ -518,7 +518,7 @@ fn a_landing_that_leaves_trunk_turns_automatic_cleanup_of_detected_landings_off(
     w.kk(&["ls"]).expect_ok();
     assert_eq!(w.thread("api")["arrived_how"], "landed");
     // The owner says `db` landed: that one is still cleaned up.
-    w.kk(&["landed", "db"]).expect_ok();
+    w.kk(&["close", "db", "--landed"]).expect_ok();
     w.home.advance_clock(Duration::from_secs(61 * 60));
     cleanups(&w);
     assert_still_there(&w, &api, "arrived");

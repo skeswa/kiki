@@ -145,7 +145,7 @@ A failed [observation](appendix-a-glossary.md#observation) has a planned answer,
 | M2                                                         | The [watcher](appendix-a-glossary.md#watcher) gets the same fix as M1                                                                                                                                                                                                                                                                                                |
 | M3                                                         | The [owner](appendix-a-glossary.md#owner) chooses another way to see a home Mac's terminals: at its screen, by sharing its screen, or by moving [the terminal client](16-roadmap.md#next) into v1                                                                                                                                                                    |
 | A5                                                         | Kiki hands off nothing. The thread waits for the reset, as Claude Code does by itself                                                                                                                                                                                                                                                                                |
-| Landing detection misses some squashes                     | Nothing new is built. The [`gh`](appendix-a-glossary.md#ext-gh) lookup and [`kk landed`](09-commands.md#kk-landed) cover them                                                                                                                                                                                                                                        |
+| Landing detection misses some squashes                     | Nothing new is built. The [`gh`](appendix-a-glossary.md#ext-gh) lookup and [`kk close --landed`](09-commands.md#kk-close) cover them                                                                                                                                                                                                                                 |
 | Landing detection reports a false landing                  | Automatic [cleanup](appendix-a-glossary.md#cleanup) stays off                                                                                                                                                                                                                                                                                                        |
 
 Write a decision record when a result changes the design. Then change the chapter that owns the rule, in the same revision. Until a result exists, every chapter calls the behavior "documented, not yet tested".
@@ -232,7 +232,7 @@ Build, in this order:
 
 Build, in this order:
 
-1. [Landing detection](07-publishing.md#noticing-a-landing) by jj alone, and [`kk landed`](09-commands.md#kk-landed).
+1. [Landing detection](07-publishing.md#noticing-a-landing) by jj alone, and [`kk close --landed`](09-commands.md#kk-close).
 2. Moving children onto trunk after their parent [lands](appendix-a-glossary.md#land).
 3. Automatic [cleanup](03-threads.md#cleanup-and-trash), only after detection has a clean result on real history.
 4. The read-only [`gh`](appendix-a-glossary.md#ext-gh) lookup.

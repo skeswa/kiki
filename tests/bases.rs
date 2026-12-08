@@ -403,8 +403,12 @@ fn detach_refuses_a_root_thread_an_agent_and_a_thread_in_an_update() {
     assert_eq!(run.json()["error"]["reason"], "on_trunk");
 
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
-    home.kk_env(&repo, &["set", "tests", "--base", "trunk"], &[("KIKI_THREAD", &auth.id)])
-        .expect_code(3);
+    home.kk_env(
+        &repo,
+        &["set", "tests", "--base", "trunk"],
+        &[("KIKI_THREAD", &auth.id)],
+    )
+    .expect_code(3);
     let now = home.now_ms();
     home.write_db(|tx| {
         tx.execute(
@@ -435,7 +439,8 @@ fn a_detached_thread_gets_a_rewritten_update_when_its_old_parent_amends_a_shared
     let a1 = home.finish(&auth, "a1.txt", "A1");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
     home.finish(&tests, "u1.txt", "U1");
-    home.kk_in(&repo, &["set", "tests", "--base", "trunk"]).expect_ok();
+    home.kk_in(&repo, &["set", "tests", "--base", "trunk"])
+        .expect_ok();
     let trunk = thread_row(&home, "tests")["synced_base"].clone();
 
     // `auth` amends A1, which `tests` now owns too. jj rebuilds `tests`

@@ -365,7 +365,8 @@ fn the_owner_says_the_parent_landed_and_the_child_moves_onto_that_commit() {
     assert_eq!(w.row("auth")["lifecycle"], "active");
     assert_eq!(w.row("tests")["parent_id"], json!(w.auth.id));
 
-    w.kk(&["landed", "auth", "--as", &s1]).expect_ok();
+    w.kk(&["close", "auth", "--landed", "--as", &s1])
+        .expect_ok();
     assert_eq!(w.row("auth")["arrived_how"], "landed");
     assert_eq!(w.row("tests")["parent_id"], Value::Null);
     assert_eq!(w.due("tests")["state"], "done");

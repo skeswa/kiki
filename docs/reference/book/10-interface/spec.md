@@ -192,7 +192,7 @@ Keys act on the selected row. Each one is a command you could have typed.
 
 `n`, `N`, and `p` open a short form at the bottom of the screen. The form for a new thread asks for a name and a first prompt, and both may be empty. If kiki refuses, for example because the [agent cap](../appendix-a-glossary.md#agent-cap) is reached, the form stays open with the reason and your text.
 
-Actions that can be rare or far-reaching have no key. Run them as commands: `kk close --cancel`, [`kk landed`](../09-commands.md#kk-landed), [`kk set`](../09-commands.md#kk-set), [`kk sync`](../09-commands.md#kk-sync), [`kk repo unregister`](../09-commands.md#kk-repo), and [`kk trash empty`](../09-commands.md#kk-trash).
+Actions that can be rare or far-reaching have no key. Run them as commands: `kk close --cancel`, [`kk close --landed`](../09-commands.md#kk-close), [`kk set`](../09-commands.md#kk-set), [`kk sync`](../09-commands.md#kk-sync), [`kk repo unregister`](../09-commands.md#kk-repo), and [`kk trash empty`](../09-commands.md#kk-trash).
 
 <a id="showing-a-thread-in-rexapp"></a>
 

@@ -31,7 +31,7 @@
 //! | a command that names it  | yes              | yes             | if the parent is idle   | yes       |
 //! | the watcher              | yes              | yes             | if the parent is idle   | yes       |
 //!
-//! [`landing`] notices work that reached trunk, and `kk landed` lets you
+//! [`landing`] notices work that reached trunk, and `kk close --landed` lets you
 //! say so. [`pull_request`] pushes work to GitHub and opens a pull
 //! request, where the owner turned that on.
 //! In-place checks are not built either; the settings refuse

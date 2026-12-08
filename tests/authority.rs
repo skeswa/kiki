@@ -578,8 +578,12 @@ fn a_refused_command_is_an_event_naming_the_agent_and_the_thread() {
         &["close", "lead", "--pr", "--json"],
     )
     .expect_code(3);
-    w.kk_as(&auth.id, &auth.workspace, &["landed", "auth", "--json"])
-        .expect_code(3);
+    w.kk_as(
+        &auth.id,
+        &auth.workspace,
+        &["close", "auth", "--landed", "--json"],
+    )
+    .expect_code(3);
 
     let refused = w.home.events_of("refused");
     assert_eq!(refused.len(), 2, "{refused:#?}");

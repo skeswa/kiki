@@ -39,7 +39,7 @@
 //! cleans up a landed thread, kiki checks that. If the commit is gone, it
 //! cleans nothing, raises a loud `false_landing` event, and from then on
 //! never cleans up a landing that it detected by itself. A landing that the
-//! owner declared with `kk landed` is still cleaned up. The book names no
+//! owner declared with `kk close --landed` is still cleaned up. The book names no
 //! way to turn automatic cleanup back on, so it stays off for good.
 
 use std::collections::{BTreeSet, HashSet};

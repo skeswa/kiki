@@ -206,6 +206,17 @@ enum Command {
         /// Close the children too, deepest first.
         #[arg(long)]
         with_children: bool,
+        /// Say that the thread's work is on trunk, when kiki did not
+        /// notice. Owner only.
+        #[arg(
+            long,
+            conflicts_with_all = ["fold", "keep", "pr", "unfinished", "cancel", "with_children"]
+        )]
+        landed: bool,
+        /// The trunk commit that holds the work, for --landed. The default
+        /// is trunk's newest commit.
+        #[arg(long = "as", value_name = "COMMIT", requires = "landed")]
+        as_commit: Option<String>,
     },
 
     /// Bring back a closed thread: a new workspace at the same path, and
@@ -306,16 +317,6 @@ enum Command {
         /// Your reason, for --reject.
         #[arg(short = 'm', long = "message")]
         message: Option<String>,
-    },
-
-    /// Tell kiki that a thread's work is on trunk, when it did not notice.
-    Landed {
-        /// A thread's name or id.
-        thread: String,
-        /// The trunk commit that holds the work. The default is trunk's
-        /// newest commit.
-        #[arg(long = "as", value_name = "COMMIT")]
-        as_commit: Option<String>,
     },
 
     /// Runs one check of proposed work, in the background. Hidden, because
@@ -428,10 +429,7 @@ const HELP_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("For agents", &["done", "sync", "wait"]),
-    (
-        "Thread upkeep",
-        &["set", "reopen", "restart", "landed", "events"],
-    ),
+    ("Thread upkeep", &["set", "reopen", "restart", "events"]),
     ("Setup", &["init", "repo", "config", "account", "trash"]),
 ];
 
@@ -669,12 +667,20 @@ pub fn run(outside: Outside) -> ExitCode {
         Some(Command::Switch { thread }) => switch::switch(&outside, thread.as_deref()),
         Some(Command::Close {
             thread,
+            landed: true,
+            as_commit,
+            ..
+        }) => lifecycle::landed(&outside, thread.as_deref(), as_commit.as_deref()),
+        Some(Command::Close {
+            thread,
             fold,
             keep,
             pr,
             unfinished,
             cancel,
             with_children,
+            landed: false,
+            as_commit: _,
         }) => lifecycle::close(
             &outside,
             &mut confirm::AtTerminal,
@@ -694,9 +700,6 @@ pub fn run(outside: Outside) -> ExitCode {
             reject,
             message,
         }) => lifecycle::approve(&outside, &thread, reject.then_some(message).flatten(), None),
-        Some(Command::Landed { thread, as_commit }) => {
-            lifecycle::landed(&outside, &thread, as_commit.as_deref())
-        }
         Some(Command::Reopen { thread, over_limit }) => {
             lifecycle::reopen(&outside, &thread, over_limit)
         }

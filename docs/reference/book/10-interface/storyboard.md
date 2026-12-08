@@ -288,7 +288,7 @@ Kiki now asks whether [trunk](../appendix-a-glossary.md#ext-trunk) contains this
 2. Does adding the tip to a new trunk commit change anything? Yes, the teammate's line [conflicts](../appendix-a-glossary.md#ext-conflict).
 3. The [bookmark](../appendix-a-glossary.md#bookmark) was pushed, so kiki makes one read-only `gh` lookup. A pull request was [merged](../appendix-a-glossary.md#ext-merge), and its last commit is this tip. Landed. This lookup is [the one network call](../07-publishing.md#what-kiki-sends-to-github) that is on by default.
 
-If the lookup had been off, Mara would have run [`kk landed offline-sync`](../09-commands.md#kk-landed).
+If the lookup had been off, Mara would have run [`kk close offline-sync --landed`](../09-commands.md#kk-close).
 
 `sync-screen` now sits on trunk. Kiki moves only its own four [revisions](../appendix-a-glossary.md#ext-revision) onto the squashed commit, so the old sync revisions do not come along.
 

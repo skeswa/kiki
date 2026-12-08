@@ -155,7 +155,7 @@ With a [squash](appendix-a-glossary.md#ext-squash) [merge](appendix-a-glossary.m
 1. **[Ancestor](appendix-a-glossary.md#ext-ancestor).** The tip is an ancestor of trunk.
 2. **[Merge test](appendix-a-glossary.md#landing-detection).** Kiki takes each new trunk commit, oldest first, and merges the tip into it. No difference and no [conflict](appendix-a-glossary.md#ext-conflict) means the commit already holds the work.
 3. **GitHub lookup.** For a thread whose [bookmark](appendix-a-glossary.md#bookmark) was pushed, kiki asks [`gh`](appendix-a-glossary.md#ext-gh) once for a merged [pull request](appendix-a-glossary.md#ext-pull-request). Its head commit must be exactly the tip, and its merge commit must be in the fetched trunk.
-4. **You say so.** [`kk landed <thread> [--as <commit>]`](09-commands.md#kk-landed), [owner](appendix-a-glossary.md#owner) only. The commit must be on trunk. The default is trunk's newest commit. Kiki refuses if the thread's parent has not [landed](appendix-a-glossary.md#land).
+4. **You say so.** [`kk close <thread> --landed [--as <commit>]`](09-commands.md#kk-close), [owner](appendix-a-glossary.md#owner) only. The commit must be on trunk. The default is trunk's newest commit. Kiki refuses if the thread's parent has not [landed](appendix-a-glossary.md#land).
 
 Kiki never reads commit messages to guess. A [`diverged`](appendix-a-glossary.md#diverged) thread is skipped until it is repaired. If `gh` is missing or offline, step 3 waits for the next time trunk moves.
 

@@ -357,7 +357,13 @@ fn help_lists_every_command_in_a_group_and_leaves_out_the_watcher() {
     // A command that nobody put in a group would show under "Other:".
     assert_eq!(
         titles,
-        ["Every day:", "For agents:", "Thread upkeep:", "Setup:", "Options:"],
+        [
+            "Every day:",
+            "For agents:",
+            "Thread upkeep:",
+            "Setup:",
+            "Options:"
+        ],
         "{}",
         run.stdout
     );

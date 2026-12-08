@@ -21,7 +21,7 @@
 //!    commit is in the fetched trunk. This is the one network call that is
 //!    on by default (`02-invariants.md#nothing-leaves-the-machine-unless-you-turn-it-on`).
 //!    It only reads, and `[github] lookup = false` turns it off.
-//! 4. **You say so**, with `kk landed` ([`landed`]).
+//! 4. **You say so**, with `kk close --landed` ([`landed`]).
 //!
 //! Each finished revision is tried, newest first, so a thread whose `r2`
 //! landed while its agent finished `r3` is still noticed. A revision with
@@ -1573,7 +1573,7 @@ fn new_work_after_landing(
     Ok(true)
 }
 
-/// What `kk landed` did.
+/// What `kk close --landed` did.
 #[derive(Debug)]
 pub struct Landed {
     pub thread_id: String,
@@ -1586,7 +1586,7 @@ pub struct Landed {
     pub lifecycle: String,
 }
 
-/// `kk landed <thread> [--as <commit>]`: the owner says that trunk holds
+/// `kk close <thread> --landed [--as <commit>]`: the owner says that trunk holds
 /// the thread's finished work, when detection missed it, as after a squash
 /// in which a reviewer changed the same line.
 ///
@@ -1599,12 +1599,12 @@ pub fn landed(
     cx: &Context<'_>,
     store: &mut Store,
     cwd: &Path,
-    arg: &str,
+    arg: Option<&str>,
     as_commit: Option<&str>,
 ) -> Result<Landed, Failure> {
-    let thread_id = crate::thread::which::one(store, Some(arg), cwd, "kk landed")?;
+    let thread_id = crate::thread::which::one(store, arg, cwd, "kk close --landed")?;
     let row = landed_row(store.reader(), &thread_id)?
-        .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {arg}")))?;
+        .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
     let refuse = |reason: &'static str, message: String| Err(Failure::new(4, reason, message));
     if row.arrived_how.as_deref() == Some("landed") {
         return refuse("already_landed", format!("{} has landed already", row.slug));
@@ -1700,7 +1700,7 @@ pub fn landed(
     let chain = if row.lifecycle == "closed" {
         None
     } else {
-        let head = crate::catchup::one_head(&repo, "kk landed")?;
+        let head = crate::catchup::one_head(&repo, "kk close --landed")?;
         crate::chain::read_thread(cx, store.reader(), &root, &head, &thread_id)?
     };
     let landing = Landing {
@@ -1747,7 +1747,7 @@ pub fn landed(
     })
 }
 
-/// A thread's row, as `kk landed` reads it.
+/// A thread's row, as `kk close --landed` reads it.
 struct LandedRow {
     slug: String,
     repo_id: String,

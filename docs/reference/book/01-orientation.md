@@ -131,7 +131,7 @@ Build [Stage 3](15-build-sequencing.md#stage-3-autonomy):
 
 Build [Stage 4](15-build-sequencing.md#stage-4-landing-and-cleanup):
 
-- [Notice a landing](07-publishing.md#noticing-a-landing) on [trunk](appendix-a-glossary.md#ext-trunk), including a [squash](appendix-a-glossary.md#ext-squash) (a merge that makes one commit of many). [`kk landed`](09-commands.md#kk-landed) covers what kiki cannot see.
+- [Notice a landing](07-publishing.md#noticing-a-landing) on [trunk](appendix-a-glossary.md#ext-trunk), including a [squash](appendix-a-glossary.md#ext-squash) (a merge that makes one commit of many). [`kk close --landed`](09-commands.md#kk-close) covers what kiki cannot see.
 - Move the landed thread's children onto trunk, and [clean up](03-threads.md#cleanup-and-trash) by itself.
 - List an unlanded thread that nobody has touched for [21 days](11-configuration.md#cleanup), and never clean it up automatically.
 - Open a [pull request](07-publishing.md#pull-requests) to trunk, only where the [owner](appendix-a-glossary.md#owner) turned that on.
