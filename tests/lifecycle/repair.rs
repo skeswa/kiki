@@ -280,3 +280,204 @@ fn two_harnesses_are_both_shown_and_only_the_owner_may_end_one() {
         left.stdout
     );
 }
+
+/// The names of a listed problem's choices.
+fn choice_names(problem: &serde_json::Value) -> Vec<String> {
+    problem["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|choice| choice["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_workspace_that_jj_forgot_is_copied_aside_and_added_again() {
+    let w = world();
+    let made = w.home.add_thread(&w.repo, &w.repo_id, "login");
+    std::fs::write(made.workspace.join("src/app.txt"), "an edit\n").unwrap();
+    w.home
+        .jj(&w.repo, &["workspace", "forget", "app-kiki-login"]);
+
+    let listed = w.kk(&["repair", "--json"]);
+    listed.expect_ok();
+    let problem = &listed.json()["problems"][0];
+    assert_eq!(problem["kind"], "workspace_unknown", "{}", listed.stdout);
+    assert_eq!(choice_names(problem), ["add-again"]);
+
+    w.kk(&["repair", "login", "--choose", "add-again"])
+        .expect_ok();
+    assert!(w.workspaces().contains(&"app-kiki-login".to_string()));
+    assert!(made.workspace.join("src").is_dir());
+    // The old folder, edit and all, is in the recovery copy.
+    let plan: serde_json::Value = serde_json::from_str(
+        w.home
+            .rows("SELECT plan FROM operations WHERE kind = 'repair'")[0]["plan"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let copy = std::path::PathBuf::from(plan["copy"].as_str().unwrap());
+    assert_eq!(read(&copy.join("src/app.txt")), "an edit\n");
+    assert_eq!(w.kk(&["repair", "--json"]).json()["problems"], json!([]));
+}
+
+#[test]
+fn a_missing_terminal_is_made_again_and_the_agent_resumes() {
+    let w = world();
+    w.new_thread("login");
+    let before = w.thread("login")["rex_session"].clone();
+    // Rex lost the session, as if its window was closed by hand.
+    w.home.write_db(|tx| {
+        tx.execute("UPDATE threads SET rex_session = 'session:999'", [])
+            .unwrap();
+    });
+    let listed = w.kk(&["repair", "--json"]);
+    let problem = &listed.json()["problems"][0];
+    assert_eq!(problem["kind"], "terminal_missing", "{}", listed.stdout);
+    assert_eq!(choice_names(problem), ["restart"]);
+
+    w.kk(&["repair", "login", "--choose", "restart"])
+        .expect_ok();
+    wait_for("the agent to resume", SOON, || {
+        (w.home.harness_starts().len() == 2).then_some(())
+    });
+    let after = w.thread("login")["rex_session"].clone();
+    assert!(after.is_string() && after != "session:999" && after != before);
+    assert_eq!(w.kk(&["repair", "--json"]).json()["problems"], json!([]));
+}
+
+#[test]
+fn of_two_terminals_the_owner_ends_one_and_the_claiming_one_is_marked() {
+    use kiki::outside::rex::Rex;
+    let w = world();
+    w.new_thread("login");
+    let session = w.thread("login")["rex_session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Someone opened a second terminal in the thread's session.
+    let socket = kiki::thread::rex_server::spec(&w.home.state_dir()).socket;
+    let mut rex = kiki::outside::rex::RexCli::new("unused")
+        .connect(&socket, Duration::from_secs(5))
+        .unwrap();
+    let opened = rex
+        .call(
+            "session.new_window",
+            json!({
+                "session_id": session,
+                "window_label": "extra",
+                "layout": {"block": {"flavor": "com.superlogical.terminal.shell",
+                  "options": {"command": ["/bin/sleep", "600"], "shell": "none"}}},
+            }),
+        )
+        .unwrap();
+    let extra = opened["block_ids"][0].as_str().unwrap().to_string();
+
+    let listed = w.kk(&["repair", "--json"]);
+    let problem = &listed.json()["problems"][0];
+    assert_eq!(problem["kind"], "two_terminals", "{}", listed.stdout);
+    let choices = problem["choices"].as_array().unwrap();
+    assert_eq!(choices.len(), 2);
+    let marked: Vec<&serde_json::Value> = choices
+        .iter()
+        .filter(|choice| {
+            choice["text"]
+                .as_str()
+                .unwrap()
+                .contains("claimed the newest attempt")
+        })
+        .collect();
+    assert_eq!(marked.len(), 1, "{choices:?}");
+    assert!(choices.iter().all(|choice| choice["owner_only"] == true));
+    let end = format!("end-{}", extra.rsplit(':').next().unwrap());
+    assert_ne!(marked[0]["name"], json!(end));
+
+    w.kk(&["repair", "login", "--choose", &end]).expect_ok();
+    assert_eq!(w.kk(&["repair", "--json"]).json()["problems"], json!([]));
+    assert_eq!(w.home.harness_starts().len(), 1);
+}
+
+#[test]
+fn a_folder_both_in_place_and_in_the_trash_is_picked_and_the_other_stays_in_the_trash() {
+    let w = world();
+    let made = w.home.add_thread(&w.repo, &w.repo_id, "login");
+    w.home.stop_at("cleanup.rename_to_trash:before");
+    let run = w.kk(&["close", "login"]);
+    assert_eq!(run.signal, Some(libc::SIGKILL), "{run:?}");
+    std::fs::remove_file(w.home.layout().stop_at()).ok();
+    // Someone made the trash path by hand while kiki was down.
+    let target = std::path::PathBuf::from(
+        w.home.rows("SELECT trash_path FROM trash")[0]["trash_path"]
+            .as_str()
+            .unwrap(),
+    );
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("other.txt"), "the other copy\n").unwrap();
+    wait_for("the cleanup to stick", SOON, || {
+        w.kk(&["ls"]).expect_ok();
+        let state = w.home.rows("SELECT state FROM operations")[0]["state"].clone();
+        (state == "stuck").then_some(())
+    });
+    let listed = w.kk(&["repair", "--json"]);
+    let problems = listed.json()["problems"].clone();
+    assert_eq!(problems.as_array().unwrap().len(), 1, "{problems}");
+    assert_eq!(problems[0]["kind"], "both_present");
+    assert_eq!(choice_names(&problems[0]), ["use-folder", "use-trash"]);
+
+    // An agent may pick, since both copies stay.
+    w.kk(&["repair", "login", "--choose", "use-trash"])
+        .expect_ok();
+    assert_eq!(w.thread("login")["lifecycle"], "closed");
+    assert!(!made.workspace.exists());
+    assert_eq!(read(&target.join("other.txt")), "the other copy\n");
+    let held = w
+        .home
+        .rows("SELECT trash_path FROM trash WHERE state = 'held'");
+    assert_eq!(held.len(), 2, "{held:?}");
+    let moved = held
+        .iter()
+        .map(|row| std::path::PathBuf::from(row["trash_path"].as_str().unwrap()))
+        .find(|path| *path != target)
+        .unwrap();
+    assert!(moved.join("src").is_dir());
+}
+
+/// A crash while adding a workspace again loses no edit: after catch-up,
+/// the edit is in the folder, or in the recovery copy with the workspace
+/// back in jj.
+#[test]
+fn a_crash_while_adding_a_workspace_again_loses_no_edit() {
+    for point in ["repair.save:after", "repair.apply:after"] {
+        let w = world();
+        let made = w.home.add_thread(&w.repo, &w.repo_id, "login");
+        std::fs::write(made.workspace.join("src/app.txt"), "an edit\n").unwrap();
+        w.home
+            .jj(&w.repo, &["workspace", "forget", "app-kiki-login"]);
+        w.home.stop_at(point);
+        let run = w.kk(&["repair", "login", "--choose", "add-again"]);
+        assert_eq!(run.signal, Some(libc::SIGKILL), "{point}: {run:?}");
+        std::fs::remove_file(w.home.layout().stop_at()).ok();
+        w.kk(&["ls"]).expect_ok();
+
+        let ops = w.home.rows("SELECT state, plan FROM operations");
+        assert!(
+            ops.iter()
+                .all(|op| op["state"] == "done" || op["state"] == "undone"),
+            "{point}: {ops:?}"
+        );
+        let plan: serde_json::Value =
+            serde_json::from_str(ops[0]["plan"].as_str().unwrap()).unwrap();
+        let copy = std::path::PathBuf::from(plan["copy"].as_str().unwrap());
+        if ops[0]["state"] == "done" {
+            assert_eq!(read(&copy.join("src/app.txt")), "an edit\n", "{point}");
+            assert!(w.workspaces().contains(&"app-kiki-login".to_string()));
+        } else {
+            assert_eq!(
+                read(&made.workspace.join("src/app.txt")),
+                "an edit\n",
+                "{point}"
+            );
+        }
+    }
+}

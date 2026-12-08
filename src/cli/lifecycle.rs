@@ -430,7 +430,7 @@ pub(crate) fn repair(
     if let Some(thread_id) = &thread_id {
         crate::caller::require_descendant(&store, thread_id, "kk repair")?;
     }
-    let found = repair::problems(&cx, &store, &repos, thread_id.as_deref())?;
+    let found = repair::all_problems(&cx, &store, &repos, thread_id.as_deref())?;
     let listing = |found: &[repair::Problem]| -> String {
         if found.is_empty() {
             "no problems found".to_string()

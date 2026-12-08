@@ -21,6 +21,10 @@
 //! | a harness outlived its server    | `end` it, owner only                       |
 //! | the Rex server is not usable     | advice: check it, or start a new one       |
 //!
+//! Four more, found by asking jj and Rex, are in [`deep`]: the workspace
+//! is missing in jj, the terminal is missing, two terminals, and a folder
+//! both in place and in the trash.
+//!
 //! Before it applies a choice, repair looks again. If the problem it
 //! showed is gone or changed, it stops with exit code 4. A choice that
 //! starts other work, such as a cleanup or a restore, runs it as that
@@ -48,6 +52,7 @@ use crate::operations::locks::Held;
 use crate::operations::{self, Context, Mode, OperationKind, OperationRow, Outcome, Point, Step};
 use crate::store::{Event, Store, record_event};
 
+mod deep;
 mod recovery;
 
 /// One problem, and what may be done about it.
@@ -157,6 +162,17 @@ pub fn problems(
     )?;
     for (operation_id, thread_id, repo_id, kind, error) in stuck {
         if !wanted(&thread_id, &repo_id) {
+            continue;
+        }
+        if kind == "cleanup"
+            && let Some(both) = deep::both_present(store, &operation_id)?
+        {
+            found.push(deep::both_problem(
+                &operation_id,
+                thread_id.clone(),
+                name_of(&thread_id),
+                both,
+            ));
             continue;
         }
         let mut choices = vec![Choice {
@@ -446,6 +462,19 @@ pub fn problems(
     Ok(found)
 }
 
+/// Every problem, as [`problems`] finds them, and also those found only by
+/// asking jj and Rex ([`deep`]). `kk repair` uses this.
+pub fn all_problems(
+    cx: &Context<'_>,
+    store: &Store,
+    repos: &[Repo],
+    thread: Option<&str>,
+) -> Result<Vec<Problem>, Failure> {
+    let mut found = problems(cx, store, repos, thread)?;
+    found.extend(deep::problems(cx, store, repos, thread)?);
+    Ok(found)
+}
+
 /// How many open threads have an agent that ended because the Rex server
 /// restarted, and that no one has started again. The attention list shows
 /// the number, as in `Rex restarted, 3 stopped`.
@@ -486,7 +515,7 @@ pub fn apply(
         if failure.code != 4 || !matches!(failure.reason, "changed" | "no_such_choice") {
             return failure;
         }
-        let now = problems(cx, store, repos, Some(thread_id))
+        let now = all_problems(cx, store, repos, Some(thread_id))
             .map(|found| {
                 found
                     .iter()
@@ -515,7 +544,7 @@ fn apply_once(
     let agent = crate::caller::is_agent();
     crate::caller::require_descendant(store, thread_id, "kk repair")?;
     // Look again, just before acting.
-    let found = problems(cx, store, repos, Some(thread_id))?;
+    let found = all_problems(cx, store, repos, Some(thread_id))?;
     let Some((problem, picked)) = found.iter().find_map(|problem| {
         problem
             .choices
@@ -618,6 +647,20 @@ fn apply_once(
                 detached.taken_over,
                 detached.from
             )
+        }
+        ("both_present", "use-folder" | "use-trash") => {
+            deep::pick_copy(cx, store, &problem, &picked.name)?
+        }
+        ("workspace_unknown", "add-again") => {
+            add_again(cx, store, thread_id, &problem.key, &actor)?;
+            "the workspace is back in jj; the old folder is in a recovery copy".to_string()
+        }
+        ("terminal_missing", "restart") => {
+            let row = row(store, thread_id)?;
+            deep::restart(cx, store, &row, &problem.key, &actor)?
+        }
+        ("two_terminals", name) if name.starts_with("end-") => {
+            deep::end_terminal(cx, store, thread_id, &problem, name, &actor)?
         }
         ("bookmark_moved", "put-back") => put_back(cx, store, thread_id, &problem.key, &actor)?,
         ("bookmark_moved", "leave") => {
@@ -1070,19 +1113,46 @@ fn recreate(
     actor: &str,
 ) -> Result<(), Failure> {
     let row = row(store, thread_id)?;
-    let depth = operations::depth(store, thread_id)?;
-    let mut held = Held::new(&cx.locks);
-    close::lock_thread(&mut held, thread_id, depth)?;
-    let now = cx.now();
     let plan = json!({
         "choice": "recreate",
         "key": key,
         "workspace_name": row.workspace_name,
         "workspace_path": row.workspace,
     });
+    run_repair(cx, store, &row, plan, actor)
+}
+
+/// Copies the folder to a recovery copy, then adds the workspace again.
+fn add_again(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    key: &str,
+    actor: &str,
+) -> Result<(), Failure> {
+    let row = row(store, thread_id)?;
+    let plan = deep::add_again_plan(cx, &row, key)?;
+    run_repair(cx, store, &row, plan, actor)
+}
+
+/// Begins the `repair` operation of `plan` and drives it to its end.
+fn run_repair(
+    cx: &Context<'_>,
+    store: &mut Store,
+    row: &view::Row,
+    plan: Value,
+    actor: &str,
+) -> Result<(), Failure> {
+    let thread_id = row.thread_id.as_str();
+    let key = plan["key"].as_str().unwrap_or_default().to_string();
+    let choice = plan["choice"].as_str().unwrap_or_default().to_string();
+    let depth = operations::depth(store, thread_id)?;
+    let mut held = Held::new(&cx.locks);
+    close::lock_thread(&mut held, thread_id, depth)?;
+    let now = cx.now();
     let operation_id = store.write(|tx| {
         let id = operations::begin(tx, &REPAIR, &row.repo_id, thread_id, actor, &plan, now)?;
-        repair_event(tx, thread_id, key, "recreate", actor, now)?;
+        repair_event(tx, thread_id, &key, &choice, actor, now)?;
         Ok(id)
     })?;
     let started = std::time::Instant::now();
@@ -1267,8 +1337,18 @@ impl Step for ByChoice {
     }
 }
 
-/// A missing folder has nothing to save.
+/// A missing folder has nothing to save. For `add-again`, the folder
+/// moves to its recovery copy, so `jj workspace add` finds no folder in
+/// the way and no edit is lost.
 struct NothingToSave;
+
+fn adding_again(op: &OperationRow) -> bool {
+    op.plan["choice"] == "add-again"
+}
+
+fn copy(op: &OperationRow) -> PathBuf {
+    PathBuf::from(op.plan["copy"].as_str().unwrap_or_default())
+}
 
 impl Step for NothingToSave {
     fn needs_repo_lock(&self) -> bool {
@@ -1277,30 +1357,49 @@ impl Step for NothingToSave {
 
     fn run(
         &self,
-        _cx: &Context<'_>,
-        _op: &OperationRow,
+        cx: &Context<'_>,
+        op: &OperationRow,
         _before: &Value,
         _locks: &[RawFd],
     ) -> Result<Value, Failure> {
-        Ok(json!({}))
+        if !adding_again(op) {
+            return Ok(json!({}));
+        }
+        let name = op.plan["workspace_name"].as_str().unwrap_or_default();
+        if super::create::workspace_names(cx, &op.root_path)?.contains(&name.to_string()) {
+            return Err(Failure::new(
+                4,
+                "changed",
+                "jj knows the workspace again, so nothing was done",
+            ));
+        }
+        deep::move_folder(&folder(op), &copy(op))?;
+        Ok(json!({ "copy": copy(op) }))
     }
 
     fn check(
         &self,
         _cx: &Context<'_>,
-        _op: &OperationRow,
+        op: &OperationRow,
         _before: &Value,
     ) -> Result<Option<Value>, Failure> {
-        Ok(Some(json!({})))
+        if !adding_again(op) {
+            return Ok(Some(json!({})));
+        }
+        let moved = folder(op).symlink_metadata().is_err() && copy(op).is_dir();
+        Ok(moved.then(|| json!({ "copy": copy(op) })))
     }
 
     fn undo(
         &self,
         _cx: &Context<'_>,
-        _op: &OperationRow,
+        op: &OperationRow,
         _before: &Value,
         _locks: &[RawFd],
     ) -> Result<(), Failure> {
+        if adding_again(op) && folder(op).symlink_metadata().is_err() && copy(op).is_dir() {
+            deep::move_folder(&copy(op), &folder(op))?;
+        }
         Ok(())
     }
 }
@@ -1320,7 +1419,8 @@ impl Step for StillTrue {
         _before: &Value,
         _locks: &[RawFd],
     ) -> Result<Value, Failure> {
-        if folder(op).symlink_metadata().is_ok() {
+        // For `add-again`, the save step already moved the folder aside.
+        if !adding_again(op) && folder(op).symlink_metadata().is_ok() {
             return Err(Failure::new(
                 4,
                 "changed",
@@ -1358,6 +1458,10 @@ impl Step for Recreate {
     /// The commit to make it again on: the last `@`, or its parent if it
     /// was empty.
     fn before(&self, cx: &Context<'_>, op: &OperationRow) -> Result<Value, Failure> {
+        // jj no longer knows the workspace, so the plan names the commit.
+        if let Some(at) = op.plan["at"].as_str() {
+            return Ok(json!({ "at": at }));
+        }
         let name = op.plan["workspace_name"].as_str().unwrap_or_default();
         let output = cx.outside.jj.run(
             &op.root_path,
