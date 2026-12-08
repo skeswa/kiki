@@ -105,6 +105,11 @@ impl Layout {
         self.root.join("stop-at")
     }
 
+    /// While this file exists, cloning a folder fails. See [`NoCloneFiles`].
+    pub fn no_clone(&self) -> PathBuf {
+        self.root.join("no-clone")
+    }
+
     /// Changed facts about processes. See [`ProcessOverrides`].
     pub fn processes(&self) -> PathBuf {
         self.root.join("processes.json")
@@ -193,6 +198,36 @@ pub fn outside(layout: &Layout) -> Outside {
         screen: Box::new(screen::ScriptedScreen {
             layout: layout.clone(),
         }),
+        files: Box::new(NoCloneFiles {
+            layout: layout.clone(),
+        }),
+    }
+}
+
+/// The real file calls, except that cloning a folder fails as "unsupported"
+/// while `$HOME/fakes/no-clone` exists. A test uses it to drive the update
+/// that moves files in place, which a Mac on APFS never needs on its own.
+pub struct NoCloneFiles {
+    pub layout: Layout,
+}
+
+impl super::Files for NoCloneFiles {
+    fn clone_folder(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        if self.layout.no_clone().exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "cloning is turned off for this test",
+            ));
+        }
+        super::MacFiles.clone_folder(from, to)
+    }
+
+    fn exchange(&self, a: &Path, b: &Path) -> std::io::Result<()> {
+        super::MacFiles.exchange(a, b)
+    }
+
+    fn move_new(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        super::MacFiles.move_new(from, to)
     }
 }
 
