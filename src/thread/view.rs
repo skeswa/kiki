@@ -126,6 +126,8 @@ pub struct Agent {
     pub last_hook_at: Option<i64>,
     /// Whether a run is planned or live.
     pub live: bool,
+    /// Whether a usage limit ended its newest turn.
+    pub limited: bool,
 }
 
 /// Reads the agent display state (`03-threads.md#agent-display`).
@@ -136,21 +138,36 @@ pub struct Agent {
 /// (`docs/reference/book/13-architecture/schema.md#sessions`).
 pub fn agent(conn: &Connection, thread_id: &str) -> Result<Agent, Failure> {
     /// A run's state, turn, end reason, and last hook time.
-    type Run = (String, Option<String>, Option<String>, Option<i64>);
+    type Run = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+    );
     let newest: Option<Run> = conn
         .query_row(
-            "SELECT state, turn, end_reason, last_hook_at FROM sessions
+            "SELECT state, turn, end_reason, last_hook_at, stop_error FROM sessions
              WHERE thread_id = ?1 ORDER BY attempt DESC LIMIT 1",
             [thread_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()
         .map_err(db("read a thread's agent"))?;
-    let Some((state, turn, end_reason, last_hook_at)) = newest else {
+    let Some((state, turn, end_reason, last_hook_at, stop_error)) = newest else {
         return Ok(Agent {
             display: "stopped",
             last_hook_at: None,
             live: false,
+            limited: false,
         });
     };
     let live = matches!(state.as_str(), "planned" | "claimed" | "running");
@@ -170,6 +187,7 @@ pub fn agent(conn: &Connection, thread_id: &str) -> Result<Agent, Failure> {
         display,
         last_hook_at,
         live,
+        limited: display == "blocked" && stop_error.as_deref() == Some("rate_limit"),
     })
 }
 

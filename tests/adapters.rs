@@ -275,6 +275,10 @@ fn a_permission_prompt_and_a_usage_limit_block_the_agent_until_its_next_turn() {
     assert_eq!(blocked[0]["level"], "loud");
     assert_eq!(blocked[0]["thread_id"], thread.id.as_str());
 
+    // A mistake in the settings file must not lose the usage limit: the
+    // hook uses the good values and the defaults for the rest.
+    home.write_config("[accounts]\nlimited_for = \"1h\"\nhandoff = 7\n");
+
     // The next hook of the turn clears it.
     go(&home, "answered");
     hook_done(&home, &thread, "PostToolBatch", 1);
@@ -283,6 +287,7 @@ fn a_permission_prompt_and_a_usage_limit_block_the_agent_until_its_next_turn() {
     // A usage limit blocks the agent and marks the account for
     // `[accounts] limited_for`.
     hook_done(&home, &thread, "StopFailure", 1);
+    home.write_config("[accounts]\nlimited_for = \"1h\"\n");
     let row = session(&home);
     assert_eq!(row["turn"], "blocked");
     assert_eq!(row["stop_error"], "rate_limit");
@@ -293,6 +298,15 @@ fn a_permission_prompt_and_a_usage_limit_block_the_agent_until_its_next_turn() {
     assert_eq!(marks[0]["seen_at"], home.now_ms());
     assert_eq!(marks[0]["until"], home.now_ms() + 3_600_000);
     assert_eq!(marks[0]["session_id"], row["session_id"]);
+    // It is one loud `usage_limit` event. Kiki moved nothing, and with one
+    // account there is no other to move to.
+    let limited = home.events_of("usage_limit");
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0]["level"], "loud");
+    let detail: Value = serde_json::from_str(limited[0]["detail"].as_str().unwrap()).unwrap();
+    assert_eq!(detail["moved"], false);
+    assert_eq!(detail["next"], json!([]));
+    assert_eq!(home.events_of("agent_blocked").len(), 1);
 
     // A new turn clears the error, and a turn that ends well lifts the
     // mark.
@@ -564,4 +578,34 @@ fn a_hook_from_another_conversation_changes_nothing() {
     let run = home.hook(&thread.workspace, "Stop", &payload, &[]);
     run.expect_ok();
     assert_eq!(session(&home), before);
+}
+
+#[test]
+fn a_hook_whose_input_stays_open_records_its_event_and_returns() {
+    let (home, thread) = setup("claude-code");
+    let session_id = start(&home, &thread);
+    let payload = json!({
+        "session_id": session_id,
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "go on",
+    });
+    // The details are written, but the input is never closed.
+    let mut command = home.command(support::KK_TEST);
+    command
+        .args(["hook", "UserPromptSubmit"])
+        .current_dir(&thread.workspace)
+        .env("KIKI_THREAD", &thread.id)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = support::Stray(command.spawn().unwrap());
+    let mut input = child.0.stdin.take().unwrap();
+    use std::io::Write;
+    input.write_all(payload.to_string().as_bytes()).unwrap();
+    input.flush().unwrap();
+
+    let status = wait_for("the hook to return", SOON, || child.0.try_wait().unwrap());
+    assert!(status.success());
+    assert_eq!(session(&home)["turn"], "working");
+    drop(input);
 }

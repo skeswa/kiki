@@ -77,16 +77,25 @@ pub fn record(
     }
 
     let now = outside.clock.now_ms();
-    // Only a usage limit needs a setting, so the file is read only then.
-    let limited_for = match &event.kind {
+    // Only a usage limit needs the settings, so the file is read only
+    // then. A mistake in the file must not lose this record, so the
+    // settings are read the forgiving way, with defaults for bad values.
+    // The other accounts listed are named in the `usage_limit` event.
+    let (limited_for, accounts) = match &event.kind {
         HookKind::StopFailed { error } if error.as_deref() == Some("rate_limit") => {
-            config::Config::load()?
-                .settings(None)
-                .accounts
-                .limited_for
-                .as_millis() as i64
+            match config::Config::read() {
+                Ok(config) => {
+                    let settings = config.settings(Some(&live.workspace));
+                    (
+                        settings.accounts.limited_for.as_millis() as i64,
+                        super::accounts::listed(&settings, live.harness).to_vec(),
+                    )
+                }
+                // No home folder: the documented default of 5 hours.
+                Err(_) => (5 * 60 * 60 * 1000, Vec::new()),
+            }
         }
-        _ => 0,
+        _ => (0, Vec::new()),
     };
     let folder_found = std::env::var_os(harness.account_variable()).map(PathBuf::from);
     store.write(|tx| {
@@ -98,7 +107,10 @@ pub fn record(
             &event,
             event_name,
             now,
-            limited_for,
+            Limit {
+                lasts: limited_for,
+                accounts: &accounts,
+            },
             folder_found.as_deref(),
         )
     })?;
@@ -163,9 +175,10 @@ fn save(
     event: &HookEvent,
     event_name: &str,
     now: i64,
-    limited_for: i64,
+    limit: Limit<'_>,
     folder_found: Option<&Path>,
 ) -> Result<(), Failure> {
+    let limited_for = limit.lasts;
     let session = live.session_id.as_str();
     let set = |sql: &str, extra: &[&dyn rusqlite::ToSql]| -> Result<(), Failure> {
         let mut values: Vec<&dyn rusqlite::ToSql> = vec![&session];
@@ -282,6 +295,7 @@ fn save(
         }
         HookKind::StopFailed { error } => {
             set("turn = 'blocked', stop_error = ?2", &[error])?;
+            stopped_by_error(tx, live, error.as_deref(), &limit, now)?;
             if error.as_deref() == Some("rate_limit") {
                 // The hook gives no reset time, so the mark lasts
                 // `[accounts] limited_for`. A newer limit replaces it.
@@ -306,6 +320,83 @@ fn save(
         // gone, and then counts the end as clean rather than a crash.
         HookKind::SessionEnded { .. } => {}
     }
+    Ok(())
+}
+
+/// What a usage limit needs from the settings.
+struct Limit<'a> {
+    /// How long a limit mark lasts, in milliseconds.
+    lasts: i64,
+    /// The accounts listed for the thread's harness.
+    accounts: &'a [String],
+}
+
+/// Raises an attention event once when a turn ends with an error: a
+/// `usage_limit` for a usage limit, or `agent_blocked` for any other error
+/// (`docs/reference/book/12-observability.md#attention-events`). A second
+/// report of the same cut-off turn raises nothing.
+///
+/// This build never hands a thread to another account, so a usage limit
+/// always says "kiki did not move the thread". It names the command that
+/// would, for each other listed account with no limit mark.
+fn stopped_by_error(
+    tx: &Transaction<'_>,
+    live: &Live,
+    error: Option<&str>,
+    limit: &Limit<'_>,
+    now: i64,
+) -> Result<(), Failure> {
+    if live.turn.as_deref() == Some("blocked") {
+        return Ok(());
+    }
+    let (kind, detail) = if error == Some("rate_limit") {
+        let mut next = Vec::new();
+        for account in limit.accounts {
+            if *account == live.account {
+                continue;
+            }
+            let marked: bool = tx
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM account_limits
+                       WHERE harness = ?1 AND account = ?2 AND until > ?3)",
+                    params![live.harness.as_str(), account, now],
+                    |row| row.get(0),
+                )
+                .map_err(db("read the limit marks"))?;
+            if !marked {
+                next.push(format!("kk restart {} --account {account}", live.slug));
+            }
+        }
+        (
+            "usage_limit",
+            json!({
+                "session_id": live.session_id,
+                "account": live.account,
+                "moved": false,
+                "next": next,
+            }),
+        )
+    } else {
+        (
+            "agent_blocked",
+            json!({
+                "session_id": live.session_id,
+                "why": format!("the turn ended with an error: {}", error.unwrap_or("unknown")),
+            }),
+        )
+    };
+    record_event(
+        tx,
+        &Event {
+            at: now,
+            repo_id: Some(&live.repo_id),
+            thread_id: Some(&live.thread_id),
+            actor: "kiki",
+            kind,
+            level: "loud",
+            detail,
+        },
+    )?;
     Ok(())
 }
 

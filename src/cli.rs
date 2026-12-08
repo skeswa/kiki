@@ -614,9 +614,12 @@ fn hook_steps(
     outside: &Outside,
     event: Option<&str>,
 ) -> Result<crate::outside::harness::HookOutput, Failure> {
+    // A mistake in the settings file stops commands, but a hook must still
+    // record what happened, so it reads the file the forgiving way: a bad
+    // value is left out and its default used.
+    let state_dir = config::Config::read()?.settings(None).paths.state_dir;
     // No file, an older file, or a newer one: the hook does not migrate.
     // The next command does that, as the schema chapter says.
-    let state_dir = config::state_dir()?;
     let Some(mut store) = Store::open_for_hook(&state_dir)? else {
         return Ok(Default::default());
     };
@@ -635,15 +638,55 @@ fn hook_steps(
 
 /// The event's details, which the harness writes to standard input. A
 /// terminal is never read, because nobody would type the end of it.
+///
+/// A harness that writes the details but never closes the input would
+/// make a plain "read to the end" wait forever, and the agent with it. So
+/// reading stops as soon as the bytes form one whole JSON value, at the
+/// end of the input, or after [`HOOK_INPUT_WAIT`], whichever comes first.
 fn read_hook_input() -> Vec<u8> {
     use std::io::{IsTerminal, Read};
-    let mut input = Vec::new();
+    use std::sync::mpsc;
     let stdin = std::io::stdin();
-    if !stdin.is_terminal() {
-        let _ = stdin.lock().read_to_end(&mut input);
+    if stdin.is_terminal() {
+        return Vec::new();
     }
-    input
+    let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+    // The reader may stay stuck in `read`; it ends with the process.
+    std::thread::spawn(move || {
+        let mut chunk = [0_u8; 64 * 1024];
+        let mut stdin = std::io::stdin().lock();
+        loop {
+            match stdin.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(read) => {
+                    if sender.send(chunk[..read].to_vec()).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    let until = std::time::Instant::now() + HOOK_INPUT_WAIT;
+    let mut input = Vec::new();
+    loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        match receiver.recv_timeout(left) {
+            Ok(chunk) => {
+                input.extend_from_slice(&chunk);
+                if serde_json::from_slice::<serde_json::Value>(&input).is_ok() {
+                    return input;
+                }
+            }
+            // The end of the input, or no more time.
+            Err(_) => return input,
+        }
+    }
 }
+
+/// How long a hook waits for its details. It is well inside the time an
+/// agent waits for a hook, and far longer than a harness takes to write
+/// them.
+const HOOK_INPUT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 fn print(as_json: bool, output: &Output) {
     if output.json.is_null() && output.text.is_empty() {
