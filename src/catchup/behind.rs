@@ -214,7 +214,6 @@ fn follow_trunk(
             .map_err(db("list the root threads"))?
     };
     let untested = crate::arrive::landing::waiting_for_test(tx, repo_id, trunk, chains)?;
-    let landed = crate::arrive::landing::landed_bases(tx, repo_id)?;
     for (thread_id, synced_base, pinned) in roots {
         let Some(chain) = chains.get(&thread_id) else {
             continue;
@@ -230,8 +229,10 @@ fn follow_trunk(
             continue;
         }
         // It sits on a landed revision, or on work below one, as a child
-        // that had not yet moved up when its parent landed.
-        if let Some(holds) = landed.get(on).or(chain.landed_in.as_ref()) {
+        // that had not yet moved up when its parent landed. The chain
+        // counts only a landing that trunk still holds; after a force-push
+        // that dropped it, the thread stays where it is.
+        if let Some(holds) = chain.landed_in.as_ref() {
             let to = match trunk {
                 Some(trunk) if !pinned => trunk,
                 _ => holds.as_str(),

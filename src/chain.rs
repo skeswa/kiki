@@ -199,9 +199,18 @@ pub fn read_repo(
         let trunk = graph.trunk();
         // What each landing holds above trunk: the landed revision and
         // the work below it.
+        // A landing whose trunk commit trunk no longer holds, as after a
+        // force-push, proves nothing any more, so no thread moves off its
+        // work because of it (`02-invariants.md#kiki-never-guesses`).
         let held: Vec<(HashSet<String>, &Landing)> = landings
             .iter()
             .filter(|landing| graph.nodes.contains_key(&landing.revision))
+            .filter(|landing| {
+                graph
+                    .nodes
+                    .get(&landing.commit)
+                    .is_some_and(|node| node.in_trunk && !node.hidden)
+            })
             .map(|landing| (graph.ancestors(&landing.revision, &trunk), landing))
             .collect();
         for chain in chains.values_mut() {
@@ -518,6 +527,10 @@ fn read_graph(
     for landing in landings {
         if is_id(&landing.revision, |c| c.is_ascii_hexdigit()) {
             revset.push_str(&format!(" | (::present({}) ~ ::trunk())", landing.revision));
+        }
+        // The trunk commit that holds it, to see that trunk still does.
+        if is_id(&landing.commit, |c| c.is_ascii_hexdigit()) {
+            revset.push_str(&format!(" | present({})", landing.commit));
         }
     }
     for thread in threads {

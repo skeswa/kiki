@@ -276,7 +276,19 @@ fn a_squash_where_a_reviewer_changed_the_same_line_needs_kk_landed() {
         .kk_below_harness(&w.auth.id, &w.repo, &["landed", "auth", "--as", &s1])
         .expect_code(3);
     // A commit that is not on trunk is refused.
-    w.kk(&["landed", "auth", "--as", &a1]).expect_code(4);
+    let run = w.kk(&["landed", "auth", "--as", &a1, "--json"]);
+    run.expect_code(4);
+    assert_eq!(run.json()["error"]["reason"], "not_on_trunk");
+    // A commit jj cannot find is not there at all: code 2
+    // (`09-commands.md#exit-codes`).
+    let run = w.kk(&["landed", "auth", "--as", "deadbeef", "--json"]);
+    run.expect_code(2);
+    assert_eq!(run.json()["error"]["reason"], "no_commit");
+    // The trunk commit the thread started on came before its work.
+    let base = w.row("auth")["synced_base"].as_str().unwrap().to_string();
+    let run = w.kk(&["landed", "auth", "--as", &base, "--json"]);
+    run.expect_code(4);
+    assert_eq!(run.json()["error"]["reason"], "before_the_work");
     assert_eq!(w.row("auth")["lifecycle"], "active");
 
     let run = w.kk(&["landed", "auth", "--as", &s1, "--json"]);
@@ -639,6 +651,118 @@ fn a_tip_saved_during_the_merge_test_is_not_called_landed() {
     assert_eq!(detail["newer_work"], json!(true), "{detail:#}");
     assert!(w.home.events_of("new_work_after_landing").is_empty());
     w.assert_no_test_commit();
+}
+
+/// `kk landed` refuses a thread whose parent closed without landing: the
+/// parent's work below it never reached trunk (`07-publishing.md`, step
+/// 4). Detection does not test such a child either.
+#[test]
+fn a_child_of_a_parent_that_closed_without_landing_cannot_land() {
+    let w = world();
+    let a1 = w.home.finish(&w.auth, "a.txt", "A1");
+    let tests = w.home.add_child(&w.repo, &w.repo_id, "tests", &w.auth, &a1);
+    w.home.finish(&tests, "b.txt", "B1");
+    w.kk(&["ls"]).expect_ok();
+    // The parent is kept and closed; its work never reached trunk.
+    w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET lifecycle = 'closed', closed_at = 1 WHERE thread_id = ?1",
+            [&w.auth.id],
+        )
+        .unwrap();
+    });
+    w.land(&[("Fix the docs", &[("README.md", Some("new docs\n"))])]);
+    w.kk(&["ls"]).expect_ok();
+    let tested: Vec<Value> = w.home.rows(&format!(
+        "SELECT 1 FROM operations WHERE kind = 'check' AND thread_id = '{}'",
+        tests.id
+    ));
+    assert!(tested.is_empty(), "{tested:?}");
+
+    let run = w.kk(&["landed", "tests", "--json"]);
+    run.expect_code(4);
+    assert_eq!(run.json()["error"]["reason"], "parent_not_landed");
+    assert_eq!(w.row("tests")["lifecycle"], "active");
+}
+
+/// A child whose parent landed in S is tested only against S and newer
+/// trunk commits. Older ones cannot hold its work, since a merge into
+/// them would carry the parent's work too.
+#[test]
+fn a_landed_parents_child_is_tested_from_the_parents_landing_on() {
+    let w = world();
+    let a1 = w.home.finish(&w.auth, "a.txt", "A1");
+    let tests = w.home.add_child(&w.repo, &w.repo_id, "tests", &w.auth, &a1);
+    w.home.finish(&tests, "b.txt", "B1");
+    w.kk(&["ls"]).expect_ok();
+    // A busy trunk: two other commits, then the squash of `auth`, all in
+    // one fetch.
+    let [_x1, _x2, s1]: [String; 3] = w
+        .land(&[
+            ("Other one", &[("x1.txt", Some("x1\n"))]),
+            ("Other two", &[("x2.txt", Some("x2\n"))]),
+            ("Add auth (#12)", &[("a.txt", Some("A1\n"))]),
+        ])
+        .try_into()
+        .unwrap();
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a1, &s1, "merge");
+    w.kk(&["ls"]).expect_ok();
+
+    // One merge test of B1, into S1 itself, and none into the older two.
+    let tested: Vec<Value> = w.home.rows(&format!(
+        "SELECT json_extract(plan, '$.commit') AS commit_id FROM operations
+             WHERE kind = 'check' AND thread_id = '{}'",
+        tests.id
+    ));
+    assert_eq!(tested, [json!({ "commit_id": s1 })]);
+    assert_eq!(w.row("tests")["landing_seen"], json!(s1));
+    let updates = w.home.base_updates(&tests.id);
+    assert_eq!(updates.len(), 1, "{updates:#?}");
+    assert_eq!(updates[0]["to_commit"], json!(s1));
+}
+
+/// A landing that trunk no longer holds, as after a force-push, proves
+/// nothing. A thread with newer work above the landed revision stays
+/// where it is, and none of its revisions leave its folder
+/// (`02-invariants.md#kiki-never-guesses`).
+#[test]
+fn a_landing_that_trunk_drops_moves_nothing() {
+    let (w, a1, _a2) = two_revisions();
+    w.land(&[("Add a (#11)", &[("a.txt", Some("A1\n"))])]);
+    w.kk(&["ls"]).expect_ok();
+    let updates = w.home.base_updates(&w.auth.id);
+    assert_eq!(updates.len(), 1, "{updates:#?}");
+    assert_eq!(updates[0]["from_commit"], json!(a1));
+
+    // Trunk goes back to before the squash.
+    w.home.jj(
+        &w.repo,
+        &[
+            "bookmark",
+            "set",
+            "main",
+            "-r",
+            "main-",
+            "--allow-backwards",
+        ],
+    );
+    w.home.jj(&w.repo, &["git", "push", "--bookmark", "main"]);
+    w.kk(&["ls"]).expect_ok();
+    assert!(
+        w.home.base_updates(&w.auth.id).is_empty(),
+        "{:#?}",
+        w.home.base_updates(&w.auth.id)
+    );
+    w.home.kk_in(&w.auth.workspace, &["sync"]).expect_ok();
+    assert_eq!(
+        std::fs::read_to_string(w.auth.workspace.join("a.txt")).unwrap(),
+        "A1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.auth.workspace.join("b.txt")).unwrap(),
+        "A2\n"
+    );
 }
 
 /// `auth` with a bookmark and two finished revisions, as in

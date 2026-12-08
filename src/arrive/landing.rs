@@ -298,7 +298,10 @@ struct Candidate {
 /// The threads of a repo that landing detection should look at, before
 /// knowing whether they have finished work: open or kept, not diverged,
 /// not yet checked against `trunk`, with no update or other action under
-/// way, and whose parent, if any, landed or closed already. A thread with
+/// way, and whose parent, if any, landed already. A parent that closed
+/// without landing never brought its work to trunk, so the child's work,
+/// which sits on it, cannot have landed alone; if both landed in one
+/// squash, the parent is tested first and found. A thread with
 /// nothing tested yet starts from its base, so one that sits on trunk's
 /// newest commit has nothing to test.
 const CANDIDATES: &str = "SELECT t.thread_id, t.lifecycle, t.synced_base, t.tip_commit,
@@ -309,8 +312,7 @@ const CANDIDATES: &str = "SELECT t.thread_id, t.lifecycle, t.synced_base, t.tip_
             OR (t.lifecycle = 'closed' AND t.arrived_how IS NULL
                 AND t.tip_commit IS NOT NULL))
        AND COALESCE(t.landing_seen, t.synced_base) IS NOT ?2
-       AND (t.parent_id IS NULL OR p.arrived_how = 'landed'
-            OR p.lifecycle IN ('closed','failed'))
+       AND (t.parent_id IS NULL OR p.arrived_how = 'landed')
        AND NOT EXISTS (SELECT 1 FROM base_updates u WHERE u.thread_id = t.thread_id
                        AND u.state IN ('updating','recovery'))
        AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.thread_id = t.thread_id
@@ -612,7 +614,10 @@ fn test_thread(
     };
     let from = match seen.as_deref() {
         Some(seen) if in_trunk(cx, root, head, seen)? => seen.to_string(),
-        _ => base.clone(),
+        _ => match below_landing(cx, store.reader(), root, head, &repo.repo_id, base)? {
+            Some(below) => below,
+            None => base.clone(),
+        },
     };
     let new = new_trunk_commits(cx, root, head, &from)?;
     let revisions = if new.is_empty() {
@@ -734,6 +739,51 @@ fn test_thread(
     } else {
         Tested::Later
     })
+}
+
+/// Where to start testing a thread whose base is a revision that landed,
+/// such as a child whose parent landed: the trunk commit just below the
+/// one that holds that revision. Trunk commits from before then cannot
+/// hold the thread's work, since a merge into them would carry the
+/// parent's work too. So a busy trunk costs no test of each older commit.
+/// The landing commit itself is still tested, since the parent and the
+/// child may have landed in one squash.
+///
+/// `None` when the base is no landed revision, or its landing is no
+/// longer on trunk.
+fn below_landing(
+    cx: &Context<'_>,
+    conn: &Connection,
+    root: &Path,
+    head: &str,
+    repo_id: &str,
+    base: &str,
+) -> Result<Option<String>, Failure> {
+    let Some(landed) = landed_bases(conn, repo_id)?.remove(base) else {
+        return Ok(None);
+    };
+    if !in_trunk(cx, root, head, &landed)? {
+        return Ok(None);
+    }
+    let parents = crate::update::read_op(
+        cx,
+        root,
+        Some(head),
+        &[
+            "log",
+            "--no-graph",
+            "-r",
+            &landed,
+            "-T",
+            r#"parents.map(|c| c.commit_id()).join(",")"#,
+        ],
+    )?;
+    Ok(parents
+        .trim()
+        .split(',')
+        .next()
+        .filter(|parent| is_id(parent))
+        .map(str::to_string))
 }
 
 /// Whether the settings allow the GitHub lookup for the repo at `root`.
@@ -1531,9 +1581,10 @@ pub struct Landed {
 /// in which a reviewer changed the same line.
 ///
 /// The commit must be on trunk; the default is trunk's newest commit. It
-/// refuses with code 4 if the commit is not on trunk, if the thread's
-/// parent has not landed, or if the thread has no finished work to land.
-/// The caller checks that it is the owner.
+/// refuses with code 2 if jj finds no such commit, and with code 4 if the
+/// commit is not on trunk or is at or below the thread's base, if the
+/// thread's parent has not landed, or if the thread has no finished work
+/// to land. The caller checks that it is the owner.
 pub fn landed(
     cx: &Context<'_>,
     store: &mut Store,
@@ -1580,12 +1631,27 @@ pub fn landed(
         .ok_or_else(|| Failure::new(4, "no_repo", "the thread's repo is not registered"))?;
     let root = repo.root_path.clone();
     let wanted = as_commit.unwrap_or("trunk()");
+    // A commit jj cannot find is something that is not there: code 2
+    // (`09-commands.md#exit-codes`).
     let (commit, _) = crate::update::commit_of(cx, &root, wanted)?
-        .ok_or_else(|| Failure::new(4, "not_on_trunk", format!("jj finds no commit {wanted}")))?;
+        .ok_or_else(|| Failure::new(2, "no_commit", format!("jj finds no commit {wanted}")))?;
     if !crate::update::is_ancestor(cx, &root, &commit, "trunk()")? {
         return refuse(
             "not_on_trunk",
             format!("{} is not on trunk", short(&commit)),
+        );
+    }
+    // A trunk commit at or below the thread's base came before its work,
+    // so it cannot hold it. Taking it would move a pinned child back.
+    if is_id(&row.synced_base) && crate::update::is_ancestor(cx, &root, &commit, &row.synced_base)?
+    {
+        return refuse(
+            "before_the_work",
+            format!(
+                "{} is at or below the base of {}, so it cannot hold its work",
+                short(&commit),
+                row.slug
+            ),
         );
     }
     let Some(tip) = row.tip_commit.clone() else {
@@ -1681,15 +1747,14 @@ struct LandedRow {
     synced_base: String,
     tip_commit: Option<String>,
     landing_seen: Option<String>,
-    /// The parent's name, and whether it landed or closed.
+    /// The parent's name, and whether it landed.
     parent: Option<(String, bool)>,
 }
 
 fn landed_row(conn: &Connection, thread_id: &str) -> Result<Option<LandedRow>, Failure> {
     conn.query_row(
         "SELECT t.slug, t.repo_id, t.lifecycle, t.arrived_how, t.diverged, t.synced_base,
-           t.tip_commit, t.landing_seen, p.slug,
-           p.arrived_how = 'landed' OR p.lifecycle IN ('closed','failed')
+           t.tip_commit, t.landing_seen, p.slug, p.arrived_how = 'landed'
          FROM threads t LEFT JOIN threads p ON p.thread_id = t.parent_id
          WHERE t.thread_id = ?1",
         [thread_id],
