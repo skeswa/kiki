@@ -394,6 +394,39 @@ pub fn save_message(
     })
 }
 
+/// Stores a note that also wakes the agent, as a failed check does
+/// (`docs/reference/book/07-publishing.md#checks`). It joins the thread's
+/// waiting wake, or starts one, as [`save_message`] does. Returns whether
+/// it stored a note; one for the same reason is not stored twice.
+pub fn store_waking(
+    tx: &Transaction<'_>,
+    note_id: &str,
+    thread_id: &str,
+    kind: &str,
+    cause: &str,
+    text: &str,
+    now: i64,
+) -> Result<bool, Failure> {
+    let exists: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM notes WHERE thread_id = ?1 AND kind = ?2 AND cause = ?3)",
+            params![thread_id, kind, cause],
+            |row| row.get(0),
+        )
+        .map_err(db("look for a note"))?;
+    if exists {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO notes (note_id, thread_id, kind, text, cause, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![note_id, thread_id, kind, text, cause, now],
+    )
+    .map_err(db("store a note"))?;
+    wake::join(tx, thread_id, note_id, now)?;
+    Ok(true)
+}
+
 /// Whether a message from `kk prompt` still waits to reach the thread's
 /// agent. No harness took it, kiki has not given up on it, and its wake,
 /// if any, was not delivered. `kk wait` does not count such a thread as

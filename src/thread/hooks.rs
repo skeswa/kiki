@@ -386,6 +386,15 @@ pub fn update_now(cx: &Context<'_>, store: &mut Store, recorded: Recorded) -> An
             .as_array()
             .is_some_and(|conflicts| !conflicts.is_empty());
     }
+    // A helper that is ready folds into this thread at its safe moment
+    // (`docs/reference/book/07-publishing.md#folding-into-a-parent`).
+    // Its cleanup ends terminals, which a hook leaves to the watcher or a
+    // command. The fold's note is given below with the others.
+    if let Some(moment) = moment
+        && !decision.asks()
+    {
+        let _ = crate::arrive::fold_into(cx, store, &found.thread_id, Some(moment), false);
+    }
     // An update's note is stored with its result. A crash here leaves it
     // ungiven, and the next chance gives it.
     cx.stop("note.take:before");
@@ -587,8 +596,12 @@ fn moving(store: &Store, thread_id: &str) -> Result<bool, Failure> {
     store
         .reader()
         .query_row(
+            // A fold moves the parent's files, and its row sits on the
+            // child, with the parent in its plan.
             "SELECT EXISTS (SELECT 1 FROM operations o JOIN operation_steps s USING (operation_id)
-               WHERE o.thread_id = ?1 AND o.kind = 'update' AND o.state = 'running'
+               WHERE ((o.thread_id = ?1 AND o.kind = 'update')
+                   OR (o.kind = 'arrive' AND json_extract(o.plan, '$.parent_id') = ?1))
+                 AND o.state = 'running'
                  AND s.kind = 'prepare' AND s.state IN ('started','done'))",
             [thread_id],
             |row| row.get(0),

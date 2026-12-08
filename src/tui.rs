@@ -537,7 +537,12 @@ impl Asker for Card {
         if self.agreed.as_deref() == Some(plan) {
             return Ok(true);
         }
-        self.asked = Some((plan.to_string(), question.to_string()));
+        // A command may ask a second question after a no, as `kk close`
+        // asks "keep it instead?" after "fold it?". The card shows the
+        // first, and `n` on a card cancels the command.
+        if self.asked.is_none() {
+            self.asked = Some((plan.to_string(), question.to_string()));
+        }
         match self.agreed {
             Some(_) => Err(confirm::plan_changed(plan)),
             None => Ok(false),

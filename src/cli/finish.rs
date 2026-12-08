@@ -62,7 +62,8 @@ pub(crate) fn sync(outside: &Outside, thread: Option<&str>) -> Result<Output, Fa
     let mut json = view.shape();
     json["base"] = json!({ "thread": synced.base_name, "commit": synced.base });
     json["update"] = synced.update.clone().unwrap_or(Value::Null);
-    let text = match &synced.update {
+    json["folded"] = json!(synced.folded);
+    let mut text = match &synced.update {
         // The output is the update's note, which the agent reads as it
         // would read one from a hook (`05-cascade.md#notes`).
         Some(update) => match update["note"]["text"].as_str() {
@@ -83,6 +84,14 @@ pub(crate) fn sync(outside: &Outside, thread: Option<&str>) -> Result<Output, Fa
             short(&synced.base)
         ),
     };
+    for folded in &synced.folded {
+        text.push_str(&format!(
+            "\nfolded    {}, {} revision(s), from {}",
+            short(folded["tip"].as_str().unwrap_or_default()),
+            folded["revisions"].as_u64().unwrap_or(0),
+            folded["thread"].as_str().unwrap_or_default()
+        ));
+    }
     Ok(Output { json, text })
 }
 

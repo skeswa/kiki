@@ -59,12 +59,17 @@ pub(crate) fn record(
     follow_trunk(tx, repo_id, now, chains, trunk)?;
     let children: Vec<(String, String, String, String)> = {
         let mut statement = tx
-            .prepare(
+            .prepare(&format!(
                 "SELECT t.thread_id, t.parent_id, t.synced_base, p.slug
                  FROM threads t JOIN threads p ON p.thread_id = t.parent_id
                  WHERE t.repo_id = ?1 AND t.lifecycle IN ('active','proposed')
-                 ORDER BY t.created_at, t.thread_id",
-            )
+                   -- A child that is folding into its parent moves the
+                   -- parent onto its own tip; it is not behind it.
+                   AND NOT EXISTS (SELECT 1 FROM arrivals a
+                     WHERE a.thread_id = t.thread_id AND a.state = 'moving')
+                   AND NOT EXISTS ({FOLDING_INTO})
+                 ORDER BY t.created_at, t.thread_id"
+            ))
             .map_err(db("list the child threads"))?;
         statement
             .query_map([repo_id], |row| {
@@ -154,6 +159,13 @@ pub fn held_key(thread_id: &str) -> String {
     format!("held.{thread_id}")
 }
 
+/// A fold that is moving thread `t` onto its helper's tip. Until it ends,
+/// `t`'s folder may look stale or rewritten, and the fold itself finishes
+/// the move, so no other update is due (`crate::arrive::fold`).
+const FOLDING_INTO: &str = "SELECT 1 FROM operations o WHERE o.kind = 'arrive'
+    AND o.state IN ('running','undoing','stuck')
+    AND json_extract(o.plan, '$.parent_id') = t.thread_id";
+
 /// Writes down, or forgets, why a child waits for its parent.
 fn set_held(tx: &Transaction<'_>, thread_id: &str, why: Option<&str>) -> Result<(), Failure> {
     match why {
@@ -176,12 +188,13 @@ fn follow_trunk(
 ) -> Result<(), Failure> {
     let roots: Vec<(String, String, bool)> = {
         let mut statement = tx
-            .prepare(
-                "SELECT thread_id, synced_base, pinned FROM threads
-                 WHERE repo_id = ?1 AND parent_id IS NULL
-                   AND lifecycle IN ('active','proposed')
-                 ORDER BY created_at, thread_id",
-            )
+            .prepare(&format!(
+                "SELECT t.thread_id, t.synced_base, t.pinned FROM threads t
+                 WHERE t.repo_id = ?1 AND t.parent_id IS NULL
+                   AND t.lifecycle IN ('active','proposed')
+                   AND NOT EXISTS ({FOLDING_INTO})
+                 ORDER BY t.created_at, t.thread_id"
+            ))
             .map_err(db("list the root threads"))?;
         statement
             .query_map([repo_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))

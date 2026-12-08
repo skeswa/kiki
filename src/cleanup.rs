@@ -293,7 +293,11 @@ impl OperationKind for Cleanup {
         let from = op.plan["from"].as_str().unwrap_or("active");
         let changed = tx
             .execute(
-                "UPDATE threads SET lifecycle = ?1, touched_at = ?2
+                // Work that came back after it arrived did not arrive,
+                // so a thread that goes back to `active` is no longer
+                // `folded` or `landed`.
+                "UPDATE threads SET lifecycle = ?1, touched_at = ?2,
+                   arrived_how = CASE WHEN ?1 = 'arrived' THEN arrived_how ELSE NULL END
                  WHERE thread_id = ?3 AND lifecycle = 'closing'",
                 params![from, now, op.thread_id],
             )

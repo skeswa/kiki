@@ -27,6 +27,10 @@ pub(crate) fn close(
     let mut ask = |plan: &str, question: &str, flag: Option<&str>| asker.ask(plan, question, flag);
     let closed = close::close(&cx, &mut store, &cwd, request, &mut ask)?;
     super::warn(&closed.warnings);
+    match closed.how.as_str() {
+        "proposed" | "folded" | "cancelled" => return Ok(arriving(&closed)),
+        _ => {}
+    }
     let mut lines = vec![match closed.how.as_str() {
         "kept" => format!(
             "kept      {} finished revision(s){}",
@@ -67,6 +71,139 @@ pub(crate) fn close(
             "bookmark": closed.bookmark,
             "trash_path": closed.trash_path,
             "delete_after": closed.delete_after.map(utc_text),
+        }),
+        text: lines.join("\n"),
+    })
+}
+
+/// What `kk close` prints when the thread was proposed, folded, or its
+/// close cancelled (`docs/reference/book/09-commands.md#kk-close`).
+fn arriving(closed: &close::Closed) -> Output {
+    let proposal = closed.proposal.clone().unwrap_or(serde_json::Value::Null);
+    let target = proposal["target"].as_str().unwrap_or("trunk").to_string();
+    let tip = proposal["tip"].as_str().unwrap_or_default();
+    let revisions = proposal["revisions"].as_u64().unwrap_or(0);
+    let mut lines = Vec::new();
+    let lifecycle = match closed.how.as_str() {
+        "folded" => {
+            let folded = closed.folded.clone().unwrap_or_default();
+            lines.push(format!(
+                "folded    {}, {revisions} revision(s), into {target}",
+                close::short(tip)
+            ));
+            lines.push(format!(
+                "before    {target} was {}, {} was {}",
+                close::short(folded["parent_old_tip"].as_str().unwrap_or_default()),
+                closed.name,
+                close::short(tip)
+            ));
+            if let Some(path) = &closed.trash_path {
+                let until = closed
+                    .delete_after
+                    .map(|day| format!(" (until {})", &utc_text(day)[..10]))
+                    .unwrap_or_default();
+                lines.push(format!("trash     {}{until}", tilde(path)));
+            }
+            "arrived"
+        }
+        "cancelled" => {
+            lines.push(format!(
+                "cancelled {} is active again and no longer wants to arrive",
+                closed.name
+            ));
+            "active"
+        }
+        _ => {
+            lines.push(format!(
+                "proposed  {}, {revisions} revision(s), onto {target}",
+                close::short(tip)
+            ));
+            let checks = proposal["checks"].as_array().cloned().unwrap_or_default();
+            let running = checks
+                .iter()
+                .filter(|check| check["state"] == "waiting" || check["state"] == "running")
+                .count();
+            let state = proposal["state"].as_str().unwrap_or_default();
+            if !checks.is_empty() {
+                let names: Vec<&str> = checks
+                    .iter()
+                    .filter_map(|check| check["command"].as_str())
+                    .collect();
+                lines.push(format!(
+                    "gates     {running} of {} check(s) running: {}",
+                    checks.len(),
+                    names.join(", ")
+                ));
+            }
+            match state {
+                "waiting_approval" => {
+                    lines.push(format!(
+                        "next      the owner runs kk approve {}",
+                        closed.name
+                    ));
+                }
+                "ready" => {
+                    let waits = proposal["waits"].as_str().unwrap_or("the parent is busy");
+                    lines.push(format!("waits     {waits}"));
+                    lines.push("next      end your turn, or run kk sync in the parent".to_string());
+                }
+                _ => lines
+                    .push("next      end your turn, or wait for ready and run kk sync".to_string()),
+            }
+            "proposed"
+        }
+    };
+    Output {
+        json: json!({
+            "thread_id": closed.thread_id,
+            "name": closed.name,
+            "lifecycle": lifecycle,
+            "how": closed.how,
+            "arrival": proposal,
+            "folded": closed.folded,
+            "trash_path": closed.trash_path,
+            "delete_after": closed.delete_after.map(utc_text),
+        }),
+        text: lines.join("\n"),
+    }
+}
+
+/// `kk approve`, or `kk approve --reject -m <reason>`.
+pub(crate) fn approve(
+    outside: &Outside,
+    thread: &str,
+    reject: Option<String>,
+) -> Result<Output, Failure> {
+    caller::require_owner("kk approve")?;
+    let Started { cx, mut store, cwd } = begin(outside)?;
+    let done = crate::thread::approve::approve(&cx, &mut store, &cwd, thread, reject.as_deref())?;
+    let mut lines = vec![format!(
+        "{}  {}  {} revision(s), {} file(s), +{} −{}",
+        done.name,
+        close::short(&done.tip),
+        done.revisions,
+        done.files.len(),
+        done.added,
+        done.removed
+    )];
+    lines.push(match (done.rejected, done.arrival_state.as_str()) {
+        (true, _) => format!("rejected; {} is active again", done.name),
+        (false, "arrived") => "approved; folded".to_string(),
+        (false, "returned") => "approved; kept for you to land".to_string(),
+        (false, _) => match &done.waits {
+            Some(why) => format!("approved; {why}"),
+            None => "approved".to_string(),
+        },
+    });
+    Ok(Output {
+        json: json!({
+            "thread_id": done.thread_id,
+            "name": done.name,
+            "tip": done.tip,
+            "files": done.files,
+            "revisions": done.revisions,
+            "approved": !done.rejected,
+            "lifecycle": done.lifecycle,
         }),
         text: lines.join("\n"),
     })

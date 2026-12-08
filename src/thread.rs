@@ -13,6 +13,7 @@
 //! state ([`wait`]).
 
 pub mod accounts;
+pub mod approve;
 pub mod ask;
 pub mod close;
 pub mod create;

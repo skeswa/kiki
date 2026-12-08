@@ -304,46 +304,7 @@ impl OperationKind for Update {
         step: &str,
         now: i64,
     ) -> Result<Option<String>, Failure> {
-        if step != "prepare" {
-            return Ok(None);
-        }
-        let planned: bool = tx
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM operation_steps
-                   WHERE operation_id = ?1 AND kind = 'prepare' AND state = 'planned')",
-                [&op.operation_id],
-                |row| row.get(0),
-            )
-            .map_err(db("read the update's steps"))?;
-        if !planned {
-            return Ok(None);
-        }
-        let mark: Option<i64> = tx
-            .query_row(
-                "SELECT MAX(prompt_waiting) FROM sessions
-                 WHERE thread_id = ?1 AND state IN ('claimed','running')",
-                [&op.thread_id],
-                |row| row.get(0),
-            )
-            .map_err(db("look for a waiting prompt"))?;
-        let gives_way = mark.is_some_and(|mark| {
-            now - mark >= moment::PROMPT_GIVE_WAY_MS && now - mark < moment::PROMPT_MARK_LASTS_MS
-        });
-        // A prompt that waited until near its time limit went in while this
-        // update held the lock. Its turn has begun, so this update must not
-        // move files now either. It waits for the next safe moment.
-        let prompt_went_in: bool = tx
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM meta m, operations o, sessions s
-                   WHERE m.key = ?2 AND o.operation_id = ?1
-                     AND CAST(m.value AS INTEGER) >= o.created_at
-                     AND s.thread_id = o.thread_id AND s.state IN ('claimed','running')
-                     AND s.turn = 'working')",
-                params![&op.operation_id, prompt_in_key(&op.thread_id)],
-                |row| row.get(0),
-            )
-            .map_err(db("look for a prompt that went in"))?;
-        Ok((gives_way || prompt_went_in).then(|| GAVE_WAY.to_string()))
+        gives_way(tx, &op.operation_id, &op.thread_id, step, now)
     }
 
     /// The steps after the save change files, so after a crash they wait
@@ -360,6 +321,58 @@ impl OperationKind for Update {
             moment::Verdict::Wait(why) => Ok(Some(why)),
         }
     }
+}
+
+/// Whether an operation that moves `thread_id`'s files gives way to a
+/// prompt before `step`. An update and a fold both use it: the fold moves
+/// the parent's files.
+pub(crate) fn gives_way(
+    tx: &Transaction<'_>,
+    operation_id: &str,
+    thread_id: &str,
+    step: &str,
+    now: i64,
+) -> Result<Option<String>, Failure> {
+    if step != "prepare" {
+        return Ok(None);
+    }
+    let planned: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM operation_steps
+               WHERE operation_id = ?1 AND kind = 'prepare' AND state = 'planned')",
+            [operation_id],
+            |row| row.get(0),
+        )
+        .map_err(db("read the update's steps"))?;
+    if !planned {
+        return Ok(None);
+    }
+    let mark: Option<i64> = tx
+        .query_row(
+            "SELECT MAX(prompt_waiting) FROM sessions
+             WHERE thread_id = ?1 AND state IN ('claimed','running')",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .map_err(db("look for a waiting prompt"))?;
+    let gives_way = mark.is_some_and(|mark| {
+        now - mark >= moment::PROMPT_GIVE_WAY_MS && now - mark < moment::PROMPT_MARK_LASTS_MS
+    });
+    // A prompt that waited until near its time limit went in while this
+    // update held the lock. Its turn has begun, so this update must not
+    // move files now either. It waits for the next safe moment.
+    let prompt_went_in: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta m, operations o, sessions s
+               WHERE m.key = ?2 AND o.operation_id = ?1
+                 AND CAST(m.value AS INTEGER) >= o.created_at
+                 AND s.thread_id = ?3 AND s.state IN ('claimed','running')
+                 AND s.turn = 'working')",
+            params![operation_id, prompt_in_key(thread_id), thread_id],
+            |row| row.get(0),
+        )
+        .map_err(db("look for a prompt that went in"))?;
+    Ok((gives_way || prompt_went_in).then(|| GAVE_WAY.to_string()))
 }
 
 /// The words in an update's error when it gave way to a prompt.
@@ -551,7 +564,7 @@ fn note_text(
 
 /// The note that tells the agent to wait. It states facts, as notes do
 /// (`docs/reference/book/05-cascade.md#notes`).
-fn recovery_note(plan: &Plan, proof: &Value) -> String {
+pub(crate) fn recovery_note(plan: &Plan, proof: &Value) -> String {
     let id = &plan.update_id[plan.update_id.len().saturating_sub(4)..];
     let files: Vec<String> = proof["failures"]
         .as_array()

@@ -10,7 +10,9 @@
 //! task or subagent, and no other program below its harness. The two
 //! modules meet only in the `base_updates` table, as issue #38 asks.
 //!
-//! Not built here: folding helpers whose gates passed (Stage 3).
+//! After the update, `kk sync` folds every helper whose gates passed into
+//! this thread, at the same safe moment
+//! (`docs/reference/book/07-publishing.md#folding-into-a-parent`).
 
 use std::path::Path;
 
@@ -37,6 +39,9 @@ pub struct Synced {
     /// The update that ran, as [`crate::update::run`] answers, with its
     /// note. `None` when there was nothing to do.
     pub update: Option<serde_json::Value>,
+    /// The helpers that folded into this thread, as
+    /// [`crate::arrive::fold::fold`] answers.
+    pub folded: Vec<serde_json::Value>,
 }
 
 /// One waiting base update.
@@ -51,6 +56,31 @@ pub struct Waiting {
 /// Brings the thread meant by `thread` and `cwd` up to date, as `kk sync`
 /// does. With nothing to do it says so.
 pub fn sync(
+    cx: &Context<'_>,
+    store: &mut Store,
+    cwd: &Path,
+    thread: Option<&str>,
+) -> Result<Synced, Failure> {
+    let mut synced = update(cx, store, cwd, thread)?;
+    let ready: bool = store
+        .reader()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM arrivals WHERE target_id = ?1 AND state = 'ready')",
+            [&synced.thread_id],
+            |found| found.get(0),
+        )
+        .map_err(db("look for helpers to fold"))?;
+    if ready {
+        let row = view::row(store.reader(), &synced.thread_id)?
+            .ok_or_else(|| Failure::new(2, "no_thread", "the thread is gone"))?;
+        let at = moment_for(cx, store, &row)?;
+        synced.folded = crate::arrive::fold_into(cx, store, &synced.thread_id, Some(at), true)?;
+    }
+    Ok(synced)
+}
+
+/// The update part of [`sync`].
+fn update(
     cx: &Context<'_>,
     store: &mut Store,
     cwd: &Path,
@@ -109,6 +139,7 @@ pub fn sync(
             base_name,
             base: row.synced_base,
             update: None,
+            folded: Vec::new(),
         });
     }
     if waiting.is_some() {
@@ -135,6 +166,7 @@ pub fn sync(
                 base_name,
                 base,
                 update: Some(update),
+                folded: Vec::new(),
             })
         }
         Due::Waits(why) => Err(Failure::new(
@@ -148,6 +180,7 @@ pub fn sync(
             base_name,
             base: row.synced_base,
             update: None,
+            folded: Vec::new(),
         }),
     }
 }

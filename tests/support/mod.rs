@@ -423,6 +423,26 @@ impl Home {
         read_lines(&self.layout.harness().join("log.jsonl"))
     }
 
+    /// Waits until the harness of `thread_id` has run its `count`th hook
+    /// for `event`, and returns that log entry. The harness logs a hook
+    /// after the hook has ended, so kiki's records are written by then.
+    pub fn hook_done(&self, thread_id: &str, event: &str, count: usize) -> Value {
+        wait_for(
+            &format!("{event} hook number {count}"),
+            Duration::from_secs(10),
+            || {
+                self.harness_log()
+                    .into_iter()
+                    .filter(|entry| {
+                        entry["kind"] == "hook"
+                            && entry["event"] == event
+                            && entry["thread"] == thread_id
+                    })
+                    .nth(count - 1)
+            },
+        )
+    }
+
     /// Every request the fake Rex server received.
     pub fn rex_requests(&self) -> Vec<Value> {
         read_lines(&self.layout.rex().join("requests.jsonl"))

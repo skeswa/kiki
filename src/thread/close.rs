@@ -12,13 +12,19 @@
 //! | work that arrived                     | cleanup, and the bookmark goes            |
 //! | no changes ever                       | cleanup, and the bookmark goes            |
 //! | only unfinished work, `--unfinished`  | cleanup; the revisions stay in jj         |
-//! | finished work, no parent, `--keep`    | keep revisions and bookmark, cleanup      |
-//! | finished work, no parent, no flag     | show the plan and ask, then as `--keep`   |
+//! | finished work, `--keep`               | keep revisions and bookmark, cleanup      |
+//! | finished work, parent, by an agent    | fold: propose it to the parent            |
+//! | finished work, parent, by the owner   | ask whether to fold, or exit 3            |
+//! | finished work, no parent, no flag     | show the plan and ask; then trunk gates, if set, then as `--keep` |
 //!
-//! Gates, folds, and pull requests come with Stage 3 of
-//! `docs/reference/book/15-build-sequencing.md`, and child threads with
-//! Stage 2. Until then, close refuses the rows that need them with exit
-//! code 4 and says so.
+//! A fold, or a trunk gate, makes the thread `proposed`, and the gates go
+//! on in the background ([`crate::arrive`]). Close does what it can at
+//! once and does not wait: with no gates and an idle parent, the fold
+//! happens before it returns.
+//!
+//! Pull requests and `--keep` with children that must move come later
+//! (`docs/reference/book/15-build-sequencing.md`); close refuses them with
+//! exit code 4 and says so.
 //!
 //! Close never asks while it holds a lock. After the owner answers, it
 //! takes the locks again, saves and reads again, and works out the plan
@@ -27,7 +33,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{unsaved, view, which};
@@ -52,6 +58,9 @@ pub struct Request {
     pub unfinished: bool,
     pub cancel: bool,
     pub with_children: bool,
+    /// The owner already said yes to the plan or the fold. Only close
+    /// itself sets it, when it works out the plan again after asking.
+    pub confirmed: bool,
 }
 
 /// What `kk close` did.
@@ -71,6 +80,10 @@ pub struct Closed {
     pub delete_after: Option<i64>,
     /// Problems that did not stop the close.
     pub warnings: Vec<String>,
+    /// For `proposed`: the arrival, as [`proposal`] describes it.
+    pub proposal: Option<Value>,
+    /// For `folded`: what the fold did.
+    pub folded: Option<Value>,
 }
 
 /// Asks the owner a question at the terminal: `(plan, question, flag)`.
@@ -92,7 +105,16 @@ pub fn close(
     let actor = super::create::caller_name();
 
     check_caller(store, &row, request)?;
+    if request.cancel {
+        return cancel(cx, store, &row, &actor);
+    }
+    if request.with_children && !request.confirmed {
+        return with_children(cx, store, cwd, &row, request, ask);
+    }
     check_flags(store, &row, request, &settings)?;
+    if row.lifecycle == "proposed" {
+        return still_proposed(cx, store, &row);
+    }
     check_state(store, &row, request)?;
     if row.workspace.symlink_metadata().is_err() {
         return Err(Failure::new(
@@ -113,38 +135,45 @@ pub fn close(
     lock_thread(&mut held, &thread_id, depth)?;
     let mut decided = decide(cx, store, &mut held, &repo, &row, request, &settings)?;
 
-    if let Some(question) = decided.question.clone() {
+    if let Some(first) = decided.question.clone() {
         // Never hold a lock while a person reads.
         drop(held);
-        if !ask(&question, "Close it?", Some("--keep"))? {
-            return Err(Failure::failed("declined", "nothing was done"));
+        let mut question = first;
+        while !ask(&question.plan, &question.ask, Some(question.flag))? {
+            match question.otherwise.take() {
+                Some(next) => question = *next,
+                None => return Err(Failure::failed("declined", "nothing was done")),
+            }
         }
         held = Held::new(&cx.locks);
         lock_thread(&mut held, &thread_id, depth)?;
-        let again = decide(
-            cx,
-            store,
-            &mut held,
-            &repo,
-            &row,
-            &Request {
-                keep: true,
-                ..request.clone()
-            },
-            &settings,
-        )?;
-        let ending = ending_text(cx, store, &row)?;
-        let shown_again = plan_text(&row, &again.plan, &settings, cx.now(), ending.as_deref());
-        if shown_again != question {
-            return Err(Failure::new(
-                4,
-                "plan_changed",
-                format!(
-                    "the plan changed while you read it, so nothing was done. The new plan:\n{shown_again}"
-                ),
-            ));
+        let again = decide(cx, store, &mut held, &repo, &row, &question.then, &settings)?;
+        if question.compare {
+            let ending = ending_text(cx, store, &row)?;
+            let shown_again = plan_text(&row, &again.plan, &settings, cx.now(), ending.as_deref());
+            if shown_again != question.plan {
+                return Err(Failure::new(
+                    4,
+                    "plan_changed",
+                    format!(
+                        "the plan changed while you read it, so nothing was done. The new plan:\n{shown_again}"
+                    ),
+                ));
+            }
         }
         decided = again;
+    }
+
+    match decided.plan.how.as_str() {
+        "fold" => {
+            drop(held);
+            return fold(cx, store, &row, &decided.plan, &actor);
+        }
+        "trunk" => {
+            drop(held);
+            return propose_to_trunk(cx, store, &row, &decided.plan, &settings, &actor);
+        }
+        _ => {}
     }
 
     let now = cx.now();
@@ -242,13 +271,453 @@ pub fn close(
         trash_path: plan["trash_path"].as_str().map(PathBuf::from),
         delete_after,
         warnings,
+        proposal: None,
+        folded: None,
     })
+}
+
+/// A close with nothing more to clean up: what it says about `row`.
+fn closed_as(row: &view::Row, how: &str) -> Closed {
+    Closed {
+        thread_id: row.thread_id.clone(),
+        name: row.slug.clone(),
+        how: how.to_string(),
+        kept: Vec::new(),
+        unfinished: Vec::new(),
+        bookmark: row.bookmark.clone(),
+        trash_path: None,
+        delete_after: None,
+        warnings: Vec::new(),
+        proposal: None,
+        folded: None,
+    }
+}
+
+/// `kk close --cancel`: drops the wish to arrive.
+fn cancel(
+    cx: &Context<'_>,
+    store: &mut Store,
+    row: &view::Row,
+    actor: &str,
+) -> Result<Closed, Failure> {
+    let thread = crate::arrive::thread(store.reader(), &row.thread_id)?
+        .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {}", row.slug)))?;
+    let open = crate::arrive::open_of(store.reader(), &row.thread_id)?;
+    if open
+        .as_ref()
+        .is_some_and(|arrival| arrival.state == "moving")
+    {
+        return Err(Failure::new(
+            4,
+            "folding",
+            format!(
+                "{} is folding right now, so it cannot be cancelled",
+                row.slug
+            ),
+        ));
+    }
+    let who = if crate::caller::is_agent() {
+        "an agent"
+    } else {
+        "the owner"
+    };
+    if !crate::arrive::cancel(
+        store,
+        &thread,
+        actor,
+        &format!("{who} cancelled the close"),
+        cx.now(),
+    )? {
+        return Err(Failure::new(
+            4,
+            "not_proposed",
+            format!(
+                "{} is not proposed, so there is nothing to cancel",
+                row.slug
+            ),
+        ));
+    }
+    Ok(closed_as(row, "cancelled"))
+}
+
+/// `kk close` on a thread that is already `proposed`: a new close starts
+/// the count of failed attempts again, and the gates go on.
+fn still_proposed(cx: &Context<'_>, store: &mut Store, row: &view::Row) -> Result<Closed, Failure> {
+    store.write(|tx| {
+        tx.execute(
+            &format!(
+                "UPDATE arrivals SET check_tries = 0 WHERE thread_id = ?1
+                 AND state IN ({})",
+                crate::arrive::OPEN
+            ),
+            [&row.thread_id],
+        )
+        .map_err(db("reset the failed attempts"))?;
+        Ok(())
+    })?;
+    after_proposing(cx, store, row)
+}
+
+/// Proposes a helper's finished tip to its parent, then moves it as far
+/// as it goes now. The child must sit on its parent's newest finished
+/// tip, with no conflicts: a waiting base update runs first
+/// (`07-publishing.md#proposed-work`).
+fn fold(
+    cx: &Context<'_>,
+    store: &mut Store,
+    row: &view::Row,
+    plan: &Plan,
+    actor: &str,
+) -> Result<Closed, Failure> {
+    let parent_id = row
+        .parent_id
+        .clone()
+        .ok_or_else(|| Failure::new(4, "no_parent", "there is no parent to fold into"))?;
+    // Only the owner or the parent's own agent starts a fold
+    // (`03-threads.md#closing-a-thread`).
+    if let Some(agent) = crate::caller::current().agent_thread()
+        && agent != parent_id
+    {
+        return Err(Failure::new(
+            3,
+            "not_parent_agent",
+            format!(
+                "only the owner or the agent of its parent may fold {}; you may close it with --keep",
+                row.slug
+            ),
+        ));
+    }
+    let owner = !crate::caller::is_agent();
+    let waiting: bool = store
+        .reader()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM base_updates WHERE thread_id = ?1
+               AND state = 'waiting')",
+            [&row.thread_id],
+            |found| found.get(0),
+        )
+        .map_err(db("read the thread's updates"))?;
+    if waiting {
+        let at = owner.then_some(crate::update::moment::Moment::OwnerSync);
+        if let crate::update::due::Due::Ran(update) =
+            crate::update::due::run(cx, store, &row.thread_id, at)?
+            && update["conflicts"]
+                .as_array()
+                .is_some_and(|conflicts| !conflicts.is_empty())
+        {
+            return Err(conflicted(row));
+        }
+    }
+    // The update moved its revisions: read them again.
+    if waiting {
+        catchup::look_again(cx, store, &row.repo_id)?;
+    }
+    let thread = crate::arrive::thread(store.reader(), &row.thread_id)?
+        .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {}", row.slug)))?;
+    if thread.conflicted {
+        return Err(conflicted(row));
+    }
+    let tip = thread
+        .tip_commit
+        .clone()
+        .or_else(|| plan.tip.clone())
+        .ok_or_else(|| Failure::new(4, "nothing_finished", "there is no finished work"))?;
+    let base = crate::arrive::target_base(store.reader(), &thread, Some(&parent_id))?
+        .ok_or_else(|| Failure::new(4, "no_parent", "the parent thread is gone"))?;
+    let gate = crate::arrive::gate(&thread.root, true);
+    let approval = match gate.approval {
+        // `pr` works only for trunk in v1 (`11-configuration.md#gates`).
+        Approval::Pr => Approval::None,
+        other => other,
+    };
+    let now = cx.now();
+    store.write(|tx| {
+        crate::arrive::propose(
+            tx,
+            &thread,
+            Some(&parent_id),
+            &tip,
+            &base,
+            approval,
+            actor,
+            true,
+            now,
+        )
+    })?;
+    after_proposing(cx, store, row)
+}
+
+fn conflicted(row: &view::Row) -> Failure {
+    Failure::new(
+        4,
+        "conflicted",
+        format!(
+            "{} has conflicts, and its work cannot fold until they are fixed",
+            row.slug
+        ),
+    )
+    .with_next(format!("kk status {}", row.slug))
+}
+
+/// Proposes a root thread's finished tip to the `[arrive.trunk]` gates.
+/// Once they pass, its revisions and bookmark are kept for you to land.
+fn propose_to_trunk(
+    cx: &Context<'_>,
+    store: &mut Store,
+    row: &view::Row,
+    plan: &Plan,
+    settings: &Settings,
+    actor: &str,
+) -> Result<Closed, Failure> {
+    let thread = crate::arrive::thread(store.reader(), &row.thread_id)?
+        .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {}", row.slug)))?;
+    let tip = thread
+        .tip_commit
+        .clone()
+        .or_else(|| plan.tip.clone())
+        .ok_or_else(|| Failure::new(4, "nothing_finished", "there is no finished work"))?;
+    let now = cx.now();
+    store.write(|tx| {
+        crate::arrive::propose(
+            tx,
+            &thread,
+            None,
+            &tip,
+            &thread.synced_base,
+            settings.arrive_trunk.approval,
+            actor,
+            true,
+            now,
+        )
+    })?;
+    after_proposing(cx, store, row)
+}
+
+/// After a close proposed the thread: moves its arrival as far as it goes
+/// now, then says where it stands.
+fn after_proposing(
+    cx: &Context<'_>,
+    store: &mut Store,
+    row: &view::Row,
+) -> Result<Closed, Failure> {
+    let owner = !crate::caller::is_agent();
+    let folded =
+        crate::arrive::drive_threads(cx, store, std::slice::from_ref(&row.thread_id), owner)?;
+    let now_row = view::row(store.reader(), &row.thread_id)?
+        .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {}", row.slug)))?;
+    let mut closed = closed_as(&now_row, "proposed");
+    closed.proposal = Some(proposal(cx, store, &row.thread_id)?);
+    if let Some(folded) = folded {
+        closed.how = "folded".to_string();
+        closed.trash_path = folded["trash_path"].as_str().map(PathBuf::from);
+        closed.delete_after = match &closed.trash_path {
+            Some(path) => store
+                .reader()
+                .query_row(
+                    "SELECT delete_after FROM trash WHERE trash_path = ?1",
+                    [path.to_string_lossy()],
+                    |found| found.get(0),
+                )
+                .optional()
+                .map_err(db("read the trash entry"))?
+                .flatten(),
+            None => None,
+        };
+        closed.folded = Some(folded);
+    } else if now_row.lifecycle == "closed" {
+        // A trunk thread with nothing left to wait for was kept at once.
+        closed.how = "kept".to_string();
+    }
+    Ok(closed)
+}
+
+/// Where a thread's newest arrival stands, for `kk close` and
+/// `kk status`: its tip, base, target, revisions, and gates.
+pub fn proposal(cx: &Context<'_>, store: &Store, thread_id: &str) -> Result<Value, Failure> {
+    let found: Option<Value> = store
+        .reader()
+        .query_row(
+            "SELECT a.arrival_id, p.slug, a.tip, a.base, a.state, a.approval, a.check_tries,
+                    a.reason
+             FROM arrivals a LEFT JOIN threads p ON p.thread_id = a.target_id
+             WHERE a.thread_id = ?1 ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1",
+            [thread_id],
+            |row| {
+                Ok(json!({
+                    "arrival_id": row.get::<_, String>(0)?,
+                    "target": row.get::<_, Option<String>>(1)?,
+                    "tip": row.get::<_, String>(2)?,
+                    "base": row.get::<_, String>(3)?,
+                    "state": row.get::<_, String>(4)?,
+                    "approval": row.get::<_, String>(5)?,
+                    "failed_attempts": row.get::<_, i64>(6)?,
+                    "reason": row.get::<_, Option<String>>(7)?,
+                }))
+            },
+        )
+        .optional()
+        .map_err(db("read the arrival"))?;
+    let Some(mut answer) = found else {
+        return Ok(Value::Null);
+    };
+    let text = |key: &str| answer[key].as_str().unwrap_or_default().to_string();
+    let (arrival_id, tip, base, state) =
+        (text("arrival_id"), text("tip"), text("base"), text("state"));
+    let root: String = store
+        .reader()
+        .query_row(
+            "SELECT r.root_path FROM threads t JOIN repos r USING (repo_id)
+             WHERE t.thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .map_err(db("read the repo"))?;
+    let revisions = crate::update::commits(cx, Path::new(&root), &format!("{base}..{tip}"))
+        .map(|list| list.len())
+        .unwrap_or(0);
+    let mut statement = store
+        .reader()
+        .prepare(
+            "SELECT command, state FROM arrival_checks c WHERE arrival_id = ?1 AND tip = ?2
+               AND try = (SELECT MAX(try) FROM arrival_checks d WHERE d.arrival_id = c.arrival_id
+                          AND d.tip = c.tip AND d.position = c.position)
+             ORDER BY position",
+        )
+        .map_err(db("read the checks"))?;
+    let checks: Vec<Value> = statement
+        .query_map(params![arrival_id, tip], |row| {
+            Ok(json!({ "command": row.get::<_, String>(0)?, "state": row.get::<_, String>(1)? }))
+        })
+        .map_err(db("read the checks"))?
+        .collect::<Result<_, _>>()
+        .map_err(db("read the checks"))?;
+    let waits = crate::store::meta(store.reader(), &format!("fold_waits.{thread_id}"))?;
+    answer["revisions"] = json!(revisions);
+    answer["checks"] = json!(checks);
+    answer["waits"] = if state == "ready" {
+        json!(waits)
+    } else {
+        Value::Null
+    };
+    Ok(answer)
+}
+
+/// `kk close --with-children`: shows the plan, asks the owner, then closes
+/// the deepest threads first, each by the same table. It stops at the
+/// first one that refuses or is still `proposed`. Those already closed
+/// stay closed, and running it again goes on from there.
+fn with_children(
+    cx: &Context<'_>,
+    store: &mut Store,
+    cwd: &Path,
+    row: &view::Row,
+    request: &Request,
+    ask: Ask<'_>,
+) -> Result<Closed, Failure> {
+    let plan = children_plan(store, row)?;
+    if !ask(&plan, "Close them all?", None)? {
+        return Err(Failure::failed("declined", "nothing was done"));
+    }
+    if children_plan(store, row)? != plan {
+        return Err(Failure::new(
+            4,
+            "plan_changed",
+            format!(
+                "the plan changed while you read it, so nothing was done. The new plan:\n{}",
+                children_plan(store, row)?
+            ),
+        ));
+    }
+    let mut order = open_descendants(store, &row.thread_id)?
+        .into_iter()
+        .map(|(id, name)| Ok((operations::depth(store, &id)?, id, name)))
+        .collect::<Result<Vec<_>, Failure>>()?;
+    // Deepest first; among equals, the oldest first.
+    order.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut done = Vec::new();
+    for (_, id, name) in order.into_iter().chain(std::iter::once((
+        0,
+        row.thread_id.clone(),
+        row.slug.clone(),
+    ))) {
+        let one = Request {
+            thread: Some(id.clone()),
+            with_children: false,
+            confirmed: false,
+            ..request.clone()
+        };
+        let closed = close(cx, store, cwd, &one, ask).map_err(|failure| {
+            let mut message = format!("{name} was not closed: {}", failure.message);
+            if !done.is_empty() {
+                message.push_str(&format!(
+                    ". Already closed: {}. Run the same command again to go on",
+                    done.join(", ")
+                ));
+            }
+            Failure { message, ..failure }
+        })?;
+        if closed.how == "proposed" {
+            return Err(Failure::new(
+                4,
+                "child_proposed",
+                format!(
+                    "{name} is proposed and waits for its gates, so kiki stopped there. \
+                     Run the same command again once it has arrived"
+                ),
+            ));
+        }
+        if id == row.thread_id {
+            return Ok(closed);
+        }
+        done.push(name);
+    }
+    unreachable!("the thread itself is the last one closed")
+}
+
+/// The plan `--with-children` shows: every open thread below, deepest
+/// first, then the thread itself.
+fn children_plan(store: &Store, row: &view::Row) -> Result<String, Failure> {
+    let mut below = open_descendants(store, &row.thread_id)?
+        .into_iter()
+        .map(|(id, name)| Ok((operations::depth(store, &id)?, name)))
+        .collect::<Result<Vec<_>, Failure>>()?;
+    below.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut lines = vec![format!(
+        "close {} and {} thread(s) below it, deepest first:",
+        row.slug,
+        below.len()
+    )];
+    for (_, name) in below {
+        lines.push(format!("  close   {name}"));
+    }
+    lines.push(format!("  close   {}", row.slug));
+    lines.push("Each is closed by the usual rules; work that folds may wait for its gates.".into());
+    Ok(lines.join("\n"))
 }
 
 /// The decision, and the question to ask first if there is one.
 struct Decided {
     plan: Plan,
-    question: Option<String>,
+    question: Option<Question>,
+}
+
+/// A question close asks before it acts.
+#[derive(Clone)]
+struct Question {
+    /// The plan shown above the question.
+    plan: String,
+    /// The question itself.
+    ask: String,
+    /// The flag that answers it when there is no terminal.
+    flag: &'static str,
+    /// The request to decide again with after a yes.
+    then: Request,
+    /// Whether the plan must be the same when decided again: a close
+    /// that keeps work checks the plan again before it acts
+    /// (`docs/reference/book/04-authority.md#confirming-destructive-commands`).
+    compare: bool,
+    /// The question to ask after a no, if there is one.
+    otherwise: Option<Box<Question>>,
 }
 
 /// Saves the folder, reads the chain, and picks the row of the table.
@@ -299,7 +768,33 @@ fn decide(
     held.release_repo();
     let chain = read?;
     let ending = ending_text(cx, store, row)?;
-    pick(row, &chain, request, settings, cx.now(), ending.as_deref())
+    let parent: Option<String> = match &row.parent_id {
+        Some(id) => store
+            .reader()
+            .query_row(
+                "SELECT slug FROM threads WHERE thread_id = ?1",
+                [id],
+                |found| found.get(0),
+            )
+            .optional()
+            .map_err(db("read the parent"))?,
+        None => None,
+    };
+    let shown = Shown {
+        settings,
+        now: cx.now(),
+        ending: ending.as_deref(),
+        parent: parent.as_deref(),
+    };
+    pick(store, row, &chain, request, &shown)
+}
+
+/// What the plan shown to the owner needs besides the chain.
+struct Shown<'a> {
+    settings: &'a Settings,
+    now: i64,
+    ending: Option<&'a str>,
+    parent: Option<&'a str>,
 }
 
 /// What a close will end, for the plan's `end` line, such as
@@ -331,13 +826,18 @@ fn ending_text(
 
 /// Picks the row of the close table for a chain that was just read.
 fn pick(
+    store: &Store,
     row: &view::Row,
     chain: &Chain,
     request: &Request,
-    settings: &Settings,
-    now: i64,
-    ending: Option<&str>,
+    shown: &Shown<'_>,
 ) -> Result<Decided, Failure> {
+    let Shown {
+        settings,
+        now,
+        ending,
+        parent,
+    } = *shown;
     if let Some(why) = &chain.diverged {
         return Err(
             Failure::new(4, "diverged", format!("{} is diverged: {why}", row.slug))
@@ -411,13 +911,65 @@ fn pick(
         });
     }
 
-    // Finished work with no parent thread. Children, and so folds, come
-    // with Stage 2; `check_flags` refused `--fold` already.
+    // Finished work. `--keep` keeps it as it is.
     plan.how = "kept".to_string();
+    let wants_fold = row.parent_id.is_some()
+        && !request.keep
+        && (request.fold || request.confirmed || row.created_by.is_some());
+    if !wants_fold && !moving_children(store, &row.thread_id)?.is_empty() {
+        // A kept thread's children must move to its base first
+        // (`03-threads.md#closing-a-thread`). That move is not built yet.
+        return Err(not_built(&format!(
+            "{} has children, and moving them off kept work is not built yet; \
+             close or fold them first, or use --with-children",
+            row.slug
+        )));
+    }
     if request.keep {
         return Ok(Decided {
             plan,
             question: None,
+        });
+    }
+    if row.parent_id.is_some() {
+        // A helper an agent made folds by default; the owner's own child
+        // folds only when the owner says so (`03-threads.md#closing-a-thread`).
+        if request.fold || request.confirmed || row.created_by.is_some() {
+            plan.how = "fold".to_string();
+            return Ok(Decided {
+                plan,
+                question: None,
+            });
+        }
+        let parent = parent.unwrap_or("its parent");
+        let fold_plan = fold_text(row, &plan, parent, &settings.arrive_parent);
+        let keep_plan = plan_text(row, &plan, settings, now, ending);
+        let question = Question {
+            plan: fold_plan,
+            ask: format!("Fold it into {parent}?"),
+            flag: "--fold or --keep",
+            then: Request {
+                fold: true,
+                confirmed: true,
+                ..request.clone()
+            },
+            compare: false,
+            otherwise: Some(Box::new(Question {
+                plan: keep_plan,
+                ask: "Keep its revisions instead, and close it?".to_string(),
+                flag: "--keep",
+                then: Request {
+                    keep: true,
+                    confirmed: true,
+                    ..request.clone()
+                },
+                compare: true,
+                otherwise: None,
+            })),
+        };
+        return Ok(Decided {
+            plan,
+            question: Some(question),
         });
     }
     let gate = &settings.arrive_trunk;
@@ -426,16 +978,57 @@ fn pick(
             "pull requests to trunk are not built yet (Stage 3); pass --keep to keep the work",
         ));
     }
-    if !gate.checks.is_empty() || gate.approval == Approval::Human {
-        return Err(not_built(
-            "the [arrive.trunk] gates are not built yet (Stage 3); pass --keep to keep the work without them",
-        ));
+    let gated = !gate.checks.is_empty() || gate.approval == Approval::Human;
+    if request.confirmed {
+        if gated {
+            plan.how = "trunk".to_string();
+        }
+        return Ok(Decided {
+            plan,
+            question: None,
+        });
     }
-    let question = plan_text(row, &plan, settings, now, ending);
+    let question = Question {
+        plan: plan_text(row, &plan, settings, now, ending),
+        ask: "Close it?".to_string(),
+        flag: "--keep",
+        then: Request {
+            confirmed: true,
+            ..request.clone()
+        },
+        compare: true,
+        otherwise: None,
+    };
     Ok(Decided {
         plan,
         question: Some(question),
     })
+}
+
+/// The plan that the owner reads before folding a child they made.
+fn fold_text(row: &view::Row, plan: &Plan, parent: &str, gate: &config::Gate) -> String {
+    let shorts: Vec<&str> = plan.kept.iter().map(|commit| short(commit)).collect();
+    let mut lines = vec![format!(
+        "{} has {} finished revision(s): {}.",
+        row.slug,
+        plan.kept.len(),
+        shorts.join(", ")
+    )];
+    lines.push(format!(
+        "  fold    into {parent}, whose finished tip becomes {}",
+        plan.tip.as_deref().map(short).unwrap_or("its tip")
+    ));
+    for check in &gate.checks {
+        lines.push(format!("  check   {check}"));
+    }
+    if gate.approval == Approval::Human {
+        lines.push("  approve by you, with kk approve".to_string());
+    }
+    lines.push(format!(
+        "  then    close {}, and move its folder to the trash",
+        row.slug
+    ));
+    lines.join("\n")
 }
 
 /// The plan that the owner reads before a close that keeps work.
@@ -467,6 +1060,15 @@ fn plan_text(
             .filter_map(|rev| rev["commit"].as_str().map(short))
             .collect();
         lines.push(format!("  keep    unfinished revisions {}", ids.join(", ")));
+    }
+    if row.parent_id.is_none() {
+        let gate = &settings.arrive_trunk;
+        for check in &gate.checks {
+            lines.push(format!("  check   {check}"));
+        }
+        if gate.approval == Approval::Human {
+            lines.push("  approve by you, with kk approve".to_string());
+        }
     }
     if let Some(ending) = ending {
         lines.push(format!("  end     {ending}"));
@@ -536,16 +1138,6 @@ fn check_flags(
     request: &Request,
     settings: &Settings,
 ) -> Result<(), Failure> {
-    if request.cancel {
-        return Err(Failure::new(
-            4,
-            "not_proposed",
-            format!(
-                "{} is not proposed, so there is nothing to cancel",
-                row.slug
-            ),
-        ));
-    }
     if request.fold && request.keep {
         return Err(Failure::new(
             2,
@@ -561,11 +1153,6 @@ fn check_flags(
                 "{} sits on trunk, so there is no parent thread to fold into",
                 row.slug
             ),
-        ));
-    }
-    if request.fold {
-        return Err(not_built(
-            "folding into a parent is not built yet (Stage 3)",
         ));
     }
     if request.pr {
@@ -601,11 +1188,6 @@ fn check_flags(
         )
         .with_next(format!("kk close {} --with-children", row.slug)));
     }
-    if request.with_children && !children_of(store, &row.thread_id)?.is_empty() {
-        return Err(not_built(
-            "closing children with --with-children is not built yet (Stage 2)",
-        ));
-    }
     Ok(())
 }
 
@@ -629,9 +1211,6 @@ fn check_state(store: &Store, row: &view::Row, _request: &Request) -> Result<(),
                 ),
             )
             .with_next(format!("kk repair {}", row.slug)));
-        }
-        "proposed" => {
-            return Err(not_built("closing a proposed thread is not built yet"));
         }
         other => {
             return Err(Failure::new(
@@ -755,12 +1334,14 @@ fn live_children(store: &Store, thread_id: &str) -> Result<Vec<String>, Failure>
         .map_err(db("list running children"))
 }
 
-fn children_of(store: &Store, thread_id: &str) -> Result<Vec<String>, Failure> {
+/// The names of open children that would have to move off this thread:
+/// all but those whose work already arrived.
+fn moving_children(store: &Store, thread_id: &str) -> Result<Vec<String>, Failure> {
     let conn = store.reader();
     let mut statement = conn
         .prepare(
             "SELECT slug FROM threads WHERE parent_id = ?1
-             AND lifecycle NOT IN ('closed','failed')",
+             AND lifecycle NOT IN ('closed','failed','arrived')",
         )
         .map_err(db("list children"))?;
     statement

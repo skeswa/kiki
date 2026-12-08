@@ -52,19 +52,7 @@ impl World {
         self.home
             .harness_script(&self.thread.id, json!({"steps": steps, "then": "idle"}));
         self.home.drive(&["start", &self.thread.id]).expect_ok();
-        self.hook_done("SessionStart", 1);
-    }
-
-    /// Waits until the harness ran its `count`th hook for `event`, and
-    /// returns that log entry. The harness logs a hook after it ended.
-    fn hook_done(&self, event: &str, count: usize) -> Value {
-        wait_for(&format!("{event} hook number {count}"), SOON, || {
-            self.home
-                .harness_log()
-                .into_iter()
-                .filter(|entry| entry["kind"] == "hook" && entry["event"] == event)
-                .nth(count - 1)
-        })
+        self.home.hook_done(&self.thread.id, "SessionStart", 1);
     }
 
     /// Log entries of one kind, oldest first.
@@ -158,7 +146,7 @@ fn claude_codes_waiting_stop_hook_wakes_the_agent_and_marks_it_working_first() {
         {"do": "wait_file", "path": w.home.path().join("hold")},
         {"do": "stop", "message": "Added the test"},
     ]));
-    w.hook_done("Stop", 1);
+    w.home.hook_done(&w.thread.id, "Stop", 1);
     w.waiter_runs();
     let id = w.prompt("Also add a test");
     assert_eq!(w.wake()["state"], "waiting");
@@ -192,7 +180,7 @@ fn claude_codes_waiting_stop_hook_wakes_the_agent_and_marks_it_working_first() {
 
     // The turn's next hook shows that the message arrived.
     std::fs::write(w.home.path().join("hold"), "").unwrap();
-    w.hook_done("Stop", 2);
+    w.home.hook_done(&w.thread.id, "Stop", 2);
     let wake = w.wait_for_wake("delivered");
     assert_eq!(wake["attempts"], 1);
     let delivered = w.details("wake_delivered");
@@ -218,12 +206,12 @@ fn codex_is_woken_by_codex_queue_under_its_accounts_folder() {
         {"do": "prompt", "text": "Write the page"},
         {"do": "stop", "message": "Wrote the page"},
     ]));
-    w.hook_done("Stop", 1);
+    w.home.hook_done(&w.thread.id, "Stop", 1);
     let id = w.prompt("Also add a test");
     w.wakes();
 
     // The queued message arrives as a prompt that carries its id.
-    let prompt = w.hook_done("UserPromptSubmit", 2);
+    let prompt = w.home.hook_done(&w.thread.id, "UserPromptSubmit", 2);
     assert_eq!(
         prompt["payload"]["prompt"],
         format!("[kiki message {id}] Also add a test")
@@ -247,7 +235,7 @@ fn a_lost_codex_wake_is_tried_three_times_then_the_harness_restarts_with_it() {
         {"do": "prompt", "text": "Write the page"},
         {"do": "stop", "message": "Wrote the page"},
     ]));
-    w.hook_done("Stop", 1);
+    w.home.hook_done(&w.thread.id, "Stop", 1);
     let conversation = w.session()["harness_session_id"].clone();
     let id = w.prompt("Also add a test");
 
@@ -306,7 +294,7 @@ fn a_lost_claude_code_wake_goes_to_the_restart_because_its_waiting_hook_is_gone(
         {"do": "prompt", "text": "Write the page"},
         {"do": "stop", "message": "Wrote the page"},
     ]));
-    w.hook_done("Stop", 1);
+    w.home.hook_done(&w.thread.id, "Stop", 1);
     w.waiter_runs();
     let id = w.prompt("Also add a test");
     w.fault("drop-wake");
@@ -345,14 +333,14 @@ fn a_wake_that_arrives_twice_is_handled_once_and_shows_its_id_both_times() {
         {"do": "prompt", "text": "Write the page"},
         {"do": "stop", "message": "Wrote the page"},
     ]));
-    w.hook_done("Stop", 1);
+    w.home.hook_done(&w.thread.id, "Stop", 1);
     w.waiter_runs();
     let id = w.prompt("Also add a test");
     w.fault("double-wake");
     w.wakes();
 
     // Two woken turns, each ending with a `Stop`.
-    w.hook_done("Stop", 3);
+    w.home.hook_done(&w.thread.id, "Stop", 3);
     let woken = w.logged("woken");
     assert_eq!(woken.len(), 2);
     for turn in &woken {
@@ -398,7 +386,7 @@ fn a_restart_waits_while_rex_app_shows_the_terminal_then_goes_ahead() {
     w.wakes();
     assert_eq!(w.home.harness_starts().len(), 2);
     w.wait_for_wake("delivered");
-    let prompt = w.hook_done("UserPromptSubmit", 1);
+    let prompt = w.home.hook_done(&w.thread.id, "UserPromptSubmit", 1);
     assert_eq!(
         prompt["payload"]["prompt"],
         format!("[kiki message {id}] Start with the login page")

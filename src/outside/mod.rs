@@ -42,6 +42,7 @@ use std::time::Duration;
 
 use crate::failure::Failure;
 
+pub mod checker;
 pub mod clock;
 pub mod files;
 pub mod github;

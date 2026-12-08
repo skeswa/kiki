@@ -53,19 +53,9 @@ impl World {
         self.home
             .drive(&["start", &self.thread.id, "new", "second"])
             .expect_ok();
-        self.hook_done("StopFailure", 1);
+        self.home.hook_done(&self.thread.id, "StopFailure", 1);
         self.home
             .harness_script(&self.thread.id, json!({"steps": [], "then": "idle"}));
-    }
-
-    fn hook_done(&self, event: &str, count: usize) -> Value {
-        wait_for(&format!("{event} hook number {count}"), SOON, || {
-            self.home
-                .harness_log()
-                .into_iter()
-                .filter(|entry| entry["kind"] == "hook" && entry["event"] == event)
-                .nth(count - 1)
-        })
     }
 
     fn wakes(&self) -> support::Run {
@@ -117,7 +107,7 @@ fn a_usage_limit_hands_the_thread_to_another_account_on_the_same_conversation() 
     );
 
     w.wakes().expect_ok();
-    let prompt = w.hook_done("UserPromptSubmit", 2);
+    let prompt = w.home.hook_done(&w.thread.id, "UserPromptSubmit", 2);
     assert!(
         prompt["payload"]["prompt"]
             .as_str()
@@ -223,7 +213,7 @@ fn a_crash_between_ending_the_old_harness_and_starting_the_new_one_leaves_one_on
         "waiting"
     );
     w.wakes().expect_ok();
-    w.hook_done("SessionStart", 2);
+    w.home.hook_done(&w.thread.id, "SessionStart", 2);
     let running = w.running();
     assert_eq!(running.len(), 1, "{running:?}");
     assert_eq!(running[0]["account"], "default");

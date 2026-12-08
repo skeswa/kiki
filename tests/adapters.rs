@@ -40,22 +40,8 @@ fn set_harness(home: &Home, thread: &Thread, harness: &str) {
 /// Returns the harness's session id.
 fn start(home: &Home, thread: &Thread) -> String {
     home.drive(&["start", &thread.id]).expect_ok();
-    let start = hook_done(home, thread, "SessionStart", 1);
+    let start = home.hook_done(&thread.id, "SessionStart", 1);
     start["payload"]["session_id"].as_str().unwrap().to_string()
-}
-
-/// Waits until the thread's harness has run its `count`th hook for
-/// `event`, and returns that log entry. The harness logs a hook after the
-/// hook has ended, so kiki's records are written by then.
-fn hook_done(home: &Home, thread: &Thread, event: &str, count: usize) -> Value {
-    wait_for(&format!("{event} hook number {count}"), SOON, || {
-        home.harness_log()
-            .into_iter()
-            .filter(|entry| {
-                entry["kind"] == "hook" && entry["event"] == event && entry["thread"] == *thread.id
-            })
-            .nth(count - 1)
-    })
 }
 
 /// The thread's newest session row.
@@ -118,7 +104,7 @@ fn claude_code_hooks_record_the_session_its_turns_and_its_background_work() {
     assert_eq!(row["background"], 0);
     assert_eq!(row["last_hook"], "SessionStart");
     assert_eq!(row["last_hook_at"], home.now_ms());
-    let added = kiki_output(&hook_done(&home, &thread, "SessionStart", 1));
+    let added = kiki_output(&home.hook_done(&thread.id, "SessionStart", 1));
     assert_eq!(added["hookSpecificOutput"]["hookEventName"], "SessionStart");
     let text = added["hookSpecificOutput"]["additionalContext"]
         .as_str()
@@ -138,9 +124,9 @@ fn claude_code_hooks_record_the_session_its_turns_and_its_background_work() {
     // A prompt starts a turn, and a batch that asked for the background
     // counts as background work.
     home.send_prompt(&session_id, "start the server");
-    hook_done(&home, &thread, "UserPromptSubmit", 1);
+    home.hook_done(&thread.id, "UserPromptSubmit", 1);
     assert_eq!(session(&home)["turn"], "working");
-    hook_done(&home, &thread, "PostToolBatch", 1);
+    home.hook_done(&thread.id, "PostToolBatch", 1);
     let row = session(&home);
     assert_eq!(
         (row["turn"].clone(), row["background"].clone()),
@@ -148,7 +134,7 @@ fn claude_code_hooks_record_the_session_its_turns_and_its_background_work() {
     );
 
     // `Stop` lists the task that still runs, and kiki keeps the message.
-    let stop = hook_done(&home, &thread, "Stop", 1);
+    let stop = home.hook_done(&thread.id, "Stop", 1);
     assert_eq!(kiki_output(&stop), Value::Null, "kiki added text at Stop");
     let row = session(&home);
     assert_eq!(row["turn"], "finished");
@@ -165,7 +151,7 @@ fn claude_code_hooks_record_the_session_its_turns_and_its_background_work() {
 
     // The next `Stop` lists nothing, so the count starts again at 0.
     home.send_prompt(&session_id, "stop the server");
-    hook_done(&home, &thread, "Stop", 2);
+    home.hook_done(&thread.id, "Stop", 2);
     let row = session(&home);
     assert_eq!(
         (row["turn"].clone(), row["background"].clone()),
@@ -174,7 +160,7 @@ fn claude_code_hooks_record_the_session_its_turns_and_its_background_work() {
 
     // The harness said goodbye with `SessionEnd`, so once its process is
     // gone, catch-up counts a clean end and not a crash.
-    hook_done(&home, &thread, "SessionEnd", 1);
+    home.hook_done(&thread.id, "SessionEnd", 1);
     let row = wait_for("catch-up to end the run", SOON, || {
         home.kk(&["ls"]).expect_ok();
         Some(session(&home)).filter(|row| row["state"] == "ended")
@@ -205,21 +191,21 @@ fn subagents_are_counted_from_their_start_and_stop() {
     );
     start(&home, &thread);
 
-    hook_done(&home, &thread, "SubagentStart", 2);
+    home.hook_done(&thread.id, "SubagentStart", 2);
     assert_eq!(session(&home)["background"], 2);
     // A batch inside a subagent changes neither the count nor the main
     // agent's turn.
-    hook_done(&home, &thread, "PostToolBatch", 1);
+    home.hook_done(&thread.id, "PostToolBatch", 1);
     let row = session(&home);
     assert_eq!(
         (row["turn"].clone(), row["background"].clone()),
         (json!("working"), json!(2))
     );
-    hook_done(&home, &thread, "SubagentStop", 1);
+    home.hook_done(&thread.id, "SubagentStop", 1);
     assert_eq!(session(&home)["background"], 1);
 
     // `Stop` lists no background task, but a2 still runs.
-    hook_done(&home, &thread, "Stop", 1);
+    home.hook_done(&thread.id, "Stop", 1);
     let row = session(&home);
     assert_eq!(
         (row["turn"].clone(), row["background"].clone()),
@@ -227,7 +213,7 @@ fn subagents_are_counted_from_their_start_and_stop() {
     );
 
     go(&home, "go");
-    hook_done(&home, &thread, "SubagentStop", 2);
+    home.hook_done(&thread.id, "SubagentStop", 2);
     assert_eq!(session(&home)["background"], 0);
     let started: Vec<Value> = home
         .events_of("subagent_started")
@@ -268,7 +254,7 @@ fn a_permission_prompt_and_a_usage_limit_block_the_agent_until_its_next_turn() {
 
     // Waiting on a permission prompt is `blocked`, with one loud event
     // however often the harness repeats it.
-    hook_done(&home, &thread, "Notification", 2);
+    home.hook_done(&thread.id, "Notification", 2);
     assert_eq!(session(&home)["turn"], "blocked");
     let blocked = home.events_of("agent_blocked");
     assert_eq!(blocked.len(), 1);
@@ -281,12 +267,12 @@ fn a_permission_prompt_and_a_usage_limit_block_the_agent_until_its_next_turn() {
 
     // The next hook of the turn clears it.
     go(&home, "answered");
-    hook_done(&home, &thread, "PostToolBatch", 1);
+    home.hook_done(&thread.id, "PostToolBatch", 1);
     assert_eq!(session(&home)["turn"], "working");
 
     // A usage limit blocks the agent and marks the account for
     // `[accounts] limited_for`.
-    hook_done(&home, &thread, "StopFailure", 1);
+    home.hook_done(&thread.id, "StopFailure", 1);
     home.write_config("[accounts]\nlimited_for = \"1h\"\n");
     let row = session(&home);
     assert_eq!(row["turn"], "blocked");
@@ -311,18 +297,18 @@ fn a_permission_prompt_and_a_usage_limit_block_the_agent_until_its_next_turn() {
     // A new turn clears the error, and a turn that ends well lifts the
     // mark.
     go(&home, "reset");
-    hook_done(&home, &thread, "UserPromptSubmit", 2);
+    home.hook_done(&thread.id, "UserPromptSubmit", 2);
     let row = session(&home);
     assert_eq!(
         (row["turn"].clone(), row["stop_error"].clone()),
         (json!("working"), Value::Null)
     );
-    hook_done(&home, &thread, "Stop", 1);
+    home.hook_done(&thread.id, "Stop", 1);
     assert!(home.rows("SELECT * FROM account_limits").is_empty());
 
     // A notice that is not a permission prompt is not recorded, so `Stop`
     // stays the last hook, as the idle rules need.
-    hook_done(&home, &thread, "Notification", 3);
+    home.hook_done(&thread.id, "Notification", 3);
     let row = session(&home);
     assert_eq!(
         (row["turn"].clone(), row["last_hook"].clone()),
@@ -339,7 +325,7 @@ fn a_crashed_harness_is_not_taken_for_one_that_ended() {
         json!({"steps": [{"do": "prompt", "text": "go"}, {"do": "crash"}]}),
     );
     start(&home, &thread);
-    hook_done(&home, &thread, "UserPromptSubmit", 1);
+    home.hook_done(&thread.id, "UserPromptSubmit", 1);
     let row = wait_for("catch-up to end the run", SOON, || {
         home.kk(&["ls"]).expect_ok();
         Some(session(&home)).filter(|row| row["state"] == "ended")
@@ -397,7 +383,7 @@ fn codex_hooks_come_from_its_account_home_and_record_the_same_way() {
     let row = session(&home);
     assert_eq!(row["harness_session_id"], session_id.as_str());
     assert_eq!(row["state"], "running");
-    let added = kiki_output(&hook_done(&home, &thread, "SessionStart", 1));
+    let added = kiki_output(&home.hook_done(&thread.id, "SessionStart", 1));
     assert!(
         added["hookSpecificOutput"]["additionalContext"]
             .as_str()
@@ -405,27 +391,27 @@ fn codex_hooks_come_from_its_account_home_and_record_the_same_way() {
             .contains("thread login")
     );
 
-    hook_done(&home, &thread, "PostToolUse", 1);
+    home.hook_done(&thread.id, "PostToolUse", 1);
     assert_eq!(session(&home)["turn"], "working");
     // Codex's `PermissionRequest` is only watched, and gets no answer.
-    let request = hook_done(&home, &thread, "PermissionRequest", 1);
+    let request = home.hook_done(&thread.id, "PermissionRequest", 1);
     assert_eq!(kiki_output(&request), Value::Null);
     assert_eq!(session(&home)["turn"], "blocked");
     let blocked = home.events_of("agent_blocked");
     assert_eq!(blocked.len(), 1);
 
     go(&home, "approved");
-    hook_done(&home, &thread, "PostToolUse", 2);
+    home.hook_done(&thread.id, "PostToolUse", 2);
     assert_eq!(session(&home)["turn"], "working");
     // Codex lists no background tasks at `Stop`, so the count is unknown.
-    hook_done(&home, &thread, "Stop", 1);
+    home.hook_done(&thread.id, "Stop", 1);
     let row = session(&home);
     assert_eq!(
         (row["turn"].clone(), row["background"].clone()),
         (json!("finished"), Value::Null)
     );
 
-    hook_done(&home, &thread, "SessionEnd", 1);
+    home.hook_done(&thread.id, "SessionEnd", 1);
     let row = wait_for("catch-up to end the run", SOON, || {
         home.kk(&["ls"]).expect_ok();
         Some(session(&home)).filter(|row| row["state"] == "ended")

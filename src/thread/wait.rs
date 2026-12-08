@@ -226,6 +226,11 @@ pub fn wait(
                     cwd: cwd.to_path_buf(),
                 },
             )?;
+            // The threads waited for move toward arriving: their checks
+            // start, and a ready one folds when its parent is idle
+            // (`docs/reference/book/07-publishing.md#proposed-work`).
+            let owner = !crate::caller::is_agent();
+            let _ = crate::arrive::drive_threads(cx, store, &ids, owner);
             caught_up = Instant::now();
         }
         views = look.views(cx, store.reader(), &ids)?;
