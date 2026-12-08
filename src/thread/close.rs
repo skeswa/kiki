@@ -737,7 +737,7 @@ pub fn proposal(cx: &Context<'_>, store: &Store, thread_id: &str) -> Result<Valu
     Ok(answer)
 }
 
-/// `kk close --with-children`: shows the plan, asks the owner, then closes
+/// `kk close <thread>::`: shows the plan, asks the owner, then closes
 /// the deepest threads first, each by the same table. It stops at the
 /// first one that refuses or is still `proposed`. Those already closed
 /// stay closed, and running it again goes on from there.
@@ -812,7 +812,7 @@ fn with_children(
     unreachable!("the thread itself is the last one closed")
 }
 
-/// The plan `--with-children` shows: every open thread below, deepest
+/// The plan `kk close <thread>::` shows: every open thread below, deepest
 /// first, then the thread itself.
 fn children_plan(store: &Store, row: &view::Row) -> Result<String, Failure> {
     let mut below = open_descendants(store, &row.thread_id)?
@@ -1282,7 +1282,7 @@ fn check_caller(store: &Store, row: &view::Row, request: &Request) -> Result<(),
     // first: the agent hears that rule, not a rule about its reach.
     crate::caller::require_owner_flag(request.pr, "--pr")?;
     crate::caller::require_descendant(store, &row.thread_id, "kk close")?;
-    crate::caller::require_owner_flag(request.with_children, "--with-children")?;
+    crate::caller::require_owner_flag(request.with_children, "kk close <thread>::")?;
     for below in open_descendants(store, &row.thread_id)? {
         if !crate::caller::in_reach(store.reader(), &agent, &below.0)? {
             return Err(Failure::new(
@@ -1380,7 +1380,7 @@ fn check_flags(
                 children.join(", ")
             ),
         )
-        .with_next(format!("kk close {} --with-children", row.slug)));
+        .with_next(format!("kk close {}::", row.slug)));
     }
     Ok(())
 }
@@ -1727,7 +1727,7 @@ fn try_moves(
                     ),
                 )
                 .with_next(format!("kk close {slug}"))
-                .with_next(format!("kk close {} --with-children", row.slug)));
+                .with_next(format!("kk close {}::", row.slug)));
             }
         }
         Ok(())

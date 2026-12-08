@@ -261,6 +261,76 @@ fn two_messages_for_an_idle_agent_join_one_wake_each_with_its_own_id() {
     w.home.assert_nothing_typed();
 }
 
+/// One selector names several threads for every command that takes
+/// them: `auth::`, `children`, or a state word (D-0038,
+/// `09-commands.md#naming-several-threads`).
+#[test]
+fn a_selector_names_a_family_the_children_or_every_thread_in_a_state() {
+    let w = world();
+    w.kk(&["new", "auth"]).expect_ok();
+    w.kk(&["new", "tests", "--base", "auth"]).expect_ok();
+    w.kk(&["new", "docs", "--base", "tests"]).expect_ok();
+    w.kk(&["new", "other"]).expect_ok();
+    let names = |value: &Value, list: &str| -> Vec<String> {
+        value[list]
+            .as_array()
+            .unwrap_or_else(|| panic!("no {list} in {value:#}"))
+            .iter()
+            .map(|thread| thread["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // A state word: no agent has had a turn, so all four are `idle`.
+    let run = w.kk(&["wait", "idle", "--for", "idle", "--json"]);
+    run.expect_ok();
+    assert_eq!(
+        names(&run.json(), "threads"),
+        ["auth", "tests", "docs", "other"]
+    );
+    // A state that no thread is in names nobody, which is refused.
+    let run = w.kk(&["prompt", "conflicted", "-m", "go", "--json"]);
+    run.expect_code(4);
+    assert_eq!(reason(&run), "no_match");
+    // A word that is neither a thread nor a state is a mistake.
+    let run = w.kk(&["prompt", "nobody::", "-m", "go", "--json"]);
+    run.expect_code(2);
+    assert_eq!(reason(&run), "no_thread");
+
+    // `auth::` is auth and every thread below it, parents first.
+    let run = w.kk(&["prompt", "auth::", "-m", "wrap up", "--json"]);
+    run.expect_ok();
+    assert_eq!(names(&run.json(), "messages"), ["auth", "tests", "docs"]);
+    // `children` is the current thread's own children, one level down.
+    let run = w.home.kk_in(
+        &w.folder("auth"),
+        &["prompt", "children", "-m", "and you", "--json"],
+    );
+    run.expect_ok();
+    assert_eq!(names(&run.json(), "messages"), ["tests"]);
+
+    // `kk events` takes the same words in place of a flag.
+    let family = w.kk(&["events", "tests::", "--json"]);
+    family.expect_ok();
+    let mut threads: Vec<String> = family
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .map(|event| event["thread_id"].as_str().unwrap().to_string())
+        .collect();
+    threads.sort();
+    threads.dedup();
+    let mut wanted = vec![w.id("tests"), w.id("docs")];
+    wanted.sort();
+    assert_eq!(threads, wanted);
+
+    // A word that names several threads cannot name one.
+    for name in ["children", "stopped", "arrived"] {
+        let run = w.kk(&["new", name, "--json"]);
+        run.expect_code(2);
+        assert_eq!(reason(&run), "reserved_name", "{name}");
+    }
+}
+
 #[test]
 fn kk_prompt_refuses_a_thread_that_cannot_take_a_turn() {
     let w = world();
@@ -383,14 +453,7 @@ fn kk_wait_for_children_times_out_with_code_6_when_none_stops() {
 
     let (waiting, until) = w.wait_in_background(
         Some(&lead.id),
-        &[
-            "--children",
-            "--for",
-            "finished",
-            "--timeout",
-            "5s",
-            "--json",
-        ],
+        &["children", "--for", "finished", "--timeout", "5s", "--json"],
     );
     // Moving the clock short of the limit ends nothing.
     w.home.advance_clock(Duration::from_millis(4_999));
@@ -430,7 +493,7 @@ fn kk_wait_for_children_with_no_state_returns_when_each_turn_has_ended() {
         .expect_ok();
 
     // In the parent's folder, the children are that thread's.
-    let mut words = vec!["wait", "--children"];
+    let mut words = vec!["wait", "children"];
     let mut waiting = w.home.spawn_kk(&lead.workspace, &words);
     let pid = waiting.id();
     waiting.wait_for("kk wait to start waiting", || {
@@ -624,7 +687,7 @@ fn a_guarded_agent_may_wait_and_reads_its_childrens_results() {
     let run = w.kk_as(
         &lead.id,
         &lead.workspace,
-        &["wait", "--children", "--for", "finished", "--json"],
+        &["wait", "children", "--for", "finished", "--json"],
     );
     run.expect_ok();
     let kid_out = &run.json()["threads"][0];

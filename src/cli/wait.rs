@@ -80,18 +80,71 @@ fn line(view: &View, width: usize) -> String {
     )
 }
 
-/// `kk prompt <thread> -m <text>`.
-pub(crate) fn prompt(outside: &Outside, thread: &str, text: &str) -> Result<Output, Failure> {
+/// `kk prompt <threads> -m <text>`: gives each named agent the message.
+///
+/// A thread named by itself prints one object. Any other selector prints
+/// `messages`, a list of the same objects. Every thread is tried; if any refused, the command ends
+/// with the first refusal's code after listing what was saved.
+pub(crate) fn prompt(outside: &Outside, threads: &[String], text: &str) -> Result<Output, Failure> {
     let Started { cx, mut store, cwd } = begin(outside)?;
-    let saved = crate::thread::prompt::prompt(&cx, &mut store, &cwd, thread, text)?;
+    let ids = crate::thread::select::select(&cx, &store, &cwd, threads, "kk prompt")?;
+    let one = crate::thread::select::names_one(&store, &cwd, threads);
+    if ids.is_empty() {
+        return Err(no_match("kk prompt", threads));
+    }
+    let mut saved = Vec::new();
+    let mut refused: Vec<(String, Failure)> = Vec::new();
+    for id in &ids {
+        match crate::thread::prompt::prompt(&cx, &mut store, &cwd, id, text) {
+            Ok(done) => saved.push(done),
+            // A lone thread fails as it always did, with its own advice.
+            Err(failure) if one => return Err(failure),
+            Err(failure) => {
+                let name = view::row(store.reader(), id)
+                    .ok()
+                    .flatten()
+                    .map_or_else(|| id.clone(), |row| row.slug);
+                refused.push((name, failure));
+            }
+        }
+    }
+    let shape = |done: &crate::thread::prompt::Prompted| {
+        json!({
+            "message_id": done.message_id,
+            "thread_id": done.thread_id,
+            "name": done.name,
+            "wake_id": done.wake_id,
+            "agent": done.agent,
+        })
+    };
+    let mut lines: Vec<String> = saved
+        .iter()
+        .map(|done| format!("message {} saved for {}", done.message_id, done.name))
+        .collect();
+    if let Some((_, first)) = refused.first() {
+        lines.extend(
+            refused
+                .iter()
+                .map(|(name, failure)| format!("refused   {name}: {}", failure.message)),
+        );
+        return Err(Failure::new(first.code, first.reason, lines.join("\n")));
+    }
+    let json = match saved.as_slice() {
+        [only] if one => shape(only),
+        all => json!({ "messages": all.iter().map(shape).collect::<Vec<_>>() }),
+    };
     Ok(Output {
-        json: json!({
-            "message_id": saved.message_id,
-            "thread_id": saved.thread_id,
-            "name": saved.name,
-            "wake_id": saved.wake_id,
-            "agent": saved.agent,
-        }),
-        text: format!("message {} saved for {}", saved.message_id, saved.name),
+        json,
+        text: lines.join("\n"),
     })
+}
+
+/// The refusal for a selector that names no thread right now.
+pub(crate) fn no_match(command: &str, words: &[String]) -> Failure {
+    Failure::new(
+        4,
+        "no_match",
+        format!("{command}: no thread matches {} now", words.join(" ")),
+    )
+    .with_next("kk ls")
 }

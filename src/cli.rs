@@ -98,9 +98,9 @@ enum Command {
 
     /// Print kiki's events, oldest first.
     Events {
-        /// Only this thread's events.
-        #[arg(long)]
-        thread: Option<String>,
+        /// Only the events of these threads: names or ids, `cart::`,
+        /// `children`, or a state word. The default is the whole repo.
+        threads: Vec<String>,
         /// Only events after this `seq` number.
         #[arg(long)]
         since: Option<i64>,
@@ -127,12 +127,11 @@ enum Command {
 
     /// Wait until threads reach a state, such as `finished` or `ready`.
     Wait {
-        /// Names or ids. The default is the current thread.
+        /// Thread selectors: names or ids, `cart::` for cart and all below
+        /// it, `children`, or a state word. The default is the current
+        /// thread. `kk wait children` without --for waits until each
+        /// child's agent is finished, blocked, or stopped.
         threads: Vec<String>,
-        /// Wait for the current thread's children. Without --for, until
-        /// each child's agent is finished, blocked, or stopped.
-        #[arg(long)]
-        children: bool,
         /// A state from kk status, such as finished, blocked, conflicted,
         /// proposed, ready, or arrived.
         #[arg(long = "for", value_name = "STATE")]
@@ -145,8 +144,10 @@ enum Command {
 
     /// Give an agent a new message, as a turn of its own.
     Prompt {
-        /// A thread's name or id.
-        thread: String,
+        /// Whom to tell: names or ids, `cart::`, `children`, or a state
+        /// word.
+        #[arg(required = true)]
+        threads: Vec<String>,
         /// The message.
         #[arg(short = 'm', long = "message")]
         message: String,
@@ -186,7 +187,9 @@ enum Command {
 
     /// End a thread. What happens to its work depends on the thread.
     Close {
-        /// A thread's name or id. The default is the current thread.
+        /// A thread's name or id, or `cart::` to close cart and every
+        /// thread below it, deepest first. The default is the current
+        /// thread.
         thread: Option<String>,
         /// Fold into the parent thread.
         #[arg(long)]
@@ -203,14 +206,11 @@ enum Command {
         /// Drop the wish to arrive.
         #[arg(long)]
         cancel: bool,
-        /// Close the children too, deepest first.
-        #[arg(long)]
-        with_children: bool,
         /// Say that the thread's work is on trunk, when kiki did not
         /// notice. Owner only.
         #[arg(
             long,
-            conflicts_with_all = ["fold", "keep", "pr", "unfinished", "cancel", "with_children"]
+            conflicts_with_all = ["fold", "keep", "pr", "unfinished", "cancel"]
         )]
         landed: bool,
         /// The trunk commit that holds the work, for --landed. The default
@@ -222,10 +222,11 @@ enum Command {
     /// Bring an agent back in the same conversation: reopen a closed
     /// thread, or start a stopped or crashed agent again.
     Resume {
-        /// A thread's name or id. The default is the current thread.
-        thread: Option<String>,
-        /// Every thread whose agent is stopped or crashed.
-        #[arg(long, conflicts_with = "thread")]
+        /// Names or ids, `cart::`, `children`, or a state word. The
+        /// default is the current thread.
+        threads: Vec<String>,
+        /// Every open thread whose agent is stopped or crashed.
+        #[arg(long, conflicts_with = "threads")]
         all: bool,
         /// Move the thread to this account and resume there.
         #[arg(long)]
@@ -561,14 +562,12 @@ pub fn run(outside: Outside) -> ExitCode {
     // with `reached` false (`docs/reference/book/09-commands.md#kk-wait`).
     if let Some(Command::Wait {
         threads,
-        children,
         state,
         timeout,
     }) = &cli.command
     {
         let request = crate::thread::wait::Request {
             threads: threads.clone(),
-            children: *children,
             state: state.clone(),
             timeout: timeout.clone(),
         };
@@ -618,15 +617,15 @@ pub fn run(outside: Outside) -> ExitCode {
         ),
         Some(Command::Status { thread }) => threads::status(&outside, thread.as_deref()),
         Some(Command::Events {
-            thread,
+            threads,
             since,
             follow,
-        }) => events::events(&outside, cli.json, thread.as_deref(), since, follow),
+        }) => events::events(&outside, cli.json, &threads, since, follow),
         Some(Command::Done { message, thread }) => {
             finish::done(&outside, thread.as_deref(), &message)
         }
         Some(Command::Sync { thread }) => finish::sync(&outside, thread.as_deref()),
-        Some(Command::Prompt { thread, message }) => wait::prompt(&outside, &thread, &message),
+        Some(Command::Prompt { threads, message }) => wait::prompt(&outside, &threads, &message),
         Some(Command::Wait { .. }) => unreachable!("kk wait returns above"),
         Some(Command::Set {
             thread,
@@ -669,20 +668,27 @@ pub fn run(outside: Outside) -> ExitCode {
             pr,
             unfinished,
             cancel,
-            with_children,
             landed: false,
             as_commit: _,
         }) => lifecycle::close(
             &outside,
             &mut confirm::AtTerminal,
             &crate::thread::close::Request {
-                thread,
+                // `cart::` names cart and every thread below it
+                // (`crate::thread::select`).
+                with_children: thread
+                    .as_deref()
+                    .is_some_and(|word| crate::thread::select::with_all_below(word).is_some()),
+                thread: thread.map(|word| {
+                    crate::thread::select::with_all_below(&word)
+                        .map(str::to_string)
+                        .unwrap_or(word)
+                }),
                 fold,
                 keep,
                 pr,
                 unfinished,
                 cancel,
-                with_children,
                 confirmed: false,
             },
         ),
@@ -692,17 +698,11 @@ pub fn run(outside: Outside) -> ExitCode {
             message,
         }) => lifecycle::approve(&outside, &thread, reject.then_some(message).flatten(), None),
         Some(Command::Resume {
-            thread,
+            threads,
             all,
             account,
             over_limit,
-        }) => lifecycle::resume(
-            &outside,
-            thread.as_deref(),
-            all,
-            account.as_deref(),
-            over_limit,
-        ),
+        }) => lifecycle::resume(&outside, &threads, all, account.as_deref(), over_limit),
         Some(Command::Inbox {
             thread,
             choose,

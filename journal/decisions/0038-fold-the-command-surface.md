@@ -23,7 +23,15 @@
 
 Old names are removed, with no aliases. `kk approve`, `kk sync`, `kk wait`, `kk switch`, and `kk events` stay as they are.
 
-Claude's choices, open to change: the name `resume`; `--landed` as a flag of `kk close`; `--base` accepts only `trunk`; a state word cannot be a new thread's name; `kk ls --all` stays, because `closed` threads are hidden by default; and `kk resume --all` stays, because "stopped or crashed" is not one state word.
+Claude's choices, open to change:
+
+- the name `resume`, and `--landed` as a flag of `kk close`;
+- `--base` accepts only `trunk`;
+- a state word cannot be a new thread's name;
+- `kk close` takes only `cart::`, not the other selectors, because closing many threads at once is too easy to regret;
+- `kk events --thread` also becomes a selector;
+- `kk ls --all` stays, because `closed` threads are hidden by default; and
+- `kk resume --all` stays, because "stopped or crashed" is not one state word.
 
 ## Why
 

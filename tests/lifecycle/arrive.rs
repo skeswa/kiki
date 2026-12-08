@@ -928,7 +928,7 @@ fn a_pr_approval_does_nothing_while_pull_requests_are_off() {
 }
 
 #[test]
-fn with_children_closes_the_deepest_first_after_asking() {
+fn a_thread_and_all_below_it_close_deepest_first_after_asking() {
     let w = world();
     let trunk = w.home.commit(&w.repo, "main");
     let tests = w.home.add_thread(&w.repo, &w.repo_id, "tests");
@@ -951,10 +951,8 @@ fn with_children_closes_the_deepest_first_after_asking() {
     drop(agent);
 
     // No terminal: exit 3.
-    w.kk(&["close", "tests", "--with-children"]).expect_code(3);
-    let mut terminal = w
-        .home
-        .kk_at_terminal(&w.repo, &["close", "tests", "--with-children"]);
+    w.kk(&["close", "tests::"]).expect_code(3);
+    let mut terminal = w.home.kk_at_terminal(&w.repo, &["close", "tests::"]);
     let screen = terminal.wait_for("Close them all?");
     assert!(screen.contains("  close   docs"), "{screen}");
     terminal.type_line("y");

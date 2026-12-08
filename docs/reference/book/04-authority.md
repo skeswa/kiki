@@ -111,7 +111,7 @@ At the cap, [`kk new`](09-commands.md#kk-new) and [`kk resume`](09-commands.md#k
 These [owner](appendix-a-glossary.md#owner) commands show a plan before they act:
 
 - [`kk close`](09-commands.md#kk-close) when there is work that has not arrived and no flag says what to do with it;
-- `kk close --with-children`;
+- `kk close <thread>::`, which closes a thread and every thread below it;
 - [`kk repo unregister`](09-commands.md#kk-repo); and
 - [`kk trash empty`](09-commands.md#kk-trash).
 

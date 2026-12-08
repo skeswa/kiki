@@ -28,6 +28,7 @@ pub mod reopen;
 pub mod repair;
 pub mod restart;
 pub mod rex_server;
+pub mod select;
 pub mod set;
 pub mod subagents;
 pub mod sync;

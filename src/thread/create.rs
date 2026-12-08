@@ -498,6 +498,15 @@ fn check_name(name: &str) -> Result<(), Failure> {
         && !name.ends_with('/')
         && !name.ends_with(".lock")
         && name.len() <= 100;
+    // A word that names several threads cannot name one
+    // (`crate::thread::select`).
+    if super::select::is_reserved(name) {
+        return Err(Failure::new(
+            2,
+            "reserved_name",
+            format!("{name:?} cannot name a thread: kk reads it as a state or as `children`"),
+        ));
+    }
     if good {
         return Ok(());
     }

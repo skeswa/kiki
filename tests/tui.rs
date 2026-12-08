@@ -428,7 +428,7 @@ fn help_lists_every_key_with_its_command() {
         ("o ", "kk resume"),
         ("s ", "kk resume"),
         ("f ", "kk inbox"),
-        ("e ", "kk events --thread"),
+        ("e ", "kk events"),
         ("z ", "kk ls --all"),
     ] {
         assert!(
@@ -589,8 +589,8 @@ fn enter_e_and_f_run_kk_switch_kk_events_and_kk_inbox() {
         switched.contains("kestrel/login") || switched.contains("login"),
         "{switched}"
     );
-    // `e` shows the same lines as `kk events --thread login`.
-    let printed = home.kk_in(&repo, &["events", "--thread", "login"]);
+    // `e` shows the same lines as `kk events login`.
+    let printed = home.kk_in(&repo, &["events", "login"]);
     let first = printed.stdout.lines().next().unwrap();
     assert!(events.contains("╭ events of login"), "{events}");
     assert!(events.contains(&first[..60]), "{first}\n{events}");

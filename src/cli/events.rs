@@ -12,7 +12,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use rusqlite::Connection;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Output, Started, begin};
 use crate::failure::Failure;
@@ -28,20 +28,29 @@ const FOLLOW_EVERY: Duration = Duration::from_millis(20);
 pub(crate) fn events(
     outside: &crate::outside::Outside,
     as_json: bool,
-    thread: Option<&str>,
+    threads: &[String],
     since: Option<i64>,
     follow: bool,
 ) -> Result<Output, Failure> {
-    let Started { store, cwd, .. } = begin(outside)?;
-    let thread_id = match thread {
-        Some(word) => Some(which::one(&store, Some(word), &cwd, "kk events --thread")?),
-        None => None,
+    let Started { cx, store, cwd } = begin(outside)?;
+    // With no thread named, the whole repo. A selector that names no
+    // thread now, such as `children` with none, prints nothing.
+    let thread_ids = if threads.is_empty() {
+        None
+    } else {
+        Some(crate::thread::select::select(
+            &cx,
+            &store,
+            &cwd,
+            threads,
+            "kk events",
+        )?)
     };
-    let repo_id = match &thread_id {
+    let repo_id = match &thread_ids {
         Some(_) => None,
         None => which::current_repo(&store, &cwd)?.map(|repo| repo.repo_id),
     };
-    let filter = Filter { repo_id, thread_id };
+    let filter = Filter::new(repo_id, thread_ids);
     let mut after = since.unwrap_or(0);
     loop {
         let found = read(store.reader(), &filter, after)?;
@@ -69,18 +78,15 @@ pub(crate) fn events(
     }
 }
 
-/// One thread's events as `kk events --thread` prints them, for the TUI's
+/// One thread's events as `kk events <thread>` prints them, for the TUI's
 /// `e` key.
 pub(crate) fn thread_lines(
     outside: &crate::outside::Outside,
     thread: &str,
 ) -> Result<Vec<String>, Failure> {
     let Started { store, cwd, .. } = begin(outside)?;
-    let thread_id = which::one(&store, Some(thread), &cwd, "kk events --thread")?;
-    let filter = Filter {
-        repo_id: None,
-        thread_id: Some(thread_id),
-    };
+    let thread_id = which::one(&store, Some(thread), &cwd, "kk events")?;
+    let filter = Filter::new(None, Some(vec![thread_id]));
     Ok(read(store.reader(), &filter, 0)?
         .into_iter()
         .map(|shown| shown.text)
@@ -89,7 +95,17 @@ pub(crate) fn thread_lines(
 
 struct Filter {
     repo_id: Option<String>,
-    thread_id: Option<String>,
+    /// The thread ids as a JSON list, or `None` for every thread.
+    thread_ids: Option<String>,
+}
+
+impl Filter {
+    fn new(repo_id: Option<String>, thread_ids: Option<Vec<String>>) -> Filter {
+        Filter {
+            repo_id,
+            thread_ids: thread_ids.map(|ids| json!(ids).to_string()),
+        }
+    }
 }
 
 struct Shown {
@@ -108,14 +124,14 @@ fn read(conn: &Connection, filter: &Filter, after: i64) -> Result<Vec<Shown>, Fa
              LEFT JOIN threads a ON a.thread_id = e.actor
              WHERE e.seq > ?1
                AND (?2 IS NULL OR e.repo_id = ?2)
-               AND (?3 IS NULL OR e.thread_id = ?3)
+               AND (?3 IS NULL OR e.thread_id IN (SELECT value FROM json_each(?3)))
              ORDER BY e.seq",
             SavedEvent::COLUMNS
         ))
         .map_err(db("read the events"))?;
     statement
         .query_map(
-            rusqlite::params![after, filter.repo_id, filter.thread_id],
+            rusqlite::params![after, filter.repo_id, filter.thread_ids],
             |row| {
                 let event = SavedEvent::from_row(row)?;
                 let thread_name: Option<String> = row.get(8)?;

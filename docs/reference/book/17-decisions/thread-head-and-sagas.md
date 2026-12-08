@@ -58,7 +58,7 @@ Kiki does not do any of these:
 - infer arbitrary [DAG](https://en.wikipedia.org/wiki/Directed_acyclic_graph) ownership, or
 - attempt universal automatic repair.
 
-[Projection](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#projection) mismatches are repaired automatically only when the intended state is provable. Otherwise [`ProjectionDiverged`](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#projection-divergence) and [`kk repair`](../09-commands.md#kk-repair) keep the choice with the human.
+[Projection](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#projection) mismatches are repaired automatically only when the intended state is provable. Otherwise [`ProjectionDiverged`](https://github.com/skeswa/kiki/blob/0966cf59b6b36f51b90aef5e9da7e3c216e7bf08/docs/reference/book/appendix-a-glossary.md#projection-divergence) and [`kk repair`](../09-commands.md#kk-inbox) keep the choice with the human.
 
 ## Later records
 

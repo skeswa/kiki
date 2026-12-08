@@ -203,7 +203,7 @@ fn an_autonomous_agent_manages_the_helper_it_made_and_each_step_names_it() {
         assert_eq!(w.actors(&helper, kind), [json!(auth)], "{kind}");
     }
     // The same in `kk events`, which prints the actor.
-    let listed = w.kk(&["events", "--thread", "helper", "--json"]);
+    let listed = w.kk(&["events", "helper", "--json"]);
     listed.expect_ok();
     let restarted = listed
         .stdout

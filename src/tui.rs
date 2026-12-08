@@ -105,7 +105,7 @@ enum Overlay {
         plan: String,
         choices: Vec<String>,
     },
-    /// `kk events --thread`.
+    /// `kk events <thread>`.
     Events {
         title: String,
         lines: Vec<String>,
@@ -336,15 +336,25 @@ impl Tui<'_> {
             }
             Key::Char('o') => {
                 if let Some((id, _)) = self.target() {
-                    let result =
-                        cli::lifecycle::resume(self.outside, Some(&id), false, None, false);
+                    let result = cli::lifecycle::resume(
+                        self.outside,
+                        std::slice::from_ref(&id),
+                        false,
+                        None,
+                        false,
+                    );
                     self.finish(result);
                 }
             }
             Key::Char('s') => {
                 if let Some((id, _)) = self.target() {
-                    let result =
-                        cli::lifecycle::resume(self.outside, Some(&id), false, None, false);
+                    let result = cli::lifecycle::resume(
+                        self.outside,
+                        std::slice::from_ref(&id),
+                        false,
+                        None,
+                        false,
+                    );
                     self.finish(result);
                 }
             }
@@ -435,7 +445,11 @@ impl Tui<'_> {
                     FormKind::New(base) => base,
                     FormKind::Prompt(id, _) => {
                         // `p` is `kk prompt <thread> -m <text>`.
-                        match cli::wait::prompt(self.outside, id, &form.prompt) {
+                        match cli::wait::prompt(
+                            self.outside,
+                            std::slice::from_ref(id),
+                            &form.prompt,
+                        ) {
                             Ok(output) => {
                                 self.overlay = Overlay::None;
                                 self.finish(Ok(output));

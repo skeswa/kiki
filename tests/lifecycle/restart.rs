@@ -50,6 +50,38 @@ fn a_crashed_harness_restarts_on_the_same_conversation_with_one_harness() {
 }
 
 #[test]
+fn several_threads_resume_in_one_command_and_a_refusal_does_not_stop_the_rest() {
+    let w = world();
+    crashed(&w, "login");
+    crashed(&w, "api");
+    // `blocked` is the state word for a crashed agent, so it names both.
+    let run = w.kk(&["resume", "blocked", "--json"]);
+    run.expect_ok();
+    let threads = run.json()["threads"].as_array().unwrap().clone();
+    let names: Vec<&str> = threads
+        .iter()
+        .map(|thread| thread["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["login", "api"]);
+    assert!(
+        threads
+            .iter()
+            .all(|thread| thread["resumed"] == "restarted")
+    );
+    assert_eq!(w.live_sessions("login").len(), 1);
+    assert_eq!(w.live_sessions("api").len(), 1);
+
+    // A closed thread keeps its account, so --account refuses it. The
+    // open one is still moved.
+    w.new_thread("docs");
+    w.kk(&["close", "docs"]).expect_ok();
+    let run = w.kk(&["resume", "docs", "login", "--account", "default"]);
+    run.expect_code(2);
+    assert!(run.stderr.contains("refused   docs"), "{}", run.stderr);
+    assert!(run.stderr.contains("restarted login"), "{}", run.stderr);
+}
+
+#[test]
 fn an_idle_agent_is_ended_first_and_only_its_terminal_closes() {
     let w = world();
     w.new_thread("login");

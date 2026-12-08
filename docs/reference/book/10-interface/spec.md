@@ -185,7 +185,7 @@ Keys act on the selected row. Each one is a command you could have typed.
 | `o`                | Reopen a closed thread                                                                                 | [`kk resume`](../09-commands.md#kk-resume)          |
 | `s`                | Restart a stopped agent                                                                                | [`kk resume`](../09-commands.md#kk-resume)          |
 | `f`                | Show repair choices                                                                                    | [`kk inbox`](../09-commands.md#kk-inbox)            |
-| `e`                | Show this thread's events                                                                              | [`kk events --thread`](../09-commands.md#kk-events) |
+| `e`                | Show this thread's events                                                                              | [`kk events <thread>`](../09-commands.md#kk-events) |
 | `z`                | Show or hide closed threads                                                                            | [`kk ls --all`](../09-commands.md#kk-ls)            |
 | `?`                | Show every key and its command                                                                         | None                                                |
 | `q`                | Quit                                                                                                   | None                                                |

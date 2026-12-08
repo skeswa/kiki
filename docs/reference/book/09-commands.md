@@ -45,6 +45,33 @@ Suppose you are in `~/code/shop-kiki-cart/src`. Then [`kk status`](#kk-status) m
 
 If a command needs one thread and finds none, it exits with code 2 and suggests [`kk ls`](#kk-ls).
 
+## Naming several threads
+
+Some commands take several [threads](appendix-a-glossary.md#thread) at once: [`kk wait`](#kk-wait), [`kk prompt`](#kk-prompt), [`kk resume`](#kk-resume), and [`kk events`](#kk-events). Each of their words is a **[thread selector](appendix-a-glossary.md#thread-selector)**. Kiki reads a word in this order and stops at the first that fits:
+
+| Word             | Names                                                                                                                                                 |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `children`       | The open [children](appendix-a-glossary.md#parent-thread) of the current thread                                                                       |
+| `cart::`         | The thread `cart` and every open thread below it, parents first. It means what `x::` means in [jj](https://docs.jj-vcs.dev/latest/revsets/#operators) |
+| `cart`, or an id | That one thread, as [above](#which-thread-a-command-means)                                                                                            |
+| `stopped`        | Every open thread of the current repo that is in that state now. Any word that [`kk wait --for`](#kk-wait) takes works; `closed` names closed threads |
+
+```sh
+kk prompt children -m "Finish your revision and stop"
+kk wait checkout:: --for finished
+kk resume blocked
+kk events cart::
+```
+
+A selector only names threads. Each command still checks who may act on each thread, and still [asks](#confirmation) before it discards anything.
+
+- A name wins over a state word. So that the two never clash, [`kk new`](#kk-new) refuses a name that is `children` or a state word, with code 2.
+- A word that fits nothing is a mistake, with code 2. A word that names no thread right now, such as `children` of a thread with none, names nobody. `kk prompt` and `kk resume` then refuse with code 4, so a script notices.
+- With several threads, `kk prompt` and `kk resume` try each one. If any is refused, they list what was done and what was refused, and exit with the first refusal's code.
+- [JSON](appendix-a-glossary.md#ext-json) follows what you asked for, not how many threads matched. One thread named by itself prints one object. Any other selector prints a list: `messages` for `kk prompt` and `threads` for `kk resume`.
+
+[`kk close`](#kk-close) takes one thread, or `cart::` for a thread and all below it. No other selector works there, because closing many threads at once is too easy to regret.
+
 ## Output for scripts
 
 These rules hold for every command:
@@ -127,7 +154,7 @@ Work that has begun and now waits for something else is a success. For example, 
 Four commands can do something you may regret:
 
 - [`kk close`](#kk-close) on unlanded work, when no flag or [gate](appendix-a-glossary.md#gate) setting says what to do with it;
-- `kk close --with-children`;
+- `kk close <thread>::`, which closes a thread and every thread below it;
 - [`kk repo unregister`](#kk-repo);
 - [`kk trash empty`](#kk-trash).
 
@@ -199,17 +226,17 @@ kk new [name] [-m <prompt>] [--base <thread>|trunk] [--pin]
 
 **Who:** the [owner](appendix-a-glossary.md#owner), and an [autonomous](appendix-a-glossary.md#autonomous) agent. An agent's new thread must sit on its own thread, or on one it may manage.
 
-| Flag            | Meaning                                                                                                                                            |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`          | The thread's name and its [bookmark](appendix-a-glossary.md#bookmark). Without it, kiki uses `unnamed-` and some letters and digits                |
-| `-m`            | The [first prompt](appendix-a-glossary.md#ext-prompt). Without it, the agent starts and waits                                                      |
-| `--base`        | What the thread sits on. The default is the current thread, or [trunk](appendix-a-glossary.md#ext-trunk) when there is none                        |
-| `--pin`         | Make it a [pinned thread](appendix-a-glossary.md#pinned-thread), which gets no updates from trunk                                                  |
-| `--harness`     | `claude-code` or `codex`                                                                                                                           |
-| `--account`     | The [account](appendix-a-glossary.md#account) to run under. Without it, kiki [chooses one](13-architecture/harness-adapter.md#choosing-an-account) |
-| `--mode`        | `autonomous` or `guarded`                                                                                                                          |
-| `--permissions` | `ask`, `reviewed`, or `unchecked`. Only the owner may name `unchecked`                                                                             |
-| `--over-limit`  | Start it above the [agent cap](appendix-a-glossary.md#agent-cap). Owner only                                                                       |
+| Flag            | Meaning                                                                                                                                                                                                                             |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`          | The thread's name and its [bookmark](appendix-a-glossary.md#bookmark). Without it, kiki uses `unnamed-` and some letters and digits. It cannot be `children` or a state word, which [name several threads](#naming-several-threads) |
+| `-m`            | The [first prompt](appendix-a-glossary.md#ext-prompt). Without it, the agent starts and waits                                                                                                                                       |
+| `--base`        | What the thread sits on. The default is the current thread, or [trunk](appendix-a-glossary.md#ext-trunk) when there is none                                                                                                         |
+| `--pin`         | Make it a [pinned thread](appendix-a-glossary.md#pinned-thread), which gets no updates from trunk                                                                                                                                   |
+| `--harness`     | `claude-code` or `codex`                                                                                                                                                                                                            |
+| `--account`     | The [account](appendix-a-glossary.md#account) to run under. Without it, kiki [chooses one](13-architecture/harness-adapter.md#choosing-an-account)                                                                                  |
+| `--mode`        | `autonomous` or `guarded`                                                                                                                                                                                                           |
+| `--permissions` | `ask`, `reviewed`, or `unchecked`. Only the owner may name `unchecked`                                                                                                                                                              |
+| `--over-limit`  | Start it above the [agent cap](appendix-a-glossary.md#agent-cap). Owner only                                                                                                                                                        |
 
 Defaults come from [Defaults and limits](11-configuration.md#defaults-and-limits). A [child](appendix-a-glossary.md#parent-thread) starts with its parent's mode and [permission setting](appendix-a-glossary.md#permission-setting), and can never be wider.
 
@@ -411,15 +438,15 @@ With nothing to do, it says so and exits with 0. It does not wait for checks tha
 `kk wait` keeps running until [threads](appendix-a-glossary.md#thread) reach a state, so a script does not have to ask again and again.
 
 ```text
-kk wait [<thread>...] --for <state> [--timeout <time>]
-kk wait --children [--for <state>] [--timeout <time>]
+kk wait [<threads>...] --for <state> [--timeout <time>]
+kk wait children [--for <state>] [--timeout <time>]
 ```
 
 **Who:** anyone.
 
 - `--for` takes any word from [States](03-threads.md#states): an [agent display state](appendix-a-glossary.md#agent-display-states), a lifecycle word, or a [condition](appendix-a-glossary.md#condition). Examples are `finished`, `blocked`, `arrived`, and [`conflicted`](appendix-a-glossary.md#conflicted).
-- With several threads, it waits for all of them.
-- `--children` means the current thread's [children](appendix-a-glossary.md#parent-thread). Without `--for`, it returns when each child's [agent](appendix-a-glossary.md#ext-agent) is `finished`, `blocked`, or `stopped`.
+- `<threads>` are [thread selectors](#naming-several-threads). With several threads, it waits for all of them.
+- `children` means the current thread's [children](appendix-a-glossary.md#parent-thread). Only this form may leave out `--for`: it then returns when each child's [agent](appendix-a-glossary.md#ext-agent) is `finished`, `blocked`, or `stopped`.
 - A thread with a message from [`kk prompt`](#kk-prompt) still waiting does not count as `finished`. So a script can prompt and then wait.
 - `ready` is one more word: the thread is [`proposed`](appendix-a-glossary.md#proposed) and its [gates](appendix-a-glossary.md#gate) have passed. It only waits to [arrive](appendix-a-glossary.md#arrive).
 - A closed thread that arrived counts as `arrived`.
@@ -435,7 +462,7 @@ kk close cart-tests && kk wait cart-tests --for ready && kk sync
 Or it ends its turn, and a [note](appendix-a-glossary.md#note) brings the result.
 
 ```text
-$ kk wait --children
+$ kk wait children
 cart-tests  ✓ finished  1 finished revision
 tax-rules   ◐ blocked   conflicted in src/tax.rs
 ```
@@ -459,11 +486,13 @@ Each entry is the thread shape plus `last_message`; the example leaves most fiel
 
 ## `kk prompt`
 
-`kk prompt <thread> -m <text>` gives an [agent](appendix-a-glossary.md#ext-agent) a new message as a [user turn](appendix-a-glossary.md#ext-prompt).
+`kk prompt <threads> -m <text>` gives an [agent](appendix-a-glossary.md#ext-agent) a new message as a [user turn](appendix-a-glossary.md#ext-prompt).
 
 **Who:** [descendants](appendix-a-glossary.md#descendant).
 
 It saves the message and returns. An idle or finished agent is [woken](appendix-a-glossary.md#wake); a working agent gets the message when its turn ends. Kiki never types into a [terminal](appendix-a-glossary.md#ext-terminal). [Starting a turn](13-architecture/harness-adapter.md#starting-a-turn) has the routes, which are documented and not yet tested.
+
+`<threads>` are [thread selectors](#naming-several-threads), so `kk prompt children -m <text>` tells every child at once.
 
 It refuses with code 4 when the [thread](appendix-a-glossary.md#thread) is not `active`, or when its agent is `stopped`. For a stopped agent it names [`kk resume`](#kk-resume).
 
@@ -479,7 +508,7 @@ message m-41 saved for cart-tests
 `kk close <thread>` ends a [thread](appendix-a-glossary.md#thread). What happens to its work depends on the thread. [Closing a thread](03-threads.md#closing-a-thread) and [Arriving](07-publishing.md) own the rules.
 
 ```text
-kk close <thread> [--fold | --keep] [--pr] [--unfinished] [--with-children]
+kk close <thread>[::] [--fold | --keep] [--pr] [--unfinished]
 kk close <thread> --cancel
 kk close <thread> --landed [--as <commit>]
 ```
@@ -495,19 +524,18 @@ kk close <thread> --landed [--as <commit>]
 | Finished work, made by an agent                                     | [Folds](appendix-a-glossary.md#fold) it into its parent                                                                                                                                                                      |
 | Finished work, made by the owner                                    | Asks whether to fold or keep                                                                                                                                                                                                 |
 
-| Flag              | Meaning                                                                                                                                 |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `--fold`          | Fold into the parent thread                                                                                                             |
-| `--keep`          | Do not fold and run no gates. Keep the revisions and the bookmark; children move to this thread's [base](appendix-a-glossary.md#base)   |
-| `--pr`            | Propose to trunk through a pull request. Owner only, and only with `[github] prs = true`                                                |
-| `--unfinished`    | Save unfinished work in [jj](appendix-a-glossary.md#ext-jj) as its own revision, which is never folded                                  |
-| `--cancel`        | Drop the wish to [arrive](appendix-a-glossary.md#arrive). A [`proposed`](appendix-a-glossary.md#proposed) thread becomes `active` again |
-| `--with-children` | Close the children too, deepest first. It always asks, so it needs a [terminal](appendix-a-glossary.md#ext-terminal)                    |
-| `--landed`        | Say that the work is on trunk, when kiki did not notice. Owner only, and it goes with no flag but `--as`                                |
+| Flag           | Meaning                                                                                                                                 |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `--fold`       | Fold into the parent thread                                                                                                             |
+| `--keep`       | Do not fold and run no gates. Keep the revisions and the bookmark; children move to this thread's [base](appendix-a-glossary.md#base)   |
+| `--pr`         | Propose to trunk through a pull request. Owner only, and only with `[github] prs = true`                                                |
+| `--unfinished` | Save unfinished work in [jj](appendix-a-glossary.md#ext-jj) as its own revision, which is never folded                                  |
+| `--cancel`     | Drop the wish to [arrive](appendix-a-glossary.md#arrive). A [`proposed`](appendix-a-glossary.md#proposed) thread becomes `active` again |
+| `--landed`     | Say that the work is on trunk, when kiki did not notice. Owner only, and it goes with no flag but `--as`                                |
 
 It refuses with code 4 when:
 
-- a child is running, which means it has a live [harness](appendix-a-glossary.md#harness), idle or not, and `--with-children` is not given;
+- a child is running, which means it has a live [harness](appendix-a-glossary.md#harness), idle or not, and the thread was not named as `<thread>::`;
 - the thread has unsaved files, even with `--unfinished`. The message names them. Add them to `.gitignore`, raise jj's size limit, or move them;
 - its agent is `working`. For a hung agent, end it in its terminal first;
 - the thread is [`diverged`](appendix-a-glossary.md#diverged), `updating`, or in [`recovery`](appendix-a-glossary.md#recovery), or its work would fold and has [conflicts](appendix-a-glossary.md#ext-conflict);
@@ -523,6 +551,8 @@ Finished work goes through its gates first, unless you pass `--keep`. A [root th
 If the parent's agent ran it, the fold happens at that agent's next safe moment, or when it runs [`kk sync`](#kk-sync). A [note](appendix-a-glossary.md#note) says whether it folded or failed. The owner can follow with [`kk wait <thread> --for arrived`](#kk-wait).
 
 After a failed check the thread is `active` again and still wants to arrive. When its agent next finishes a tip and ends its turn, kiki proposes it again, up to `check_attempts`. You need no new `kk close`; a new one resets the count.
+
+**A thread and all below it.** `kk close cart::` closes `cart` and every open thread below it, deepest first. It always asks, so it needs a [terminal](appendix-a-glossary.md#ext-terminal), and it is owner only. The `::` is the [thread selector](#naming-several-threads) for a thread and all below it.
 
 An agent closes its helper:
 
@@ -581,11 +611,13 @@ approved; fold waiting for a safe moment of checkout
 | Open, with a `working` agent          | Refuses with code 4. To resume a hung agent, first end it in its [terminal](appendix-a-glossary.md#ext-terminal)                           |
 
 ```text
-kk resume [<thread>] [--account <name>] [--over-limit]
+kk resume [<threads>...] [--account <name>] [--over-limit]
 kk resume --all [--account <name>] [--over-limit]
 ```
 
 **Who:** [descendants](appendix-a-glossary.md#descendant). `--all` and `--over-limit` are [owner](appendix-a-glossary.md#owner) only.
+
+`<threads>` are [thread selectors](#naming-several-threads). Each thread named is resumed in the way its own state asks for.
 
 For every thread:
 
@@ -678,7 +710,7 @@ The [JSON](appendix-a-glossary.md#ext-json) has two lists. `problems` holds the 
 
 **Who:** anyone.
 
-- It shows the current repo. `--thread <thread>` keeps one [thread](appendix-a-glossary.md#thread).
+- It shows the current repo. `kk events <threads>` keeps the [threads](appendix-a-glossary.md#thread) that those [selectors](#naming-several-threads) name.
 - `--follow` keeps printing new events. Otherwise it prints the stored ones and stops.
 - `--since <cursor>` starts just after that event. The [cursor](appendix-a-glossary.md#ext-cursor) is an event's `seq` number. Gaps in the numbers are normal.
 

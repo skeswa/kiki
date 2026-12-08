@@ -255,7 +255,7 @@ Close also refuses when:
 - it is called from inside the thread's own agent (exit code 3);
 - the thread is [`diverged`](appendix-a-glossary.md#diverged), `updating`, or in [`recovery`](appendix-a-glossary.md#recovery);
 - its agent is `working`, since kiki will not cut off a turn (for a hung agent, end the [harness](appendix-a-glossary.md#harness) in [Rex.app](appendix-a-glossary.md#rex-app) first);
-- a child has a live harness [process](appendix-a-glossary.md#ext-process), idle or not, and `--with-children` is missing;
+- a child has a live harness [process](appendix-a-glossary.md#ext-process), idle or not, and the thread was not named as `<thread>::`;
 - an agent asks, and the owner made a thread on top of this one;
 - the last known [finished tip](appendix-a-glossary.md#finished-tip) is [not below `@`](#finished-revisions);
 - it has [unsaved files](#finished-revisions), which no flag overrides. The message names each one and the fixes: ignore it, raise [jj](appendix-a-glossary.md#ext-jj)'s limit, or move it; or
@@ -269,7 +269,7 @@ The real moves are ordinary [base updates](05-cascade.md#saving-before-moving): 
 
 **Children, when the thread folds.** Their base becomes the parent's new tip, which already contains what they sit on.
 
-**`--with-children`.** Kiki shows the plan, asks the owner, and [checks the plan again](04-authority.md#confirming-destructive-commands). It closes the deepest threads first, by the same table. It stops at the first one that refuses or is still `proposed`. Those already closed stay closed, and running it again goes on from there. An agent closes its [helpers](appendix-a-glossary.md#helper) one at a time. A [fold](07-publishing.md#folding-into-a-parent) may be started only by the owner or the parent's agent.
+**A thread and all below it.** [`kk close <thread>::`](09-commands.md#kk-close) closes the children too. Kiki shows the plan, asks the owner, and [checks the plan again](04-authority.md#confirming-destructive-commands). It closes the deepest threads first, by the same table. It stops at the first one that refuses or is still `proposed`. Those already closed stay closed, and running it again goes on from there. An agent closes its [helpers](appendix-a-glossary.md#helper) one at a time. A [fold](07-publishing.md#folding-into-a-parent) may be started only by the owner or the parent's agent.
 
 ## Cleanup and trash
 

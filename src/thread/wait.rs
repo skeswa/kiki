@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OptionalExtension};
 
 use super::view::{self, View};
-use super::which;
 use crate::caller::{self, Caller};
 use crate::catchup::{self, Repo, Scope};
 use crate::config::{self, Settings};
@@ -111,10 +110,9 @@ impl Word {
 /// What `kk wait` was asked for.
 #[derive(Debug, Clone, Default)]
 pub struct Request {
-    /// Names or ids. Empty means the current thread, unless `children`.
+    /// Thread selectors ([`crate::thread::select`]). Empty means the
+    /// current thread.
     pub threads: Vec<String>,
-    /// Wait for the current thread's children instead.
-    pub children: bool,
     /// The `--for` word.
     pub state: Option<String>,
     /// The `--timeout` text, such as `90s`.
@@ -141,7 +139,7 @@ enum Reach {
     Never,
 }
 
-/// The words `--children` waits for when no `--for` is given: the
+/// The words `kk wait children` waits for when no `--for` is given: the
 /// agent's turn has ended one way or another.
 const CHILDREN_DEFAULT: [Word; 3] = [
     Word::Agent("finished"),
@@ -165,14 +163,18 @@ pub fn wait(
     cwd: &Path,
     request: &Request,
 ) -> Result<Waited, Failure> {
-    let waited_for = match (&request.state, request.children) {
+    // `kk wait children` with no `--for` waits for each child's turn to
+    // end. Children made later are not waited for: the answer is about
+    // the children there were when the wait began.
+    let children = request.threads.len() == 1 && request.threads[0] == super::select::CHILDREN;
+    let waited_for = match (&request.state, children) {
         (Some(word), _) => vec![Word::parse(word)?],
         (None, true) => CHILDREN_DEFAULT.to_vec(),
         (None, false) => {
             return Err(Failure::new(
                 2,
                 "no_state",
-                "kk wait needs --for <state>, such as --for finished",
+                "kk wait needs --for <state>, such as --for finished; only kk wait children has a default",
             ));
         }
     };
@@ -186,7 +188,7 @@ pub fn wait(
         })?),
         None => None,
     };
-    let ids = targets(store, cwd, request)?;
+    let ids = super::select::select(cx, store, cwd, &request.threads, "kk wait")?;
     let mut look = Look::default();
     let views = look.views(cx, store.reader(), &ids)?;
     refuse_own_moment(store.reader(), &views, &waited_for)?;
@@ -259,43 +261,23 @@ pub fn wait(
     })
 }
 
-/// The threads to wait for, by id, in the order given.
-fn targets(store: &Store, cwd: &Path, request: &Request) -> Result<Vec<String>, Failure> {
-    if request.children {
-        if !request.threads.is_empty() {
-            return Err(Failure::new(
-                2,
-                "usage",
-                "kk wait takes either threads or --children, not both",
-            ));
-        }
-        let parent = which::one(store, None, cwd, "kk wait --children")?;
-        // Children made later are not waited for: the answer is about the
-        // children there were when the wait began.
-        let mut statement = store
-            .reader()
-            .prepare(
-                "SELECT thread_id FROM threads WHERE parent_id = ?1 AND lifecycle <> 'closed'
-                 ORDER BY created_at, thread_id",
-            )
-            .map_err(db("list a thread's children"))?;
-        return statement
-            .query_map([&parent], |row| row.get(0))
-            .map_err(db("list a thread's children"))?
-            .collect::<Result<_, _>>()
-            .map_err(db("list a thread's children"));
-    }
-    if request.threads.is_empty() {
-        return Ok(vec![which::one(store, None, cwd, "kk wait")?]);
-    }
-    let mut ids = Vec::new();
-    for word in &request.threads {
-        let id = which::one(store, Some(word), cwd, "kk wait")?;
-        if !ids.contains(&id) {
-            ids.push(id);
+/// The threads among `ids` that are in `state` now, in the same order.
+/// The thread selector uses it for a state word
+/// ([`crate::thread::select`]).
+pub(crate) fn in_state_now(
+    cx: &Context<'_>,
+    conn: &Connection,
+    ids: &[String],
+    state: Word,
+) -> Result<Vec<String>, Failure> {
+    let views = Look::default().views(cx, conn, ids)?;
+    let mut found = Vec::new();
+    for view in views {
+        if reach(conn, &view, &[state])? == Reach::Yes {
+            found.push(view.row.thread_id.clone());
         }
     }
-    Ok(ids)
+    Ok(found)
 }
 
 /// An agent may not wait for a fold into its own thread. The fold happens

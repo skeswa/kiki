@@ -102,6 +102,7 @@ Older records in the project journal use terms that are no longer here. Their li
 
 - <a id="kk-tui"></a>**TUI**: kiki's own text screen: the thread tree, the attention list, and approvals. It draws no terminals. See [Interface specification](10-interface/spec.md).
 - <a id="thread-tree"></a>**Thread tree**: the list of threads, each child under its parent. See [Thread tree](10-interface/spec.md#thread-tree).
+- <a id="thread-selector"></a>**Thread selector**: a word that names several threads at once, such as `cart::` for `cart` and every thread below it, `children`, or a state word. See [Naming several threads](09-commands.md#naming-several-threads).
 - <a id="attention-list"></a>**Attention list**: the threads that need you now. See [Attention list](10-interface/spec.md#attention-list).
 - <a id="attention-event"></a>**Attention event**: something you may need to know about, such as a blocked agent. See [Attention events](12-observability.md#attention-events).
 

@@ -82,8 +82,8 @@ fn events_print_json_lines_with_a_cursor_that_works_from_any_folder() {
     );
     assert!(later.iter().all(|event| event["repo_id"] != app_repo));
 
-    // `--thread` keeps one thread's events.
-    let login = lines(&home.kk(&["events", "--json", "--thread", "login"]).stdout);
+    // A thread's name keeps that thread's events.
+    let login = lines(&home.kk(&["events", "--json", "login"]).stdout);
     assert!(!login.is_empty());
     let id = login[0]["thread_id"].clone();
     assert!(login.iter().all(|event| event["thread_id"] == id));

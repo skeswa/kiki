@@ -138,7 +138,7 @@ For each helper, kiki runs `bun test` in [a separate workspace](../07-publishing
 Now `sync-retry` is behind. It must sit on the new tip of `offline-sync` before its [gates](../appendix-a-glossary.md#gate), so it gets an ordinary [base update](../appendix-a-glossary.md#base-update) and its [check](../appendix-a-glossary.md#check) runs at the new tip. It fails:
 
 ```console
-$ kk events --thread sync-retry
+$ kk events sync-retry
 14:13:20  kiki  base updated    offline-sync a18c3e0 -> 5e0a9b7
 14:13:52  kiki  check failed    bun test (attempt 1 of 2)
 14:13:52  kiki  active again    retry.test.ts: expected 4000, received 8000
@@ -176,7 +176,7 @@ Its [agent](../appendix-a-glossary.md#ext-agent) changes a [revision](../appendi
 When the turn ends, kiki [saves first](../05-cascade.md#saving-before-moving):
 
 ```console
-$ kk events --thread sync-screen
+$ kk events sync-screen
 11:52:07  kiki  update started   offline-sync 33b7c58 -> 6fa10d2  rewritten
 11:52:07  kiki  saved            3 files to a recovery copy
 11:52:08  kiki  files updated    src/status.ts src/queue.ts
@@ -315,7 +315,7 @@ Mara lets kiki open the [pull request](../appendix-a-glossary.md#ext-pull-reques
 $ kk close sync-screen --pr
 proposed  sync-screen  7d20b41 into main
           checks run in the background; a pull request opens when they pass
-$ kk events --thread sync-screen
+$ kk events sync-screen
 10:01:02  kiki  check passed     bun test
 10:01:05  kiki  pushed           sync-screen
 10:01:08  kiki  opened           pull request 221

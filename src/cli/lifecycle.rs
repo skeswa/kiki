@@ -328,7 +328,7 @@ pub(crate) fn approval_card(
 /// is. `all` means every thread whose agent is stopped or crashed.
 pub(crate) fn resume(
     outside: &Outside,
-    thread: Option<&str>,
+    threads: &[String],
     all: bool,
     account: Option<&str>,
     over_limit: bool,
@@ -336,33 +336,43 @@ pub(crate) fn resume(
     use crate::thread::restart;
     let Started { cx, mut store, cwd } = begin(outside)?;
     if !all {
-        let thread_id = crate::thread::which::one(&store, thread, &cwd, "kk resume")?;
-        let closed = crate::thread::view::row(store.reader(), &thread_id)?
-            .is_some_and(|row| row.lifecycle == "closed");
-        if !closed {
-            let done =
-                restart::restart(&cx, &mut store, &cwd, Some(&thread_id), account, over_limit)?;
-            super::warn(&done.warnings);
-            return Ok(Output {
-                json: json!({
-                    "thread_id": done.thread_id,
-                    "name": done.name,
-                    "resumed": "restarted",
-                    "account": done.account,
-                }),
-                text: format!("restarted {} under account {}", done.name, done.account),
-            });
+        let ids = crate::thread::select::select(&cx, &store, &cwd, threads, "kk resume")?;
+        if let [only] = ids.as_slice()
+            && crate::thread::select::names_one(&store, &cwd, threads)
+        {
+            return resume_one(&cx, &mut store, &cwd, only, account, over_limit);
         }
-        // A reopened thread keeps its account. Moving it is a second step,
-        // so that a failed move cannot leave a half-made workspace.
-        if account.is_some() {
-            return Err(Failure::new(
-                2,
-                "account_with_closed",
-                "--account moves a thread that is not closed; resume it first, then move it",
-            ));
+        if ids.is_empty() {
+            return Err(super::wait::no_match("kk resume", threads));
         }
-        return reopened(&cx, &mut store, &cwd, &thread_id, over_limit);
+        // Several threads: each is tried, and one that refuses does not
+        // stop the rest.
+        let mut lines = Vec::new();
+        let mut shapes = Vec::new();
+        let mut refused: Option<Failure> = None;
+        for id in &ids {
+            match resume_one(&cx, &mut store, &cwd, id, account, over_limit) {
+                Ok(done) => {
+                    lines.push(done.text);
+                    shapes.push(done.json);
+                }
+                Err(failure) => {
+                    let name = crate::thread::view::row(store.reader(), id)
+                        .ok()
+                        .flatten()
+                        .map_or_else(|| id.clone(), |row| row.slug);
+                    lines.push(format!("refused   {name}: {}", failure.message));
+                    refused.get_or_insert(failure);
+                }
+            }
+        }
+        return match refused {
+            Some(first) => Err(Failure::new(first.code, first.reason, lines.join("\n"))),
+            None => Ok(Output {
+                json: json!({ "threads": shapes }),
+                text: lines.join("\n"),
+            }),
+        };
     }
     let done = restart::restart_all(&cx, &mut store, account, over_limit)?;
     for one in &done.restarted {
@@ -392,6 +402,44 @@ pub(crate) fn resume(
         json: json!({ "restarted": names, "left": done.left }),
         text: lines.join("\n"),
     })
+}
+
+/// Resumes one thread: reopens it if it is closed, and otherwise starts
+/// its agent again.
+fn resume_one(
+    cx: &crate::operations::Context<'_>,
+    store: &mut crate::store::Store,
+    cwd: &std::path::Path,
+    thread_id: &str,
+    account: Option<&str>,
+    over_limit: bool,
+) -> Result<Output, Failure> {
+    use crate::thread::restart;
+    let closed = crate::thread::view::row(store.reader(), thread_id)?
+        .is_some_and(|row| row.lifecycle == "closed");
+    if !closed {
+        let done = restart::restart(cx, store, cwd, Some(thread_id), account, over_limit)?;
+        super::warn(&done.warnings);
+        return Ok(Output {
+            json: json!({
+                "thread_id": done.thread_id,
+                "name": done.name,
+                "resumed": "restarted",
+                "account": done.account,
+            }),
+            text: format!("restarted {} under account {}", done.name, done.account),
+        });
+    }
+    // A reopened thread keeps its account. Moving it is a second step,
+    // so that a failed move cannot leave a half-made workspace.
+    if account.is_some() {
+        return Err(Failure::new(
+            2,
+            "account_with_closed",
+            "--account moves a thread that is not closed; resume it first, then move it",
+        ));
+    }
+    reopened(cx, store, cwd, thread_id, over_limit)
 }
 
 /// `kk resume` of a closed thread: reopens it and prints what came back.

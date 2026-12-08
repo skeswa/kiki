@@ -12,7 +12,7 @@ Threads can run under any of the owner's accounts and move between them with lit
 
 1. **An account is a settings folder.** Each [harness](../../docs/reference/book/appendix-a-glossary.md#harness) has an account `default`, its own folder, such as `~/.claude`. Kiki makes the others inside its state folder. [`kk launch`](../../docs/reference/book/appendix-a-glossary.md#kk-launch) points the harness at one with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
 2. **A made folder is thin.** Only the login is its own. Settings, skills, and conversations are [symlinks](../../docs/reference/book/appendix-a-glossary.md#ext-symlink) to the owner's folder. Plugins stay separate for each account.
-3. **A thread records its account.** The owner lists accounts in the configuration. [`kk new`](../../docs/reference/book/09-commands.md#kk-new) and [`kk restart`](../../docs/reference/book/09-commands.md#kk-restart) accept one, or kiki picks.
+3. **A thread records its account.** The owner lists accounts in the configuration. [`kk new`](../../docs/reference/book/09-commands.md#kk-new) and [`kk restart`](../../docs/reference/book/09-commands.md#kk-resume) accept one, or kiki picks.
 4. **A usage limit becomes a handoff.** Kiki restarts the harness under another listed account and resumes the same conversation. It does so by itself, unless `[accounts] handoff = "offer"`. If no account is free, Claude Code's own wait for the reset stays in charge.
 5. **Kiki never reads, copies, renews, or deletes a login.** The owner signs in with the harness's own command, once for each account on each Mac.
 
