@@ -7,13 +7,13 @@
 //!
 //! 1. Read what changed in jj ([`look_at_repo`]).
 //! 2. Look at processes, Rex terminals, and the trash. [`agents`] looks
-//!    at the Rex server, launch attempts, and harness processes. The trash
-//!    is not built yet
-//!    (`docs/reference/book/15-build-sequencing.md#stage-1-one-hosted-thread`).
+//!    at the Rex server, launch attempts, and harness processes.
+//!    [`crate::cleanup::trash::look`] looks at the trash and its disk.
 //! 3. Record what it saw, one event for each change, in one short
 //!    transaction.
 //! 4. Finish or undo interrupted work ([`crate::operations::recover`]).
-//! 5. Start work that is due, if this caller may. Nothing is due-able yet.
+//! 5. Start work that is due, if this caller may. So far that is only
+//!    deleting trash entries past their day, which only the watcher does.
 //! 6. Start the watcher if it is missing ([`crate::watch::start_if_missing`]).
 //!    Only a command or a hook does this; the watcher is already running.
 //!
@@ -142,14 +142,15 @@ pub fn catch_up_only(
         ));
     }
 
-    // The trash: delete entries past their day, and keep and report those
-    // that changed after they were moved there.
+    // The trash: keep and report entries that changed after they were
+    // moved there, and, in the watcher, delete those past their day.
     let ids: Vec<String> = repos.iter().map(|repo| repo.repo_id.clone()).collect();
     let in_repos = match within {
         Within::Everywhere => None,
         _ => Some(ids.as_slice()),
     };
-    match crate::cleanup::trash::look(cx, store, in_repos) {
+    let delete_due = matches!(scope, Scope::Watcher);
+    match crate::cleanup::trash::look(cx, store, in_repos, delete_due) {
         Ok(warnings) => report.warnings.extend(warnings),
         Err(failure) => report
             .warnings

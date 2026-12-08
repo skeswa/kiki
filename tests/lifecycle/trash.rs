@@ -5,6 +5,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde_json::json;
+
 use super::{World, read, world};
 
 const DAY: Duration = Duration::from_secs(86_400);
@@ -36,8 +38,14 @@ fn an_entry_stays_six_days_and_is_gone_after_eight_ignored_files_included() {
     listed.expect_ok();
     assert_eq!(listed.json()["entries"][0]["thread"], "login");
 
+    // Deleting is due work, which only the watcher starts. `kk ls` only
+    // looks, so it stays fast.
     w.home.advance_clock(DAY * 2);
     w.kk(&["ls"]).expect_ok();
+    assert_eq!(w.trash()[0]["state"], "held");
+    assert!(moved.join(".env").is_file());
+
+    let _watcher = w.home.start_watcher();
     assert_eq!(w.trash()[0]["state"], "deleted");
     assert!(!moved.exists());
     assert_eq!(w.home.events_of("trash_deleted").len(), 1);
@@ -85,9 +93,66 @@ fn an_edit_to_only_an_ignored_file_does_not_keep_the_entry() {
     let moved = closed(&w);
     std::fs::write(moved.join(".env"), "SECRET=2\n").unwrap();
     w.home.advance_clock(DAY * 8);
-    w.kk(&["ls"]).expect_ok();
+    let _watcher = w.home.start_watcher();
     assert_eq!(w.trash()[0]["state"], "deleted");
     assert!(!moved.exists());
+}
+
+#[test]
+fn a_low_disk_warns_once_and_nothing_is_deleted_early() {
+    let w = world();
+    let moved = closed(&w);
+    let disk = |free: u64| {
+        std::fs::write(
+            w.home.layout().processes(),
+            json!({ "disk": { "free": free, "total": 1_000_000_000_000_u64 } }).to_string(),
+        )
+        .unwrap();
+    };
+    disk(10_000_000_000);
+
+    let run = w.kk(&["ls"]);
+    run.expect_ok();
+    assert!(run.stderr.contains("nearly full"), "{}", run.stderr);
+    assert!(run.stderr.contains("10 GB free of 1 TB"), "{}", run.stderr);
+    let low = w.home.events_of("trash_disk_low");
+    assert_eq!(low.len(), 1);
+    assert_eq!(low[0]["level"], "loud");
+    let status = w.kk(&["status", "--json"]);
+    status.expect_ok();
+    let attention = status.json()["attention"].clone();
+    assert!(
+        attention
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "trash_disk_low" && item["thread"].is_null()),
+        "{attention}"
+    );
+
+    // Said once while it lasts. Even the watcher deletes nothing early.
+    w.home.advance_clock(DAY);
+    w.kk(&["ls"]).expect_ok();
+    let _watcher = w.home.start_watcher();
+    assert_eq!(w.home.events_of("trash_disk_low").len(), 1);
+    assert_eq!(w.trash()[0]["state"], "held");
+    assert!(moved.join(".env").is_file());
+
+    // With room again, the warning leaves the attention list.
+    disk(500_000_000_000);
+    let run = w.kk(&["status", "--json"]);
+    run.expect_ok();
+    assert!(!run.stderr.contains("nearly full"), "{}", run.stderr);
+    assert!(
+        !run.json()["attention"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "trash_disk_low"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(w.home.events_of("trash_disk_ok").len(), 1);
 }
 
 #[test]

@@ -473,16 +473,31 @@ pub fn find(conn: &Connection, word: &str) -> Result<Entry, Failure> {
 
 /// What catch-up does with the trash, in `repos` or everywhere: finish a
 /// deletion that a crash cut short, notice entries that vanished, and
-/// delete entries past their day whose files still equal their record.
-/// An entry that differs is kept, and a late edit is reported once.
+/// check entries past their day against their record. An entry that
+/// differs is kept, and a late edit is reported once.
+///
+/// Deleting an entry past its day is due work, so only the watcher starts
+/// it (`delete_due`). A command such as `kk ls` only looks: deleting a
+/// large folder could make it slow, and nobody asked it to
+/// (`docs/reference/book/13-architecture/op-log-watcher.md#what-catch-up-does`).
+/// Finishing a deletion that a crash cut short is interrupted work, which
+/// any caller finishes.
+///
+/// It also warns once when the trash's disk is low. It never deletes early
+/// because of that.
+///
 /// Returns warnings for people.
 pub fn look(
     cx: &Context<'_>,
     store: &mut Store,
     repos: Option<&[String]>,
+    delete_due: bool,
 ) -> Result<Vec<String>, Failure> {
     let now = cx.now();
     let mut warnings = Vec::new();
+    if let Some(warning) = check_disk(cx, store)? {
+        warnings.push(warning);
+    }
     for entry in entries(store.reader(), repos)? {
         match entry.state.as_str() {
             "deleting" => delete(cx, store, &entry, "kiki")?,
@@ -514,6 +529,7 @@ pub fn look(
                     && entry.delete_after.is_some_and(|day| day <= now) =>
             {
                 match difference(&entry.trash_path, &entry.record) {
+                    None if !delete_due => {}
                     None => {
                         if claim_delete(store, &entry)? {
                             cx.stop("trash.delete:before");
@@ -554,6 +570,108 @@ pub fn look(
         }
     }
     Ok(warnings)
+}
+
+/// The trash's disk counts as low when less than this share of it is
+/// free. The book says only "nearly full", so this number is kiki's own
+/// choice: one twentieth, 5%, on any size of disk.
+const LOW_DISK_SHARE: u64 = 20;
+
+/// Raises `trash_disk_low` when the disk that holds the trash becomes low,
+/// and a silent `trash_disk_ok` when it is not low any more, so the
+/// attention list shows the warning only while it is true. Returns a
+/// warning while the disk is low.
+fn check_disk(cx: &Context<'_>, store: &mut Store) -> Result<Option<String>, Failure> {
+    let trash_dir = crate::config::Config::read()?
+        .settings(None)
+        .paths
+        .trash_dir;
+    // The trash folder may not exist yet; its disk is that of the nearest
+    // folder above it that does.
+    let Some(space) = trash_dir
+        .ancestors()
+        .find(|dir| dir.exists())
+        .and_then(|dir| cx.outside.processes.disk_space(dir))
+    else {
+        return Ok(None);
+    };
+    let low = space.free.saturating_mul(LOW_DISK_SHARE) < space.total;
+    let was_low = disk_low_now(store.reader())?.is_some();
+    let text = format!(
+        "the disk that holds the trash is nearly full: {} free of {}; kiki deletes nothing early, so run kk trash empty to make room",
+        human(space.free),
+        human(space.total)
+    );
+    if low != was_low {
+        let now = cx.now();
+        store.write(|tx| {
+            // Another caller may have said it first.
+            if disk_low_now(tx)?.is_some() == low {
+                return Ok(());
+            }
+            record_event(
+                tx,
+                &Event {
+                    at: now,
+                    repo_id: None,
+                    thread_id: None,
+                    actor: "kiki",
+                    kind: if low {
+                        "trash_disk_low"
+                    } else {
+                        "trash_disk_ok"
+                    },
+                    level: if low { "loud" } else { "silent" },
+                    detail: json!({
+                        "free": space.free,
+                        "total": space.total,
+                        "folder": trash_dir,
+                        "text": text,
+                    }),
+                },
+            )?;
+            Ok(())
+        })?;
+    }
+    Ok(low.then_some(text))
+}
+
+/// The low-disk warning that still stands, for the attention list: the
+/// newest of `trash_disk_low` and `trash_disk_ok` is a `trash_disk_low`.
+pub fn disk_low_now(conn: &Connection) -> Result<Option<String>, Failure> {
+    let newest: Option<(String, String)> = conn
+        .query_row(
+            "SELECT kind, detail FROM events WHERE kind IN ('trash_disk_low','trash_disk_ok')
+             ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(db("read the disk warnings"))?;
+    Ok(newest
+        .filter(|(kind, _)| kind == "trash_disk_low")
+        .map(|(_, detail)| {
+            serde_json::from_str::<Value>(&detail)
+                .ok()
+                .and_then(|detail| detail["text"].as_str().map(str::to_string))
+                .unwrap_or_default()
+        }))
+}
+
+/// A size in bytes for people, such as `14 GB`.
+fn human(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1000.0 && unit < UNITS.len() - 1 {
+        size /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} bytes")
+    } else {
+        format!("{size:.0} {}", UNITS[unit])
+    }
 }
 
 /// Claims a `held` entry for deletion. Only one caller wins.

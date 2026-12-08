@@ -331,9 +331,11 @@ impl StopPoints for FileStops {
 /// (`docs/reference/book/14-testing.md#fakes`).
 ///
 /// The file looks like `{"start_times": {"4242": 17}, "unreadable":
-/// [4343]}`. Process 4242 now reports start time 17, as if its number had
-/// been reused. Process 4343 cannot be read at all, as when the system
-/// refuses, so kiki cannot tell whether it still runs.
+/// [4343], "disk": {"free": 10, "total": 1000}}`. Process 4242 now reports
+/// start time 17, as if its number had been reused. Process 4343 cannot
+/// be read at all, as when the system refuses, so kiki cannot tell whether
+/// it still runs. Every disk has 10 bytes free of 1000, as a nearly full
+/// disk would. Without `disk`, every disk is 1 TB with half of it free.
 pub struct ProcessOverrides {
     pub layout: Layout,
     pub real: OsProcesses,
@@ -348,9 +350,10 @@ impl ProcessOverrides {
     }
 
     fn unreadable(&self, pid: i32) -> bool {
-        self.read()["unreadable"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(|item| item.as_i64() == Some(i64::from(pid))))
+        self.read()["unreadable"].as_array().is_some_and(|list| {
+            list.iter()
+                .any(|item| item.as_i64() == Some(i64::from(pid)))
+        })
     }
 
     fn start_times(&self) -> HashMap<i32, i64> {
@@ -396,6 +399,17 @@ impl Processes for ProcessOverrides {
 
     fn args(&self, pid: i32) -> Option<Vec<String>> {
         self.real.args(pid)
+    }
+
+    fn disk_space(&self, path: &Path) -> Option<super::processes::DiskSpace> {
+        let disk = &self.read()["disk"];
+        // Without an override, every disk is half free, so a test never
+        // depends on the real disk of the machine it runs on.
+        let _ = path;
+        Some(super::processes::DiskSpace {
+            free: disk["free"].as_u64().unwrap_or(500_000_000_000),
+            total: disk["total"].as_u64().unwrap_or(1_000_000_000_000),
+        })
     }
 
     fn signal(&self, process: ProcessId, signal: Signal) -> Signalled {

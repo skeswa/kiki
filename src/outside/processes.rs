@@ -46,6 +46,13 @@ pub struct ProcessInfo {
     pub session: Option<i32>,
 }
 
+/// The size of a disk and how much of it is free, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskSpace {
+    pub free: u64,
+    pub total: u64,
+}
+
 /// Whether a recorded process still runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Liveness {
@@ -105,6 +112,13 @@ pub trait Processes: Send + Sync {
 
     /// The arguments a process was started with, its program first.
     fn args(&self, pid: i32) -> Option<Vec<String>>;
+
+    /// How much room the disk that holds `path` has. This is a fact about
+    /// the operating system, like the others here, so it lives with them
+    /// and a test can change it. `None` if it cannot be read.
+    fn disk_space(&self, path: &Path) -> Option<DiskSpace> {
+        sys::disk_space(path)
+    }
 
     /// Sends `signal`, after checking the start time once more. macOS
     /// cannot check and signal in one step, so a tiny gap remains.
@@ -296,7 +310,7 @@ mod sys {
 
     use std::ffi::{CStr, c_void};
     use std::mem::{size_of, zeroed};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::{Lookup, ProcessId, ProcessInfo, exists, session_of};
 
@@ -370,6 +384,24 @@ mod sys {
         pids.truncate(found.max(0) as usize);
         pids.retain(|pid| *pid > 0);
         pids
+    }
+
+    /// Asks the system with `statfs`, which reports a disk's blocks.
+    /// statfs: https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/statfs.2.html
+    pub fn disk_space(path: &Path) -> Option<super::DiskSpace> {
+        use std::os::unix::ffi::OsStrExt;
+        let text = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: plain data, filled in by `statfs` for a path that ends
+        // with a zero byte.
+        let mut info: libc::statfs = unsafe { zeroed() };
+        if unsafe { libc::statfs(text.as_ptr(), &mut info) } != 0 {
+            return None;
+        }
+        let block = u64::from(info.f_bsize);
+        Some(super::DiskSpace {
+            free: info.f_bavail.saturating_mul(block),
+            total: info.f_blocks.saturating_mul(block),
+        })
     }
 
     pub fn cwd(pid: i32) -> Option<PathBuf> {
@@ -452,9 +484,27 @@ mod sys {
     //! checks in CI run there, so the facts kiki's tests need must work.
     //! https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html
 
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::{Lookup, ProcessId, ProcessInfo, exists};
+
+    /// Asks the system with `statvfs`, which reports a disk's blocks.
+    /// https://man7.org/linux/man-pages/man3/statvfs.3.html
+    pub fn disk_space(path: &Path) -> Option<super::DiskSpace> {
+        use std::os::unix::ffi::OsStrExt;
+        let text = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: plain data, filled in by `statvfs` for a path that ends
+        // with a zero byte.
+        let mut info: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(text.as_ptr(), &mut info) } != 0 {
+            return None;
+        }
+        let block = info.f_frsize as u64;
+        Some(super::DiskSpace {
+            free: (info.f_bavail as u64).saturating_mul(block),
+            total: (info.f_blocks as u64).saturating_mul(block),
+        })
+    }
 
     pub fn lookup(pid: i32) -> Lookup {
         let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
