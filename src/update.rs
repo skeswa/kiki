@@ -1059,7 +1059,11 @@ pub fn run_checked(
         } else {
             "move"
         };
-        let operation_id = begin(cx, store, &thread, &to_commit, &to_change, shape)?;
+        // A landing saved since the thread was read changes its base. Then
+        // the update starts over from the new one.
+        let Some(operation_id) = begin(cx, store, &thread, &to_commit, &to_change, shape)? else {
+            continue;
+        };
         // The repo lock guards only short jj runs, and this update is the
         // caller's own work, so even a hook waits a few seconds for it.
         let steps_wait = start.wait.max(STEPS_WAIT);
@@ -1190,7 +1194,9 @@ fn find_thread(store: &Store, word: &str) -> Result<Thread, Failure> {
 }
 
 /// Saves the waiting update, marks it `updating`, and writes the
-/// operation, in one transaction. The thread's lock is held.
+/// operation, in one transaction. The thread's lock is held. Returns
+/// `None`, saving nothing, if the thread's base is no longer the one that
+/// was read, as after a landing was saved.
 fn begin(
     cx: &Context<'_>,
     store: &mut Store,
@@ -1198,12 +1204,23 @@ fn begin(
     to_commit: &str,
     to_change: &str,
     shape: &str,
-) -> Result<String, Failure> {
+) -> Result<Option<String>, Failure> {
     let trash_days = crate::config::Config::load()
         .map(|config| config.settings(Some(&thread.root)).cleanup.trash_days)
         .unwrap_or(7);
     let now = cx.now();
     store.write(|tx| {
+        let base_now: Option<String> = tx
+            .query_row(
+                "SELECT synced_base FROM threads WHERE thread_id = ?1",
+                [&thread.thread_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db("read the thread's base again"))?;
+        if base_now.as_deref() != Some(thread.synced_base.as_str()) {
+            return Ok(None);
+        }
         let busy: bool = tx
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM operations WHERE thread_id = ?1
@@ -1305,6 +1322,7 @@ fn begin(
             &plan,
             now,
         )
+        .map(Some)
     })
 }
 

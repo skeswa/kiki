@@ -51,10 +51,11 @@
 //! base is at or below `from`, so every merge has the same base. Otherwise
 //! every commit is tested ([`skips_allowed`]).
 //!
-//! Known limit: an update of the same thread that read the thread's row
-//! just before a landing was saved still moves from the old base. So it
-//! carries the landed revisions along, and they become empty on trunk. No
-//! edit is lost.
+//! A landing is saved only under the thread's lock, and only if no
+//! action that names the thread is under way. An update that read the
+//! thread's base before a landing changed it compares the base again when
+//! it begins ([`crate::update`]), so it never moves a thread onto its own
+//! squash.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::fd::RawFd;
@@ -337,6 +338,34 @@ fn candidates(conn: &Connection, repo_id: &str, trunk: &str) -> Result<Vec<Candi
     Ok(rows)
 }
 
+/// Which threads a catch-up runs landing tests for.
+///
+/// A hook looks at jj for its own thread only, and never blocks
+/// (`13-architecture/op-log-watcher.md`). So a hook tests only its own
+/// thread and the parents below it, whose landing its trunk update waits
+/// for, and skips the GitHub lookup, which goes over the network. A quick
+/// reread tests nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Testing<'a> {
+    /// Every thread, with the GitHub lookup: commands and the watcher.
+    All,
+    /// These threads only, with no GitHub lookup: a hook's thread and its
+    /// parents.
+    Own(&'a [String]),
+    /// No thread.
+    None,
+}
+
+impl Testing<'_> {
+    fn covers(&self, thread_id: &str) -> bool {
+        match self {
+            Testing::All => true,
+            Testing::Own(own) => own.iter().any(|id| id == thread_id),
+            Testing::None => false,
+        }
+    }
+}
+
 /// Whether some thread of the repo still waits for its landing test
 /// against `trunk`, by its row alone. Catch-up then reads jj even if its
 /// heads did not move, as after a test that another `kk` was in the way of.
@@ -345,12 +374,20 @@ fn candidates(conn: &Connection, repo_id: &str, trunk: &str) -> Result<Vec<Candi
 /// for `kk repair`, so reading jj again on every catch-up until then would
 /// find nothing new. Its trunk update still waits for the test
 /// ([`waiting_for_test`]).
-pub fn pending_any(conn: &Connection, repo_id: &str, trunk: Option<&str>) -> Result<bool, Failure> {
+pub fn pending_any(
+    conn: &Connection,
+    repo_id: &str,
+    trunk: Option<&str>,
+    testing: Testing<'_>,
+) -> Result<bool, Failure> {
     let Some(trunk) = trunk else {
         return Ok(false);
     };
     for found in candidates(conn, repo_id, trunk)? {
-        if found.tip_commit.is_none() || !is_id(&found.synced_base) {
+        if found.tip_commit.is_none()
+            || !is_id(&found.synced_base)
+            || !testing.covers(&found.thread_id)
+        {
             continue;
         }
         let stuck: bool = conn
@@ -464,8 +501,8 @@ pub(crate) struct Looked {
 /// `trunk` were read at.
 ///
 /// It also brings a landed thread back to `active` when new work appears
-/// in it (`03-threads.md#lifecycle`). With `test` false, as in a hook, it
-/// does only that, and tests nothing.
+/// in it (`03-threads.md#lifecycle`). `testing` says which threads it
+/// tests ([`Testing`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn look(
     cx: &Context<'_>,
@@ -474,15 +511,18 @@ pub(crate) fn look(
     head: &str,
     trunk: Option<&str>,
     chains: &Chains,
-    test: bool,
+    testing: Testing<'_>,
     warnings: &mut Vec<String>,
 ) -> Result<Looked, Failure> {
     let mut looked = Looked::default();
     new_work_after_landing(cx, store, &repo.repo_id, chains)?;
-    let Some(trunk) = trunk.filter(|_| test) else {
+    let Some(trunk) = trunk else {
         return Ok(looked);
     };
-    let lookup = lookup_allowed(&repo.root_path);
+    if testing == Testing::None {
+        return Ok(looked);
+    }
+    let lookup = testing == Testing::All && lookup_allowed(&repo.root_path);
     // Each thread is tested once for each state of its row. A landing
     // changes the row: a child is due once its parent has landed, and a
     // thread with newer work is tested again from the landed commit. A few
@@ -491,6 +531,9 @@ pub(crate) fn look(
     for _ in 0..8 {
         let mut ordered = Vec::new();
         for candidate in candidates(store.reader(), &repo.repo_id, trunk)? {
+            if !testing.covers(&candidate.thread_id) {
+                continue;
+            }
             let key = (
                 candidate.thread_id.clone(),
                 candidate.synced_base.clone(),
@@ -1073,6 +1116,7 @@ fn save_landing(
         lifecycle: &candidate.lifecycle,
         synced_base: &candidate.synced_base,
         landing_seen: seen,
+        tip_commit: candidate.tip_commit.as_deref(),
         revision: &revision.commit,
         revision_change: &revision.change,
         commit,
@@ -1080,6 +1124,21 @@ fn save_landing(
         newer: newer_work(chain, &revision.commit),
         actor: "kiki",
     };
+    // Saving a landing changes the thread's base, lifecycle, and waiting
+    // updates. The thread lock keeps that apart from an update or a fold
+    // of the same thread, like a "do not disturb" sign on a door.
+    let depth = operations::depth(store, &candidate.thread_id)?;
+    let mut held = Held::new(&cx.locks);
+    match held.thread(&candidate.thread_id, depth, CATCH_UP_WAIT) {
+        Ok(()) => {}
+        Err(Taken::Busy) => return Ok(Tested::Later),
+        Err(Taken::Failed(failure)) => return Err(failure),
+    }
+    // An action cut short that names the thread, such as a fold into it,
+    // must end first. Its row says so even after a crash.
+    if in_an_action(store, &candidate.thread_id)? {
+        return Ok(Tested::Later);
+    }
     let now = cx.now();
     Ok(if store.write(|tx| record(tx, &landing, now))? {
         Tested::Landed
@@ -1088,14 +1147,51 @@ fn save_landing(
     })
 }
 
+/// Whether an operation that has not ended works on the thread: its own,
+/// or another thread's that also names it, as a fold of a child into this
+/// thread does ([`OperationKind::threads`]). Landing tests do not count.
+fn in_an_action(store: &Store, thread_id: &str) -> Result<bool, Failure> {
+    let open: Vec<String> = {
+        let mut statement = store
+            .reader()
+            .prepare(
+                "SELECT o.operation_id FROM operations o
+                 JOIN threads t ON t.repo_id = o.repo_id
+                 WHERE t.thread_id = ?1 AND o.kind <> 'check'
+                   AND o.state IN ('running','undoing','stuck')",
+            )
+            .map_err(db("look for an action on the thread"))?;
+        statement
+            .query_map([thread_id], |row| row.get(0))
+            .map_err(db("look for an action on the thread"))?
+            .collect::<Result<_, _>>()
+            .map_err(db("look for an action on the thread"))?
+    };
+    for operation_id in open {
+        let Some((op, _)) = operations::load(store, &operation_id)? else {
+            continue;
+        };
+        let names_it = op.thread_id == thread_id
+            || operations::kind(&op.kind)
+                .is_some_and(|kind| kind.threads(&op).iter().any(|id| id == thread_id));
+        if names_it {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A landing to save, and the row it was worked out from.
 struct Landing<'a> {
     thread_id: &'a str,
-    /// The row's lifecycle, base, and `landing_seen` when it was read. The
-    /// landing is saved only if they are unchanged.
+    /// The row's lifecycle, base, `landing_seen`, and finished tip when it
+    /// was read. The landing is saved only if they are unchanged, so a
+    /// newer tip that another caller saved meanwhile is never called
+    /// landed.
     lifecycle: &'a str,
     synced_base: &'a str,
     landing_seen: Option<&'a str>,
+    tip_commit: Option<&'a str>,
     /// The newest finished revision that trunk holds.
     revision: &'a str,
     revision_change: &'a str,
@@ -1109,8 +1205,15 @@ struct Landing<'a> {
 }
 
 /// A thread's row as [`record`] checks it: lifecycle, base,
-/// `landing_seen`, parent, and repo.
-type RowNow = (String, String, Option<String>, Option<String>, String);
+/// `landing_seen`, parent, repo, and finished tip.
+type RowNow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+);
 
 /// Saves a landing in one transaction (`07-publishing.md#landing-on-trunk`):
 ///
@@ -1130,7 +1233,7 @@ type RowNow = (String, String, Option<String>, Option<String>, String);
 fn record(tx: &Transaction<'_>, landing: &Landing<'_>, now: i64) -> Result<bool, Failure> {
     let row: Option<RowNow> = tx
         .query_row(
-            "SELECT lifecycle, synced_base, landing_seen, parent_id, repo_id
+            "SELECT lifecycle, synced_base, landing_seen, parent_id, repo_id, tip_commit
              FROM threads WHERE thread_id = ?1",
             [landing.thread_id],
             |row| {
@@ -1140,17 +1243,19 @@ fn record(tx: &Transaction<'_>, landing: &Landing<'_>, now: i64) -> Result<bool,
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
         .optional()
         .map_err(db("read the thread"))?;
-    let Some((lifecycle, synced_base, landing_seen, parent_id, repo_id)) = row else {
+    let Some((lifecycle, synced_base, landing_seen, parent_id, repo_id, tip_commit)) = row else {
         return Ok(false);
     };
     if lifecycle != landing.lifecycle
         || synced_base != landing.synced_base
         || landing_seen.as_deref() != landing.landing_seen
+        || tip_commit.as_deref() != landing.tip_commit
     {
         return Ok(false);
     }
@@ -1527,6 +1632,7 @@ pub fn landed(
         lifecycle: &row.lifecycle,
         synced_base: &row.synced_base,
         landing_seen: row.landing_seen.as_deref(),
+        tip_commit: row.tip_commit.as_deref(),
         revision: &tip,
         revision_change: &tip_change,
         commit: &commit,

@@ -597,6 +597,50 @@ fn a_stuck_landing_test_does_not_make_every_catch_up_read_jj() {
     assert!(w.home.base_updates(&w.auth.id).is_empty());
 }
 
+/// A landing is saved only if the thread's finished tip is still the one
+/// that was tested. Here, while `kk ls` runs the merge test of A2, the
+/// agent finishes A3 and a second `kk ls` saves it. The first must not
+/// call the thread landed with nothing newer: A3 is newer work.
+#[test]
+fn a_tip_saved_during_the_merge_test_is_not_called_landed() {
+    let (w, _a1, a2) = two_revisions();
+    let [s1]: [String; 1] = w
+        .land(&[(
+            "Add auth (#12)",
+            &[("a.txt", Some("A1\n")), ("b.txt", Some("A2\n"))],
+        )])
+        .try_into()
+        .unwrap();
+    let script = format!(
+        "printf 'A3\\n' > c.txt && jj commit -m A3 >/dev/null 2>&1 && cd {repo} && {kk} ls >/dev/null 2>&1",
+        repo = w.repo.display(),
+        kk = support::KK_TEST,
+    );
+    w.home.jj_fault(
+        "new-tip",
+        json!({
+            "match": ["--no-edit"],
+            "action": "run",
+            "argv": ["/bin/sh", "-c", format!("cd {} && {script}", w.auth.workspace.display())],
+        }),
+    );
+    w.kk(&["ls"]).expect_ok();
+    w.kk(&["ls"]).expect_ok();
+
+    let a3 = w.home.commit(&w.auth.workspace, "@-");
+    let row = w.row("auth");
+    assert_eq!(row["tip_commit"], json!(a3));
+    assert_eq!(row["lifecycle"], "active", "{row:#}");
+    let noticed = w.home.events_of("landing_noticed");
+    assert_eq!(noticed.len(), 1, "{noticed:#?}");
+    let detail: Value = serde_json::from_str(noticed[0]["detail"].as_str().unwrap()).unwrap();
+    assert_eq!(detail["revision"], json!(a2));
+    assert_eq!(detail["commit"], json!(s1));
+    assert_eq!(detail["newer_work"], json!(true), "{detail:#}");
+    assert!(w.home.events_of("new_work_after_landing").is_empty());
+    w.assert_no_test_commit();
+}
+
 /// `auth` with a bookmark and two finished revisions, as in
 /// [`two_revisions`], with its bookmark moved to A2 by catch-up. With
 /// `push`, the bookmark is pushed to `origin`, as `jj git push` would.

@@ -111,12 +111,18 @@ pub fn catch_up_only(
     };
 
     // A hook looks at jj for its own thread only, and never blocks
-    // (`13-architecture/op-log-watcher.md`). Landing tests write jj
-    // operations for every thread of the repo, and the GitHub lookup goes
-    // over the network, so commands and the watcher run them, not hooks.
+    // (`13-architecture/op-log-watcher.md`). So it runs only the landing
+    // tests that its own trunk update waits for: its thread's, and those
+    // of the parents below it, which land first. It runs no GitHub
+    // lookup, which goes over the network. Commands and the watcher test
+    // every thread.
+    let lineage = match scope {
+        Scope::Hook { thread_id } => lineage(store, thread_id)?,
+        Scope::Command { .. } | Scope::Watcher => Vec::new(),
+    };
     let landing = match scope {
-        Scope::Hook { .. } => Landing::Skip,
-        Scope::Command { .. } | Scope::Watcher => Landing::Test,
+        Scope::Hook { .. } => Landing::Own(&lineage),
+        Scope::Command { .. } | Scope::Watcher => Landing::All,
     };
     for repo in &repos {
         let mut look = look_at_repo(cx, store, repo, landing, &mut report.warnings)?;
@@ -330,6 +336,30 @@ pub fn repos_for(store: &Store, cwd: &Path) -> Result<Vec<Repo>, Failure> {
     Ok(all)
 }
 
+/// A thread and each parent below it, nearest first.
+fn lineage(store: &Store, thread_id: &str) -> Result<Vec<String>, Failure> {
+    let mut found = vec![thread_id.to_string()];
+    // A loop of parents is impossible, but the limit keeps a bad row from
+    // stalling a hook.
+    while found.len() < 64 {
+        let parent: Option<String> = store
+            .reader()
+            .query_row(
+                "SELECT parent_id FROM threads WHERE thread_id = ?1",
+                [found.last().unwrap()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db("read a thread's parent"))?
+            .flatten();
+        match parent {
+            Some(parent) if !found.contains(&parent) => found.push(parent),
+            _ => break,
+        }
+    }
+    Ok(found)
+}
+
 fn thread_repo(store: &Store, thread_id: &str) -> Result<Option<String>, Failure> {
     store
         .reader()
@@ -396,15 +426,29 @@ enum Look {
     GaveUp,
 }
 
-/// Whether a look at a repo runs landing detection's tests
+/// Which threads a look at a repo runs landing detection's tests for
 /// ([`crate::arrive::landing::look`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Landing {
-    /// Test every thread that waits for it. Commands and the watcher.
-    Test,
-    /// Run no test, and do not read jj again only because a thread waits
-    /// for one. Hooks and quick rereads.
+enum Landing<'a> {
+    /// Every thread that waits for one, with the GitHub lookup. Commands
+    /// and the watcher.
+    All,
+    /// Only these threads, with no GitHub lookup: a hook's thread and
+    /// its parents.
+    Own(&'a [String]),
+    /// None, and jj is not read again only because a thread waits for
+    /// one. A quick reread.
     Skip,
+}
+
+impl Landing<'_> {
+    fn scope(&self) -> crate::arrive::landing::Testing<'_> {
+        match self {
+            Landing::All => crate::arrive::landing::Testing::All,
+            Landing::Own(threads) => crate::arrive::landing::Testing::Own(threads),
+            Landing::Skip => crate::arrive::landing::Testing::None,
+        }
+    }
 }
 
 /// How many times a reader starts again when another caller saved first.
@@ -429,7 +473,7 @@ fn look_at_repo(
     cx: &Context<'_>,
     store: &mut Store,
     repo: &Repo,
-    landing: Landing,
+    landing: Landing<'_>,
     warnings: &mut Vec<String>,
 ) -> Result<Look, Failure> {
     // After landing detection saved something, the chains are saved again
@@ -452,12 +496,12 @@ fn look_at_repo(
         if heads == before.op_heads
             && before.problem.is_none()
             && !force
-            && (landing == Landing::Skip
-                || !crate::arrive::landing::pending_any(
-                    store.reader(),
-                    &repo.repo_id,
-                    before.trunk.as_deref(),
-                )?)
+            && !crate::arrive::landing::pending_any(
+                store.reader(),
+                &repo.repo_id,
+                before.trunk.as_deref(),
+                landing.scope(),
+            )?
         {
             return Ok(Look::Unchanged);
         }
@@ -498,7 +542,7 @@ fn look_at_repo(
             &heads[0],
             trunk.as_deref(),
             &chains,
-            landing == Landing::Test,
+            landing.scope(),
             warnings,
         )?;
         if looked.read_again {
