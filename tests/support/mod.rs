@@ -1211,11 +1211,17 @@ fn short_base() -> PathBuf {
 }
 
 /// The real jj, found once on the `PATH` that the tests started with.
+///
+/// A mise shim is skipped. It looks for jj again on its caller's `PATH`,
+/// and in a test that finds the jj shim in `$HOME/fakes/bin`. The two
+/// would call each other without end, like two mirrors facing each other,
+/// and start thousands of programs.
 fn real_jj() -> &'static Path {
     static FOUND: OnceLock<PathBuf> = OnceLock::new();
     FOUND.get_or_init(|| {
         let path = std::env::var_os("PATH").expect("PATH is set");
         std::env::split_paths(&path)
+            .filter(|dir| !dir.ends_with("mise/shims"))
             .map(|dir| dir.join("jj"))
             .find(|candidate| {
                 candidate
