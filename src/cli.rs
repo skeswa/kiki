@@ -312,6 +312,16 @@ enum Command {
         message: Option<String>,
     },
 
+    /// Tell kiki that a thread's work is on trunk, when it did not notice.
+    Landed {
+        /// A thread's name or id.
+        thread: String,
+        /// The trunk commit that holds the work. The default is trunk's
+        /// newest commit.
+        #[arg(long = "as", value_name = "COMMIT")]
+        as_commit: Option<String>,
+    },
+
     /// Runs one check of proposed work, in the background. Hidden, because
     /// only kiki starts it; see `docs/reference/book/07-publishing.md#checks`.
     #[command(hide = true)]
@@ -594,6 +604,9 @@ pub fn run(outside: Outside) -> ExitCode {
             reject,
             message,
         }) => lifecycle::approve(&outside, &thread, reject.then_some(message).flatten(), None),
+        Some(Command::Landed { thread, as_commit }) => {
+            lifecycle::landed(&outside, &thread, as_commit.as_deref())
+        }
         Some(Command::Reopen { thread, over_limit }) => {
             lifecycle::reopen(&outside, &thread, over_limit)
         }

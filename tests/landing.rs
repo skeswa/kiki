@@ -1,0 +1,626 @@
+//! Noticing that work landed on trunk, by jj alone, and `kk landed`. The
+//! rows are in the "Landing" table of `docs/reference/book/14-testing.md`,
+//! and the crash tests follow its "Crash tests" section.
+//!
+//! Each test builds a real jj history in a scratch repo: a squash merge, a
+//! rebase merge, a plain merge, or an unrelated commit, pushed to the
+//! test's own `origin` so that `main@origin` (trunk) moves as a fetch
+//! would move it. Then a plain `kk ls` catches up, and the test checks
+//! what a user could see: the thread's row, its arrivals, its waiting
+//! updates, the events, and jj's history. No test runs `gh`.
+
+mod support;
+
+use std::path::PathBuf;
+
+use kiki::arrive::landing::LANDING_TEST;
+use kiki::operations::{forward_stop_points, undo_stop_points};
+use serde_json::{Value, json};
+use support::{Home, Run, Thread};
+
+/// A registered repo `app` with the root thread `auth`.
+struct World {
+    home: Home,
+    repo: PathBuf,
+    repo_id: String,
+    auth: Thread,
+}
+
+fn world() -> World {
+    let home = Home::new();
+    let repo = std::fs::canonicalize(home.repo("app")).unwrap();
+    let repo_id = home.register(&repo);
+    let auth = home.add_thread(&repo, &repo_id, "auth");
+    World {
+        home,
+        repo,
+        repo_id,
+        auth,
+    }
+}
+
+/// The same, where `auth` has finished two revisions: A1 adds `a.txt`
+/// and A2 adds `b.txt`, each holding its title and a newline. Returns
+/// their commits, once catch-up has saved them.
+fn two_revisions() -> (World, String, String) {
+    let w = world();
+    let a1 = w.home.finish(&w.auth, "a.txt", "A1");
+    let a2 = w.home.finish(&w.auth, "b.txt", "A2");
+    w.kk(&["ls"]).expect_ok();
+    assert_eq!(w.row("auth")["tip_commit"], json!(a2));
+    (w, a1, a2)
+}
+
+/// One commit for [`World::land`]: its message, and each file it writes,
+/// or removes when the text is `None`.
+type Change<'a> = (&'a str, &'a [(&'a str, Option<&'a str>)]);
+
+impl World {
+    fn kk(&self, args: &[&str]) -> Run {
+        self.home.kk_in(&self.repo, args)
+    }
+
+    fn row(&self, slug: &str) -> Value {
+        self.home
+            .rows(&format!(
+                "SELECT * FROM threads WHERE slug = '{slug}' ORDER BY created_at DESC"
+            ))
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("no thread {slug}"))
+    }
+
+    fn arrivals(&self, thread_id: &str) -> Vec<Value> {
+        self.home.rows(&format!(
+            "SELECT tip, state, landed_commit, landed_by, reason FROM arrivals
+             WHERE thread_id = '{thread_id}' ORDER BY created_at, arrival_id"
+        ))
+    }
+
+    /// Makes each commit on top of trunk in the main folder, then pushes
+    /// `main` once, so one fetch brings them all. Returns their commits.
+    fn land(&self, commits: &[Change<'_>]) -> Vec<String> {
+        self.home.jj(&self.repo, &["new", "main"]);
+        let mut made = Vec::new();
+        for (message, files) in commits {
+            for (path, text) in *files {
+                let path = self.repo.join(path);
+                match text {
+                    Some(text) => std::fs::write(&path, text).unwrap(),
+                    None => std::fs::remove_file(&path).unwrap(),
+                }
+            }
+            self.home.jj(&self.repo, &["commit", "-m", message]);
+            made.push(self.home.commit(&self.repo, "@-"));
+        }
+        self.push_main("@-");
+        made
+    }
+
+    fn push_main(&self, rev: &str) {
+        self.home
+            .jj(&self.repo, &["bookmark", "set", "main", "-r", rev]);
+        self.home
+            .jj(&self.repo, &["git", "push", "--bookmark", "main"]);
+    }
+
+    /// The landing tests in the journal.
+    fn landing_tests(&self) -> Vec<Value> {
+        self.home
+            .rows("SELECT state, plan FROM operations WHERE kind = 'check'")
+    }
+
+    /// Checks that kiki left no temporary merge commit visible in jj.
+    fn assert_no_test_commit(&self) {
+        let left = self.home.jj(
+            &self.repo,
+            &[
+                "log",
+                "--no-graph",
+                "-r",
+                "description(substring:\"kiki landing test\")",
+                "-T",
+                "commit_id",
+            ],
+        );
+        assert_eq!(left, "", "a temporary merge commit is still visible");
+    }
+
+    /// The parent of the revision below `@` in a thread's folder.
+    fn parent_of_finished(&self, thread: &Thread) -> String {
+        self.home.commit(&thread.workspace, "@--")
+    }
+}
+
+/// The trunk commit now.
+fn trunk(w: &World) -> String {
+    w.home.commit(&w.repo, "main@origin")
+}
+
+fn assert_landed(w: &World, slug: &str, revision: &str, commit: &str, by: &str) {
+    let row = w.row(slug);
+    assert_eq!(row["lifecycle"], "arrived", "{row:#}");
+    assert_eq!(row["arrived_how"], "landed", "{row:#}");
+    let id = row["thread_id"].as_str().unwrap();
+    let arrived: Vec<Value> = w
+        .arrivals(id)
+        .into_iter()
+        .filter(|a| a["state"] == "arrived")
+        .collect();
+    let last = arrived.last().expect("an arrived arrival");
+    assert_eq!(last["tip"], json!(revision));
+    assert_eq!(last["landed_commit"], json!(commit));
+    assert_eq!(last["landed_by"], json!(by));
+    // Its work is on trunk, so nothing waits to move it there.
+    assert!(
+        w.home.base_updates(id).is_empty(),
+        "{:?}",
+        w.home.base_updates(id)
+    );
+}
+
+#[test]
+fn a_squash_of_two_revisions_lands_the_thread() {
+    let (w, _a1, a2) = two_revisions();
+    let files_before = std::fs::read_to_string(w.auth.workspace.join("a.txt")).unwrap();
+    let heads_in_folder = w.home.commit(&w.auth.workspace, "@");
+    let [s1]: [String; 1] = w
+        .land(&[(
+            "Add auth (#12)",
+            &[("a.txt", Some("A1\n")), ("b.txt", Some("A2\n"))],
+        )])
+        .try_into()
+        .unwrap();
+    w.kk(&["ls"]).expect_ok();
+
+    assert_landed(&w, "auth", &a2, &s1, "merge");
+    let noticed = w.home.events_of("landing_noticed");
+    assert_eq!(noticed.len(), 1, "{noticed:#?}");
+    // One merge test was enough, made and abandoned in the journal.
+    let tests = w.landing_tests();
+    assert_eq!(tests.len(), 1, "{tests:#?}");
+    assert_eq!(tests[0]["state"], "done");
+    w.assert_no_test_commit();
+    // No folder changed, and the landed revisions stay in jj.
+    assert_eq!(
+        std::fs::read_to_string(w.auth.workspace.join("a.txt")).unwrap(),
+        files_before
+    );
+    assert_eq!(w.home.commit(&w.auth.workspace, "@"), heads_in_folder);
+    assert_eq!(w.home.commit(&w.repo, &a2), a2);
+    assert!(w.home.gh_calls().is_empty());
+    // `kk ls` says so.
+    let listed = w.kk(&["ls"]);
+    listed.expect_ok();
+    assert!(listed.stdout.contains("landed"), "{}", listed.stdout);
+}
+
+#[test]
+fn an_unrelated_commit_lands_nothing_and_needs_no_merge_test() {
+    let (w, _a1, _a2) = two_revisions();
+    let [t1]: [String; 1] = w
+        .land(&[("Fix the docs", &[("README.md", Some("new docs\n"))])])
+        .try_into()
+        .unwrap();
+    w.kk(&["ls"]).expect_ok();
+
+    let row = w.row("auth");
+    assert_eq!(row["lifecycle"], "active");
+    assert_eq!(row["landing_seen"], json!(t1));
+    // The commit touched none of auth's files, so no merge was needed.
+    assert!(w.landing_tests().is_empty(), "{:#?}", w.landing_tests());
+    // Then the ordinary trunk update waits.
+    let updates = w.home.base_updates(&w.auth.id);
+    assert_eq!(updates.len(), 1, "{updates:#?}");
+    assert_eq!(updates[0]["to_commit"], json!(t1));
+    assert_eq!(updates[0]["state"], "waiting");
+    assert!(w.home.events_of("landing_noticed").is_empty());
+}
+
+#[test]
+fn a_squash_and_then_an_edit_to_the_same_line_in_one_fetch_lands_at_the_squash() {
+    let (w, _a1, a2) = two_revisions();
+    let commits = w.land(&[
+        (
+            "Add auth (#12)",
+            &[("a.txt", Some("A1\n")), ("b.txt", Some("A2\n"))],
+        ),
+        ("Reword a", &[("a.txt", Some("A1, reworded\n"))]),
+    ]);
+    w.kk(&["ls"]).expect_ok();
+    // Each new commit is tested, oldest first, so the later edit that
+    // would conflict never hides the squash.
+    assert_landed(&w, "auth", &a2, &commits[0], "merge");
+    w.assert_no_test_commit();
+}
+
+#[test]
+fn a_squash_with_a_reviewers_edit_in_another_file_lands() {
+    let (w, _a1, a2) = two_revisions();
+    let [s1]: [String; 1] = w
+        .land(&[(
+            "Add auth (#12)",
+            &[
+                ("a.txt", Some("A1\n")),
+                ("b.txt", Some("A2\n")),
+                ("src/app.txt", Some("the reviewer's edit\n")),
+            ],
+        )])
+        .try_into()
+        .unwrap();
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a2, &s1, "merge");
+}
+
+#[test]
+fn a_squash_where_a_reviewer_changed_the_same_line_needs_kk_landed() {
+    let (w, a1, a2) = two_revisions();
+    let [s1, t2]: [String; 2] = w
+        .land(&[
+            (
+                "Add auth (#12)",
+                &[
+                    ("a.txt", Some("A1, as reviewed\n")),
+                    ("b.txt", Some("A2\n")),
+                ],
+            ),
+            ("Fix the docs", &[("README.md", Some("new docs\n"))]),
+        ])
+        .try_into()
+        .unwrap();
+    w.kk(&["ls"]).expect_ok();
+
+    // jj alone cannot see it, and the lookup is not built, so `gh` never
+    // ran: nothing was pushed, and kiki only reads jj.
+    let row = w.row("auth");
+    assert_eq!(row["lifecycle"], "active");
+    assert_eq!(row["landing_seen"], json!(t2));
+    assert!(w.arrivals(&w.auth.id).is_empty());
+    assert!(w.home.gh_calls().is_empty());
+    w.assert_no_test_commit();
+
+    // An agent may not say so, with or without `KIKI_THREAD`.
+    w.home
+        .kk_env(
+            &w.repo,
+            &["landed", "auth", "--as", &s1],
+            &[("KIKI_THREAD", &w.auth.id)],
+        )
+        .expect_code(3);
+    w.home
+        .kk_below_harness(&w.auth.id, &w.repo, &["landed", "auth", "--as", &s1])
+        .expect_code(3);
+    // A commit that is not on trunk is refused.
+    w.kk(&["landed", "auth", "--as", &a1]).expect_code(4);
+    assert_eq!(w.row("auth")["lifecycle"], "active");
+
+    let run = w.kk(&["landed", "auth", "--as", &s1, "--json"]);
+    run.expect_ok();
+    let answer = run.json();
+    assert_eq!(answer["revision"], json!(a2));
+    assert_eq!(answer["commit"], json!(s1));
+    assert_eq!(answer["lifecycle"], "arrived");
+    assert_landed(&w, "auth", &a2, &s1, "owner");
+    let noticed = w.home.events_of("landing_noticed");
+    assert_eq!(noticed[0]["actor"], "owner");
+    // Saying it again is refused.
+    w.kk(&["landed", "auth"]).expect_code(4);
+    assert!(w.home.gh_calls().is_empty());
+}
+
+#[test]
+fn kk_landed_defaults_to_the_newest_trunk_commit_and_prints_what_it_did() {
+    let (w, _a1, a2) = two_revisions();
+    w.land(&[("Fix the docs", &[("README.md", Some("new docs\n"))])]);
+    let run = w.kk(&["landed", "auth"]);
+    run.expect_ok();
+    let t1 = trunk(&w);
+    assert_eq!(
+        run.stdout,
+        format!("auth  {} landed as {}\n", &a2[..8], &t1[..8])
+    );
+    assert_landed(&w, "auth", &a2, &t1, "owner");
+}
+
+#[test]
+fn a_rebase_merge_lands_at_the_copy_of_the_tip() {
+    let (w, a1, a2) = two_revisions();
+    let copies = w.land(&[
+        ("A1", &[("a.txt", Some("A1\n"))]),
+        ("A2", &[("b.txt", Some("A2\n"))]),
+    ]);
+    w.kk(&["ls"]).expect_ok();
+    // The copy of A1 holds A1 alone, so A1 lands there first and A2 is
+    // newer work. Then the copy of A2 holds A2.
+    assert_landed(&w, "auth", &a2, &copies[1], "merge");
+    let arrivals = w.arrivals(&w.auth.id);
+    assert_eq!(arrivals.len(), 2, "{arrivals:#?}");
+    assert_eq!(arrivals[0]["tip"], json!(a1));
+    assert_eq!(arrivals[0]["landed_commit"], json!(copies[0]));
+    w.assert_no_test_commit();
+}
+
+#[test]
+fn a_tip_merged_into_trunk_lands_as_an_ancestor() {
+    let (w, _a1, a2) = two_revisions();
+    w.home
+        .jj(&w.repo, &["new", "main", &a2, "-m", "Merge auth"]);
+    let merge = w.home.commit(&w.repo, "@");
+    w.home.jj(&w.repo, &["new"]);
+    w.push_main(&merge);
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a2, &merge, "ancestor");
+    // Being an ancestor needs no merge test.
+    assert!(w.landing_tests().is_empty());
+}
+
+#[test]
+fn a_fast_forward_lands_at_the_tip_itself() {
+    let (w, _a1, a2) = two_revisions();
+    w.push_main(&a2);
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a2, &a2, "ancestor");
+}
+
+#[test]
+fn changes_that_cancel_out_never_land() {
+    let w = world();
+    w.home.finish(&w.auth, "x.txt", "X1");
+    std::fs::remove_file(w.auth.workspace.join("x.txt")).unwrap();
+    w.home.jj(&w.auth.workspace, &["commit", "-m", "X2"]);
+    w.kk(&["ls"]).expect_ok();
+    // Trunk gets an unrelated commit, and then one that changes the same
+    // file as X1, in a later fetch.
+    w.land(&[("Fix the docs", &[("README.md", Some("new docs\n"))])]);
+    w.kk(&["ls"]).expect_ok();
+    w.land(&[("Another x", &[("x.txt", Some("not X1\n"))])]);
+    w.kk(&["ls"]).expect_ok();
+    let row = w.row("auth");
+    assert_eq!(row["lifecycle"], "active");
+    assert!(w.arrivals(&w.auth.id).is_empty());
+    assert_eq!(row["landing_seen"], json!(trunk(&w)));
+}
+
+#[test]
+fn a_landing_with_a_newer_revision_keeps_the_thread_active_and_moves_only_that() {
+    let (w, a1, a2) = two_revisions();
+    let [s1]: [String; 1] = w
+        .land(&[("Add a (#11)", &[("a.txt", Some("A1\n"))])])
+        .try_into()
+        .unwrap();
+    w.kk(&["ls"]).expect_ok();
+
+    let row = w.row("auth");
+    assert_eq!(row["lifecycle"], "active");
+    assert_eq!(row["arrived_how"], Value::Null);
+    let arrivals = w.arrivals(&w.auth.id);
+    assert_eq!(arrivals.len(), 1, "{arrivals:#?}");
+    assert_eq!(arrivals[0]["tip"], json!(a1));
+    assert_eq!(arrivals[0]["landed_commit"], json!(s1));
+    // Only A2 waits to move, onto the trunk commit, as an ordinary update.
+    let updates = w.home.base_updates(&w.auth.id);
+    assert_eq!(updates.len(), 1, "{updates:#?}");
+    assert_eq!(updates[0]["shape"], "move");
+    assert_eq!(updates[0]["from_commit"], json!(a1));
+    assert_eq!(updates[0]["to_commit"], json!(s1));
+
+    w.home.kk_in(&w.auth.workspace, &["sync"]).expect_ok();
+    // A2 now sits on the squash, and A1 is not replayed on top of it.
+    assert_eq!(w.parent_of_finished(&w.auth), s1);
+    let moved = w.home.commit(&w.auth.workspace, "@-");
+    assert_ne!(moved, a2);
+    w.kk(&["ls"]).expect_ok();
+    let row = w.row("auth");
+    assert_eq!(row["lifecycle"], "active");
+    assert_eq!(row["synced_base"], json!(s1));
+    assert_eq!(row["tip_commit"], json!(moved));
+    assert_eq!(
+        std::fs::read_to_string(w.auth.workspace.join("b.txt")).unwrap(),
+        "A2\n"
+    );
+}
+
+#[test]
+fn a_landed_parents_child_moves_only_its_own_revision_and_its_child_follows() {
+    let w = world();
+    let a1 = w.home.finish(&w.auth, "a.txt", "A1");
+    let tests = w.home.add_child(&w.repo, &w.repo_id, "tests", &w.auth, &a1);
+    let b1 = w.home.finish(&tests, "b.txt", "B1");
+    let docs = w.home.add_child(&w.repo, &w.repo_id, "docs", &tests, &b1);
+    let c1 = w.home.finish(&docs, "c.txt", "C1");
+    w.kk(&["ls"]).expect_ok();
+
+    // While `auth` has not landed, `tests` cannot be said to have.
+    w.kk(&["landed", "tests"]).expect_code(4);
+
+    let [s1]: [String; 1] = w
+        .land(&[("Add auth (#12)", &[("a.txt", Some("A1\n"))])])
+        .try_into()
+        .unwrap();
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a1, &s1, "merge");
+    // `tests` now has trunk as its base and waits to move onto it.
+    let row = w.row("tests");
+    assert_eq!(row["parent_id"], Value::Null);
+    assert_eq!(row["lifecycle"], "active");
+    assert_eq!(w.row("docs")["parent_id"], json!(tests.id));
+    let updates = w.home.base_updates(&tests.id);
+    assert_eq!(updates.len(), 1, "{updates:#?}");
+    assert_eq!(updates[0]["from_commit"], json!(a1));
+    assert_eq!(updates[0]["to_commit"], json!(s1));
+
+    w.home.kk_in(&tests.workspace, &["sync"]).expect_ok();
+    let b1_moved = w.home.commit(&tests.workspace, "@-");
+    assert_ne!(b1_moved, b1);
+    assert_eq!(w.parent_of_finished(&tests), s1);
+    let conflict = w.home.jj(
+        &w.repo,
+        &["log", "--no-graph", "-r", &b1_moved, "-T", "conflict"],
+    );
+    assert_eq!(conflict, "false");
+
+    // jj rebuilt C1 on the moved B1, so `docs` follows as rewritten.
+    w.kk(&["ls"]).expect_ok();
+    let updates = w.home.base_updates(&docs.id);
+    assert_eq!(updates.len(), 1, "{updates:#?}");
+    assert_eq!(updates[0]["shape"], "rewritten");
+    w.home.kk_in(&docs.workspace, &["sync"]).expect_ok();
+    assert_eq!(w.parent_of_finished(&docs), b1_moved);
+    assert_ne!(w.home.commit(&docs.workspace, "@-"), c1);
+    assert_eq!(
+        std::fs::read_to_string(docs.workspace.join("a.txt")).unwrap(),
+        "A1\n"
+    );
+}
+
+#[test]
+fn new_work_in_a_landed_thread_makes_it_active_and_moves_it_onto_trunk() {
+    let (w, _a1, a2) = two_revisions();
+    let [s1]: [String; 1] = w
+        .land(&[(
+            "Add auth (#12)",
+            &[("a.txt", Some("A1\n")), ("b.txt", Some("A2\n"))],
+        )])
+        .try_into()
+        .unwrap();
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a2, &s1, "merge");
+
+    let a3 = w.home.finish(&w.auth, "c.txt", "A3");
+    w.kk(&["ls"]).expect_ok();
+    let row = w.row("auth");
+    assert_eq!(row["lifecycle"], "active");
+    assert_eq!(row["tip_commit"], json!(a3));
+    assert_eq!(w.home.events_of("new_work_after_landing").len(), 1);
+    let updates = w.home.base_updates(&w.auth.id);
+    assert_eq!(updates.len(), 1, "{updates:#?}");
+    assert_eq!(updates[0]["from_commit"], json!(a2));
+    assert_eq!(updates[0]["to_commit"], json!(s1));
+}
+
+#[test]
+fn a_kept_and_closed_thread_is_noticed_too() {
+    let (w, _a1, a2) = two_revisions();
+    // Closing it as the owner keeps its revisions for you to land.
+    w.kk(&["close", "auth", "--keep"]).expect_ok();
+    assert_eq!(w.row("auth")["lifecycle"], "closed");
+    let [s1]: [String; 1] = w
+        .land(&[(
+            "Add auth (#12)",
+            &[("a.txt", Some("A1\n")), ("b.txt", Some("A2\n"))],
+        )])
+        .try_into()
+        .unwrap();
+    w.kk(&["ls"]).expect_ok();
+    let row = w.row("auth");
+    assert_eq!(row["lifecycle"], "closed");
+    assert_eq!(row["arrived_how"], "landed");
+    let arrivals = w.arrivals(&w.auth.id);
+    let last = arrivals.last().unwrap();
+    assert_eq!(last["tip"], json!(a2));
+    assert_eq!(last["landed_commit"], json!(s1));
+}
+
+/// Runs `kk ls` with a stop point, and checks that it killed itself there.
+fn killed_at(w: &World, point: &str) {
+    w.home.stop_at(point);
+    let run = w.kk(&["ls"]);
+    assert_eq!(run.signal, Some(libc::SIGKILL), "{point}: {run:?}");
+    std::fs::remove_file(w.home.layout().stop_at()).ok();
+}
+
+/// What a second catch-up could change.
+fn snapshot(w: &World) -> Value {
+    json!({
+        "threads": w.home.rows("SELECT thread_id, lifecycle, arrived_how, synced_base,
+            landing_seen FROM threads ORDER BY thread_id"),
+        "arrivals": w.home.rows("SELECT * FROM arrivals ORDER BY arrival_id"),
+        "operations": w.home.rows("SELECT operation_id, state FROM operations ORDER BY operation_id"),
+        "updates": w.home.rows("SELECT * FROM base_updates ORDER BY update_id"),
+        "events": w.home.events().len(),
+        "op_heads": w.home.op_heads(&w.repo),
+    })
+}
+
+/// A crash at `points`, one run each, then a plain `kk ls` finishes or
+/// undoes the cut-short test, tests again, and notices the landing. A
+/// second `kk ls` changes nothing.
+fn crash_then_land(points: &[&str]) {
+    let (w, _a1, a2) = two_revisions();
+    let [s1]: [String; 1] = w
+        .land(&[(
+            "Add auth (#12)",
+            &[("a.txt", Some("A1\n")), ("b.txt", Some("A2\n"))],
+        )])
+        .try_into()
+        .unwrap();
+    for point in points {
+        killed_at(&w, point);
+    }
+    let point = points.last().unwrap();
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a2, &s1, "merge");
+    w.assert_no_test_commit();
+    let open = w
+        .home
+        .rows("SELECT 1 FROM operations WHERE state NOT IN ('done','undone')");
+    assert!(open.is_empty(), "{point}: {open:?}");
+    assert_eq!(w.home.events_of("landing_noticed").len(), 1, "{point}");
+    let before = snapshot(&w);
+    w.kk(&["ls"]).expect_ok();
+    assert_eq!(
+        snapshot(&w),
+        before,
+        "{point}: a second catch-up changed something"
+    );
+}
+
+/// The first stop that leaves a test to be undone at `point`.
+fn to_undo_at(point: &str) -> &'static str {
+    if point.starts_with("check.abandon.") {
+        "check.abandon:before"
+    } else {
+        "check.merge:after"
+    }
+}
+
+macro_rules! crash_tests {
+    ($($name:ident: $point:expr,)*) => {
+        $(
+            #[test]
+            fn $name() {
+                let point: &str = $point;
+                if point.contains(".undo") || point.contains("undone") {
+                    crash_then_land(&[to_undo_at(point), point]);
+                } else {
+                    crash_then_land(&[point]);
+                }
+            }
+        )*
+
+        /// The tests above name every stop point of the landing test, so
+        /// none is left out (`14-testing.md#crash-tests`).
+        #[test]
+        fn the_crash_tests_cover_every_stop_point() {
+            let mut covered: Vec<String> = vec![$($point.to_string()),*];
+            let mut wanted = forward_stop_points(&LANDING_TEST);
+            wanted.extend(undo_stop_points(&LANDING_TEST));
+            covered.sort();
+            wanted.sort();
+            assert_eq!(covered, wanted);
+        }
+    };
+}
+
+crash_tests! {
+    crash_before_the_merge: "check.merge:before",
+    crash_after_the_merge: "check.merge:after",
+    crash_before_the_abandon: "check.abandon:before",
+    crash_after_the_abandon: "check.abandon:after",
+    crash_before_the_finish: "check.finish:before",
+    crash_before_undoing_the_merge: "check.merge.undo:before",
+    crash_after_undoing_the_merge: "check.merge.undo:after",
+    crash_before_undoing_the_abandon: "check.abandon.undo:before",
+    crash_after_undoing_the_abandon: "check.abandon.undo:after",
+    crash_before_marking_it_undone: "check.undone:before",
+}

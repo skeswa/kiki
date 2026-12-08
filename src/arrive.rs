@@ -31,7 +31,8 @@
 //! | a command that names it  | yes              | yes             | if the parent is idle   | yes       |
 //! | the watcher              | yes              | yes             | if the parent is idle   | yes       |
 //!
-//! Landing on trunk and pull requests are not built in this module yet.
+//! [`landing`] notices work that reached trunk, and `kk landed` lets you
+//! say so. Pull requests are not built in this module yet.
 //! In-place checks are not built either; the settings refuse
 //! `in_place = true` until they are.
 
@@ -48,6 +49,7 @@ use crate::update::moment::Moment;
 
 pub mod checks;
 pub mod fold;
+pub mod landing;
 
 /// The states of an arrival that is still on its way.
 pub const OPEN: &str = "'wanted','checking','waiting_approval','ready','moving'";

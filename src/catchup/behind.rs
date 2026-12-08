@@ -21,14 +21,15 @@
 //! threads above one are rebuilt by jj when it moves, and then wait for
 //! the Rewritten shape.
 //!
-//! Known gap: the book says landing detection runs before any trunk update
-//! (`05-cascade.md#what-starts-an-update`), so that a thread whose work
-//! trunk already holds is not moved onto it. Landing detection comes in
-//! Stage 4 (`15-build-sequencing.md#stage-4-landing-and-cleanup`). Until
-//! then, work that trunk took in by a merge drops out of the thread's
-//! chain by itself, as the chain stops at trunk. But work that trunk took
-//! in as a squash is moved onto that squash, and its revisions become
-//! empty. No edit is lost.
+//! Landing detection runs first (`05-cascade.md#what-starts-an-update`),
+//! so a thread whose work trunk already holds is not moved onto its own
+//! squash. A root thread that waits for its landing test gets no trunk
+//! update yet. A thread that sits on a revision that landed, as one with
+//! newer work, or a child whose parent landed, sits in effect on the trunk
+//! commit that holds it. So it moves onto trunk from there: onto that
+//! commit if it is pinned, or else onto trunk's newest commit, which the
+//! book allows as one move (`07-publishing.md#a-worked-example`).
+//! See [`crate::arrive::landing`].
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
@@ -202,6 +203,8 @@ fn follow_trunk(
             .collect::<Result<_, _>>()
             .map_err(db("list the root threads"))?
     };
+    let untested = crate::arrive::landing::waiting_for_test(tx, repo_id, trunk, chains)?;
+    let landed = crate::arrive::landing::landed_bases(tx, repo_id)?;
     for (thread_id, synced_base, pinned) in roots {
         let Some(chain) = chains.get(&thread_id) else {
             continue;
@@ -212,6 +215,22 @@ fn follow_trunk(
         let Some(on) = &chain.sits_on else {
             continue;
         };
+        // Its waiting row, if any, stays as it is until the test is done.
+        if untested.contains(&thread_id) {
+            continue;
+        }
+        if let Some(holds) = landed.get(on) {
+            let to = match trunk {
+                Some(trunk) if !pinned => trunk,
+                _ => holds.as_str(),
+            };
+            let due = Due {
+                shape: "move",
+                to: to.to_string(),
+            };
+            settle(tx, repo_id, &thread_id, &synced_base, Some(due), now)?;
+            continue;
+        }
         // A thread that sits on an older trunk commit moves up to the
         // newest. One that sits somewhere trunk does not reach, as after
         // a fetch that rewound trunk, stays where it is: kiki never

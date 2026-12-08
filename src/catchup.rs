@@ -6,7 +6,9 @@
 //! The steps, in order:
 //!
 //! 1. Read what changed in jj ([`look_at_repo`]): trunk, and each
-//!    thread's chain, finished tip, and bookmark ([`crate::chain`]).
+//!    thread's chain, finished tip, and bookmark ([`crate::chain`]). Before
+//!    saving it, notice work that landed on trunk
+//!    ([`crate::arrive::landing`]).
 //! 2. Look at processes, Rex terminals, and the trash. [`agents`] looks
 //!    at the Rex server, launch attempts, and harness processes.
 //!    [`crate::cleanup::trash::look`] looks at the trash and its disk.
@@ -109,7 +111,7 @@ pub fn catch_up_only(
     };
 
     for repo in &repos {
-        let mut look = look_at_repo(cx, store, repo)?;
+        let mut look = look_at_repo(cx, store, repo, &mut report.warnings)?;
         if let Look::Saved(due) = &look
             && !due.is_empty()
         {
@@ -132,7 +134,7 @@ pub fn catch_up_only(
                 }
             }
             if moved {
-                look = look_at_repo(cx, store, repo)?;
+                look = look_at_repo(cx, store, repo, &mut report.warnings)?;
             }
         }
         match look {
@@ -237,7 +239,9 @@ pub fn look_again(cx: &Context<'_>, store: &mut Store, repo_id: &str) -> Result<
     else {
         return Ok(());
     };
-    match look_at_repo(cx, store, &repo)? {
+    // Its warnings concern other threads; the caller's own work goes on.
+    let mut warnings = Vec::new();
+    match look_at_repo(cx, store, &repo, &mut warnings)? {
         Look::Unchanged | Look::Saved(_) => Ok(()),
         Look::Busy => Err(Failure::new(
             4,
@@ -376,6 +380,11 @@ enum Look {
 /// How many times a reader starts again when another caller saved first.
 const READ_TRIES: usize = 3;
 
+/// How many more times it reads jj because landing detection changed
+/// something: a landing, a merge test, or a tip it may test only once the
+/// tip is saved.
+const LANDING_PASSES: usize = 3;
+
 /// Reads what changed in one repo's jj and saves it.
 ///
 /// Looking takes no lock, so ten hooks may look at once, and a slow one
@@ -386,8 +395,17 @@ const READ_TRIES: usize = 3;
 /// looks again. Each change then gets exactly one event, however many
 /// callers noticed it.
 /// compare-and-swap: https://en.wikipedia.org/wiki/Compare-and-swap
-fn look_at_repo(cx: &Context<'_>, store: &mut Store, repo: &Repo) -> Result<Look, Failure> {
-    for _ in 0..READ_TRIES {
+fn look_at_repo(
+    cx: &Context<'_>,
+    store: &mut Store,
+    repo: &Repo,
+    warnings: &mut Vec<String>,
+) -> Result<Look, Failure> {
+    // After landing detection saved something, the chains are saved again
+    // even if jj's heads did not move, so the threads' updates follow it.
+    let mut force = false;
+    let mut tested_after_save = false;
+    for _ in 0..READ_TRIES + LANDING_PASSES {
         let before = seen(store, &repo.repo_id)?;
         let heads = match jj::list_op_heads(&repo.op_heads_path) {
             Ok(heads) if heads.len() == 1 => heads,
@@ -400,7 +418,15 @@ fn look_at_repo(cx: &Context<'_>, store: &mut Store, repo: &Repo) -> Result<Look
             },
             Err(problem) => return save_problem(cx, store, repo, &before, problem),
         };
-        if heads == before.op_heads && before.problem.is_none() {
+        if heads == before.op_heads
+            && before.problem.is_none()
+            && !force
+            && !crate::arrive::landing::pending_any(
+                store.reader(),
+                &repo.repo_id,
+                before.trunk.as_deref(),
+            )?
+        {
             return Ok(Look::Unchanged);
         }
         let trunk = match read_trunk(cx, repo, &heads[0]) {
@@ -430,6 +456,22 @@ fn look_at_repo(cx: &Context<'_>, store: &mut Store, repo: &Repo) -> Result<Look
                 return save_problem(cx, store, repo, &before, failure.message);
             }
         };
+        // Landing detection comes before any trunk update, so a thread
+        // whose work trunk holds is not moved onto it. Its merge tests are
+        // jj operations, so jj is read again after it saved anything.
+        let looked = crate::arrive::landing::look(
+            cx,
+            store,
+            repo,
+            &heads[0],
+            trunk.as_deref(),
+            &chains,
+            warnings,
+        )?;
+        if looked.read_again {
+            force = true;
+            continue;
+        }
         // A folder that kiki cannot check counts as not stale, so a
         // failure here only leaves an update unqueued until the next look.
         let _ = crate::chain::mark_stale(
@@ -454,6 +496,12 @@ fn look_at_repo(cx: &Context<'_>, store: &mut Store, repo: &Repo) -> Result<Look
             chains: Some(&chains),
         };
         if save(cx, store, repo, &before, &facts, None)? {
+            // A thread whose new tip was just saved can be tested now.
+            if looked.after_save && !tested_after_save {
+                tested_after_save = true;
+                force = true;
+                continue;
+            }
             return Ok(Look::Saved(due));
         }
     }

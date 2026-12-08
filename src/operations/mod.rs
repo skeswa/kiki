@@ -198,6 +198,9 @@ pub trait Step: Sync {
 pub fn kind(name: &str) -> Option<&'static dyn OperationKind> {
     match name {
         "arrive" => Some(&crate::arrive::fold::FOLD),
+        // Saved as `check` because the book's list has no landing kind
+        // (`crate::arrive::landing::LandingTest`).
+        "check" => Some(&crate::arrive::landing::LANDING_TEST),
         "cleanup" => Some(&crate::cleanup::CLEANUP),
         "create" => Some(&crate::thread::create::CREATE),
         "trash_restore" => Some(&crate::cleanup::restore::RESTORE),

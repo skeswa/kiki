@@ -1041,8 +1041,11 @@ pub(crate) fn record(
         }
 
         let (old_tip, old_change, old_bookmark) = &chain.seen;
+        // A new tip has not been tested for a landing, so its test starts
+        // again from the base (`13-architecture/schema.md#threads`).
         tx.execute(
-            "UPDATE threads SET tip_commit = ?1, tip_change = ?2, unfinished = ?3
+            "UPDATE threads SET tip_commit = ?1, tip_change = ?2, unfinished = ?3,
+               landing_seen = CASE WHEN tip_commit IS ?1 THEN landing_seen ELSE NULL END
              WHERE thread_id = ?4",
             rusqlite::params![
                 chain.tip,

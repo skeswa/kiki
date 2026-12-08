@@ -227,6 +227,37 @@ pub(crate) fn approve(
     })
 }
 
+/// `kk landed <thread> [--as <commit>]`.
+pub(crate) fn landed(
+    outside: &Outside,
+    thread: &str,
+    as_commit: Option<&str>,
+) -> Result<Output, Failure> {
+    caller::require_owner("kk landed")?;
+    let Started { cx, mut store, cwd } = begin(outside)?;
+    let done = crate::arrive::landing::landed(&cx, &mut store, &cwd, thread, as_commit)?;
+    let after = if done.lifecycle == "active" {
+        "; its newer work moves onto trunk"
+    } else {
+        ""
+    };
+    Ok(Output {
+        json: json!({
+            "thread_id": done.thread_id,
+            "name": done.name,
+            "revision": done.revision,
+            "commit": done.commit,
+            "lifecycle": done.lifecycle,
+        }),
+        text: format!(
+            "{}  {} landed as {}{after}",
+            done.name,
+            close::short(&done.revision),
+            close::short(&done.commit)
+        ),
+    })
+}
+
 /// The TUI's approval card for a thread, read after a catch-up like any
 /// command. Only the owner may approve, so the card is the owner's too.
 pub(crate) fn approval_card(
