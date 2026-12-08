@@ -573,10 +573,11 @@ impl Watcher<'_> {
     }
 
     /// When the timer must next ring: in 30 seconds, or sooner if a launch
-    /// attempt reaches its deadline first.
+    /// attempt reaches its deadline first, or a folder that waits for an
+    /// update becomes quiet.
     fn next_due(&self) -> Result<i64, Failure> {
         let now = self.cx.now();
-        let deadline: Option<i64> = self
+        let launch: Option<i64> = self
             .store
             .reader()
             .query_row(
@@ -585,6 +586,11 @@ impl Watcher<'_> {
                 |row| row.get(0),
             )
             .map_err(db("read the next deadline"))?;
+        let quiet = crate::update::moment::next_quiet_end(self.store.reader(), now)?;
+        let deadline = match (launch, quiet) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let longest = now + LONGEST_SLEEP_MS;
         Ok(deadline.map_or(longest, |deadline| deadline.clamp(now + BURST_MS, longest)))
     }

@@ -283,23 +283,36 @@ fn sync_with_nothing_waiting_says_so() {
 }
 
 #[test]
-fn sync_names_the_waiting_update_it_cannot_run_yet() {
+fn sync_runs_the_waiting_update_and_prints_its_note() {
     let (home, repo, repo_id, auth) = setup();
     let trunk = home.commit(&repo, "main");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
     let a1 = home.finish(&auth, "a1.txt", "A1");
-    let run = home.kk_in(&tests.workspace, &["sync", "--json"]);
-    run.expect_code(4);
-    let error = &run.json()["error"];
-    assert_eq!(error["reason"], "update_waiting");
-    let message = error["message"].as_str().unwrap();
+    let run = home.kk_in(&tests.workspace, &["sync"]);
+    run.expect_ok();
+    // The output is the note: both bases and the changed file.
     assert!(
-        message.contains(&format!("base auth {} → {}", &trunk[..8], &a1[..8])),
-        "{message}"
+        run.stdout.contains(&format!(
+            "The base of this thread moved from auth {} to auth {}.",
+            &trunk[..8],
+            &a1[..8]
+        )),
+        "{}",
+        run.stdout
     );
-    // The update still waits, and no file moved.
-    assert_eq!(home.base_updates(&tests.id), [waiting("move", &trunk, &a1)]);
-    assert!(!tests.workspace.join("a1.txt").exists());
+    assert!(
+        run.stdout.contains("These files changed on disk: a1.txt."),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("Conflicts: none."), "{}", run.stdout);
+    assert_eq!(home.base_updates(&tests.id)[0]["state"], "done");
+    assert!(tests.workspace.join("a1.txt").is_file());
+    assert_eq!(thread_row(&home, "tests")["synced_base"], json!(a1));
+    // With nothing left to do, it says so.
+    let again = home.kk_in(&tests.workspace, &["sync"]);
+    again.expect_ok();
+    assert!(again.stdout.contains("nothing to do"), "{}", again.stdout);
 }
 
 #[test]

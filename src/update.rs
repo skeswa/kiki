@@ -42,10 +42,14 @@
 //! nothing moved. From step 2 on, kiki only goes forward, as the crash
 //! table in `05-cascade.md#when-something-crashes` asks.
 //!
-//! Not built here: when an update starts (safe moments), and the note that
-//! tells the agent what changed. Catch-up finishes an interrupted update at
-//! any command for now, not only at a safe moment (Stage 2, step 4 of
-//! `docs/reference/book/15-build-sequencing.md`).
+//! When an update may start is [`moment`]'s question, and [`due`] starts
+//! it: at a hook's batch or `Stop`, in the watcher while the agent is idle
+//! or no harness runs, or at `kk sync`. A cut-short update past step 2
+//! also waits for such a moment before it goes on. Until files move, an
+//! update gives way to a prompt that waited 3 seconds
+//! (`05-cascade.md#when-a-prompt-arrives-during-an-update`). A finished update writes a note that
+//! says what changed; when the agent is told is the hooks' work
+//! ([`crate::thread::hooks`]).
 //!
 //! [snapshot]: https://docs.jj-vcs.dev/latest/working-copy/
 //! [stale]: https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy
@@ -63,7 +67,9 @@ use crate::operations::locks::{COMMAND_WAIT, Held, Taken};
 use crate::operations::{self, Context, Mode, OperationKind, OperationRow, Outcome, Point, Step};
 use crate::store::{Event, Store, new_id, record_event};
 
+pub mod due;
 pub mod entry;
+pub mod moment;
 pub mod moving;
 pub mod prove;
 pub mod save;
@@ -149,6 +155,13 @@ impl OperationKind for Update {
         if changed == 0 {
             return Ok(());
         }
+        // The update changed the folder, so its quiet period starts again
+        // from the next look.
+        tx.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            [format!("quiet.{}", op.thread_id)],
+        )
+        .map_err(db("forget the folder's look"))?;
         // jj moved the thread's revisions whether or not the proof passed,
         // so the thread now sits on the new base either way.
         tx.execute(
@@ -186,6 +199,9 @@ impl OperationKind for Update {
             // The recovery copy is kept as long as trash is
             // (`docs/reference/book/13-architecture/schema.md#trash`).
             keep_as_trash(tx, op, &plan, now)?;
+            // The note is stored with the update it describes, so a crash
+            // cannot leave one without the other (`05-cascade.md#notes`).
+            store_note(tx, op, &plan, &proof, now)?;
         } else {
             event(
                 "recovery",
@@ -263,7 +279,65 @@ impl OperationKind for Update {
         }
         Ok(())
     }
+
+    /// An update that has touched no file gives way to a prompt that has
+    /// waited 3 seconds for it. The prompt hook wrote its mark in the
+    /// session row, and the check happens in the same transaction that
+    /// would start moving, so exactly one of the two goes first
+    /// (`docs/reference/book/05-cascade.md#when-a-prompt-arrives-during-an-update`).
+    fn may_start(
+        &self,
+        tx: &Transaction<'_>,
+        op: &OperationRow,
+        step: &str,
+        now: i64,
+    ) -> Result<Option<String>, Failure> {
+        if step != "prepare" {
+            return Ok(None);
+        }
+        let planned: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM operation_steps
+                   WHERE operation_id = ?1 AND kind = 'prepare' AND state = 'planned')",
+                [&op.operation_id],
+                |row| row.get(0),
+            )
+            .map_err(db("read the update's steps"))?;
+        if !planned {
+            return Ok(None);
+        }
+        let mark: Option<i64> = tx
+            .query_row(
+                "SELECT MAX(prompt_waiting) FROM sessions
+                 WHERE thread_id = ?1 AND state IN ('claimed','running')",
+                [&op.thread_id],
+                |row| row.get(0),
+            )
+            .map_err(db("look for a waiting prompt"))?;
+        let gives_way = mark.is_some_and(|mark| {
+            now - mark >= moment::PROMPT_GIVE_WAY_MS && now - mark < moment::PROMPT_MARK_LASTS_MS
+        });
+        Ok(gives_way.then(|| GAVE_WAY.to_string()))
+    }
+
+    /// The steps after the save change files, so after a crash they wait
+    /// for a safe moment, as any update does
+    /// (`docs/reference/book/13-architecture/op-log-watcher.md#finishing-interrupted-work`).
+    fn holds_back(
+        &self,
+        cx: &Context<'_>,
+        store: &mut Store,
+        op: &OperationRow,
+    ) -> Result<Option<String>, Failure> {
+        match moment::check(cx, store, &op.thread_id, cx.moment())? {
+            moment::Verdict::Safe(_) => Ok(None),
+            moment::Verdict::Wait(why) => Ok(Some(why)),
+        }
+    }
 }
+
+/// The words in an update's error when it gave way to a prompt.
+pub const GAVE_WAY: &str = "a prompt arrived before any file moved, so the update gave way";
 
 /// Makes the recovery folder a `recovery` trash entry, kept for
 /// `[cleanup] trash_days`.
@@ -290,6 +364,118 @@ fn keep_as_trash(
     )
     .map_err(db("keep the recovery copy"))?;
     Ok(())
+}
+
+/// Stores the note that tells the agent what an update changed. An
+/// update that changed no file and left no conflict needs none.
+fn store_note(
+    tx: &Transaction<'_>,
+    op: &OperationRow,
+    plan: &Plan,
+    proof: &Value,
+    now: i64,
+) -> Result<(), Failure> {
+    let list = |key: &str| -> Vec<String> {
+        proof[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect()
+    };
+    let (changed, conflicts, skipped) = (list("changed"), list("conflicts"), list("skipped"));
+    if changed.is_empty() && conflicts.is_empty() && skipped.is_empty() {
+        return Ok(());
+    }
+    let base: Option<String> = tx
+        .query_row(
+            "SELECT p.slug FROM threads t JOIN threads p ON p.thread_id = t.parent_id
+             WHERE t.thread_id = ?1",
+            [&op.thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read the thread's parent"))?;
+    let note_id = new_id();
+    let text = note_text(
+        &note_id,
+        base.as_deref().unwrap_or("trunk"),
+        plan,
+        &changed,
+        &conflicts,
+        &list("conflicted_revisions"),
+        &skipped,
+    );
+    tx.execute(
+        "INSERT INTO notes (note_id, thread_id, kind, text, cause, created_at)
+         VALUES (?1, ?2, 'update', ?3, ?4, ?5)
+         ON CONFLICT (thread_id, kind, cause) DO NOTHING",
+        params![note_id, op.thread_id, text, plan.update_id, now],
+    )
+    .map_err(db("store the update's note"))?;
+    Ok(())
+}
+
+/// The most files a note names before it gives a count, so it stays
+/// under both harnesses' limits (`05-cascade.md#notes`).
+const NOTE_FILES: usize = 20;
+
+/// A note's text. It states facts instead of giving orders, because a
+/// model may distrust text phrased as outside commands
+/// (`05-cascade.md#notes`).
+fn note_text(
+    note_id: &str,
+    base: &str,
+    plan: &Plan,
+    changed: &[String],
+    conflicts: &[String],
+    revisions: &[String],
+    skipped: &[String],
+) -> String {
+    let id = &note_id[note_id.len().saturating_sub(4)..];
+    let names = |paths: &[String]| {
+        let mut text = paths
+            .iter()
+            .take(NOTE_FILES)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if paths.len() > NOTE_FILES {
+            text.push_str(&format!(", and {} more", paths.len() - NOTE_FILES));
+        }
+        text
+    };
+    let mut lines = vec![format!(
+        "[kiki note {id}] The base of this thread moved from {base} {} to {base} {}.",
+        chain::short(&plan.from_commit),
+        chain::short(&plan.to_commit)
+    )];
+    if !changed.is_empty() {
+        lines.push(format!("These files changed on disk: {}.", names(changed)));
+        lines.push("Copies of them read earlier are out of date.".to_string());
+    }
+    if !skipped.is_empty() {
+        lines.push(format!(
+            "jj left these files as this folder had them, because the new base adds a file \
+             with the same name that jj does not save here: {}. The next commit may record \
+             this folder's version.",
+            names(skipped)
+        ));
+    }
+    if conflicts.is_empty() {
+        lines.push("Conflicts: none.".to_string());
+    } else {
+        lines.push(format!("Conflicts: {}.", names(conflicts)));
+        for revision in revisions {
+            lines.push(format!(
+                "Revision {} holds a conflict. Editing the files changes only @; \
+                 after the fix, `jj squash --into {}` moves it there.",
+                chain::short(revision),
+                chain::short(revision)
+            ));
+        }
+    }
+    lines.join("\n")
 }
 
 /// The note that tells the agent to wait. It states facts, as notes do
@@ -529,13 +715,30 @@ pub(crate) fn fileset(path: &str) -> String {
 }
 
 /// Starts or restarts a base update of `thread` onto `to` (a revset), and
-/// runs it to the end. This is the library step the cascade calls once a
-/// safe moment comes; `kk-test drive update` reaches it in tests.
+/// runs it to the end. [`due`] calls it once a safe moment comes;
+/// `kk-test drive update` reaches it in tests with no moment checked.
 ///
 /// The caller must not hold the thread's lock. The answer says what
 /// happened: `nothing` (the thread already sits on `to`), `done`, or
 /// `recovery`.
 pub fn run(cx: &Context<'_>, store: &mut Store, word: &str, to: &str) -> Result<Value, Failure> {
+    run_checked(cx, store, word, to, None)
+}
+
+/// A check that runs again once the thread's lock is held: a reason to
+/// wait, or `None` to go on.
+pub type Recheck<'r> = &'r dyn Fn(&Context<'_>, &mut Store) -> Result<Option<String>, Failure>;
+
+/// [`run`], with a check that the moment is still safe once the lock is
+/// held. Before the lock, a launch could have claimed the thread, or a
+/// prompt could have come in.
+pub fn run_checked(
+    cx: &Context<'_>,
+    store: &mut Store,
+    word: &str,
+    to: &str,
+    recheck: Option<Recheck<'_>>,
+) -> Result<Value, Failure> {
     let thread = find_thread(store, word)?;
     let (to_commit, to_change) = commit_of(cx, &thread.root, to)?
         .ok_or_else(|| Failure::new(2, "no_revision", format!("jj finds no revision {to}")))?;
@@ -560,6 +763,15 @@ pub fn run(cx: &Context<'_>, store: &mut Store, word: &str, to: &str) -> Result<
             }
             Err(Taken::Failed(failure)) => return Err(failure),
         }
+        if let Some(recheck) = recheck
+            && let Some(why) = recheck(cx, store)?
+        {
+            return Err(Failure::new(
+                4,
+                "update_waiting",
+                format!("the update of {} waits: {why}", thread.slug),
+            ));
+        }
         let at = format!("{}@", chain::quote(&thread.workspace_name));
         let shape = if is_ancestor(cx, &thread.root, &to_commit, &at)? {
             "rewritten"
@@ -577,7 +789,7 @@ pub fn run(cx: &Context<'_>, store: &mut Store, word: &str, to: &str) -> Result<
             }
         };
         match outcome {
-            Outcome::Done => return finished(store, &thread, &operation_id),
+            Outcome::Done => return answer(store, &thread.slug, &operation_id),
             Outcome::Undone => {
                 let error = operation_error(store, &operation_id)?;
                 if error.contains(CHANGED) {
@@ -807,7 +1019,7 @@ fn operation_error(store: &Store, operation_id: &str) -> Result<String, Failure>
 }
 
 /// What a finished update did, read back from its row.
-fn finished(store: &Store, thread: &Thread, operation_id: &str) -> Result<Value, Failure> {
+pub(crate) fn answer(store: &Store, slug: &str, operation_id: &str) -> Result<Value, Failure> {
     let conn = store.reader();
     let plan: String = conn
         .query_row(
@@ -829,7 +1041,7 @@ fn finished(store: &Store, thread: &Thread, operation_id: &str) -> Result<Value,
                         .unwrap_or(Value::Null)
                 };
                 Ok(json!({
-                    "thread": thread.slug,
+                    "thread": slug,
                     "update_id": update_id,
                     "operation_id": operation_id,
                     "state": row.get::<_, String>(0)?,
@@ -842,6 +1054,19 @@ fn finished(store: &Store, thread: &Thread, operation_id: &str) -> Result<Value,
             },
         )
         .map_err(db("read the update"))?;
+    let mut row = row;
+    let note: Option<(String, String)> = conn
+        .query_row(
+            "SELECT note_id, text FROM notes WHERE kind = 'update' AND cause = ?1",
+            [update_id],
+            |found| Ok((found.get(0)?, found.get(1)?)),
+        )
+        .optional()
+        .map_err(db("read the update's note"))?;
+    row["note"] = match note {
+        Some((id, text)) => json!({ "note_id": id, "text": text }),
+        None => Value::Null,
+    };
     Ok(row)
 }
 

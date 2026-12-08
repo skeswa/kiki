@@ -61,15 +61,29 @@ pub(crate) fn sync(outside: &Outside, thread: Option<&str>) -> Result<Output, Fa
     let base = synced.base_name.as_deref().unwrap_or("trunk");
     let mut json = view.shape();
     json["base"] = json!({ "thread": synced.base_name, "commit": synced.base });
-    json["update"] = Value::Null;
-    Ok(Output {
-        json,
-        text: format!(
+    json["update"] = synced.update.clone().unwrap_or(Value::Null);
+    let text = match &synced.update {
+        // The output is the update's note, which the agent reads as it
+        // would read one from a hook (`05-cascade.md#notes`).
+        Some(update) => match update["note"]["text"].as_str() {
+            Some(note) => note.to_string(),
+            None if update["state"] == "recovery" => format!(
+                "{} is in recovery: kiki could not prove that every edit was kept; see kk repair",
+                view.name()
+            ),
+            None => format!(
+                "{} moved to {base} {}; no file changed",
+                view.name(),
+                short(&synced.base)
+            ),
+        },
+        None => format!(
             "{} is up to date with {base} {}; nothing to do",
             view.name(),
             short(&synced.base)
         ),
-    })
+    };
+    Ok(Output { json, text })
 }
 
 /// `kk detach <thread>`: the thread stops following its parent.

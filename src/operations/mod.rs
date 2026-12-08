@@ -52,6 +52,11 @@ pub struct Context<'a> {
     pub outside: &'a Outside,
     pub state_dir: PathBuf,
     pub locks: Locks,
+    /// The safe moment this caller stands at, if any: a hook at a batch or
+    /// at `Stop`, or `kk sync`. Without one, an update's file steps wait
+    /// until the records show an idle agent or no harness
+    /// (`docs/reference/book/05-cascade.md#safe-moments`).
+    moment: std::cell::Cell<Option<crate::update::moment::Moment>>,
 }
 
 impl<'a> Context<'a> {
@@ -61,7 +66,18 @@ impl<'a> Context<'a> {
             outside,
             state_dir,
             locks,
+            moment: std::cell::Cell::new(None),
         }
+    }
+
+    /// The safe moment this caller stands at, if any.
+    pub fn moment(&self) -> Option<crate::update::moment::Moment> {
+        self.moment.get()
+    }
+
+    /// Says which safe moment this caller stands at.
+    pub fn set_moment(&self, moment: Option<crate::update::moment::Moment>) {
+        self.moment.set(moment);
     }
 
     /// The time, from the clock that tests control.
@@ -107,6 +123,30 @@ pub trait OperationKind: Sync {
     fn finish(&self, tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failure>;
     /// The same, for an operation that was undone.
     fn undone(&self, tx: &Transaction<'_>, op: &OperationRow, now: i64) -> Result<(), Failure>;
+    /// Inside the transaction that would mark `step` as started: a reason
+    /// not to start it, which undoes the operation if it is still before
+    /// its point. One write then settles a race, such as an update and a
+    /// prompt that both want the folder.
+    fn may_start(
+        &self,
+        _tx: &Transaction<'_>,
+        _op: &OperationRow,
+        _step: &str,
+        _now: i64,
+    ) -> Result<Option<String>, Failure> {
+        Ok(None)
+    }
+    /// After a crash, past the point: a reason for catch-up to leave the
+    /// rest for later, such as an update whose next steps change files
+    /// and must wait for a safe moment.
+    fn holds_back(
+        &self,
+        _cx: &Context<'_>,
+        _store: &mut Store,
+        _op: &OperationRow,
+    ) -> Result<Option<String>, Failure> {
+        Ok(None)
+    }
 }
 
 /// One kind of step, such as "forget a workspace".
@@ -317,6 +357,7 @@ pub fn drive(
     held: &mut Held,
     mode: Mode,
 ) -> Result<Outcome, Failure> {
+    let mut asked = false;
     loop {
         let Some((op, steps)) = load(store, operation_id)? else {
             return Err(Failure::failed(
@@ -365,6 +406,14 @@ pub fn drive(
             // "Forward or back" table says.
             set_state(cx, store, &op, "running", "undoing", None)?;
             continue;
+        }
+        // Asked once: the steps that follow change the very things the
+        // question looks at, such as the files of an update.
+        if mode == Mode::Recover && !asked {
+            asked = true;
+            if kind.holds_back(cx, store, &op)?.is_some() {
+                return Ok(Outcome::Waiting);
+            }
         }
 
         let next = steps
@@ -502,14 +551,26 @@ fn run_step_locked(
             }
         },
     };
+    let now = cx.now();
     let started = store.write(|tx| {
+        if let Some(why) = kind.may_start(tx, op, &row.kind, now)? {
+            return Ok(Err(why));
+        }
         tx.execute(
             "UPDATE operation_steps SET state = 'started', tries = tries + 1, before = ?1
              WHERE operation_id = ?2 AND position = ?3 AND state = ?4",
             params![before.to_string(), op.operation_id, row.position, row.state],
         )
+        .map(Ok)
         .map_err(db("start a step"))
     })?;
+    let started = match started {
+        Ok(count) => count,
+        Err(why) => {
+            let failure = Failure::new(4, "not_started", why);
+            return step_failed(cx, store, kind, op, steps, row, row.tries, failure);
+        }
+    };
     if started == 0 {
         // Someone else moved this step first. Read again.
         return Ok(None);

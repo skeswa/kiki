@@ -1,11 +1,18 @@
-//! What `kk hook <event>` writes down about an agent.
+//! What `kk hook <event>` writes down about an agent, and the base updates
+//! it runs at a safe moment.
 //!
 //! A harness runs `kk hook` at each of its hooks, with the event's details
-//! as JSON on standard input. This module only records: it saves the
-//! harness's session id, the last hook, the agent's turn, and how much
-//! background work is going on. It changes no files and starts no turn.
-//! Updates, notes, and wakes build on these records later. See
+//! as JSON on standard input. [`record`] saves the harness's session id,
+//! the last hook, the agent's turn, and how much background work is going
+//! on. It also works out whether this hook is a safe moment for the
+//! thread's files: a batch in Claude Code's main agent, or the end of a
+//! turn, with no background work known
+//! (`docs/reference/book/05-cascade.md#safe-moments`). After catch-up,
+//! [`update_now`] runs the thread's waiting update at that moment. See
 //! `docs/reference/book/13-architecture/harness-adapter.md`.
+//!
+//! A prompt hook waits while kiki moves the thread's files, so a prompt
+//! never enters a half-moved folder ([`prompt_may_enter`]).
 //!
 //! Every write is one short transaction. A hook that fails here ends with
 //! code 0 anyway, and the next hook catches up
@@ -18,9 +25,12 @@ use serde_json::json;
 
 use crate::config;
 use crate::failure::Failure;
-use crate::outside::Outside;
+use crate::operations::Context;
+use crate::operations::locks::{Held, Taken};
 use crate::outside::harness::{Harness, HarnessKind, HookEvent, HookKind, HookOutput, HookReply};
 use crate::store::{Event, Store, record_event};
+use crate::update::due;
+use crate::update::moment::{self, Moment};
 
 /// The thread and its live harness run, as a hook needs them.
 struct Live {
@@ -36,6 +46,19 @@ struct Live {
     account: String,
     harness_session_id: Option<String>,
     turn: Option<String>,
+    pid: Option<i32>,
+}
+
+/// What [`record`] saw, for the steps after catch-up.
+#[derive(Debug, Default)]
+pub struct Recorded {
+    /// What the hook prints if nothing more happens.
+    pub output: HookOutput,
+    /// The safe moment this hook stands at, if any.
+    pub moment: Option<Moment>,
+    /// The thread, the session, and the event, when the hook is one of
+    /// kiki's agents.
+    found: Option<(String, String, HarnessKind, HookEvent)>,
 }
 
 /// Records one hook event for the thread named by `KIKI_THREAD`, and
@@ -44,26 +67,27 @@ struct Live {
 /// Without `KIKI_THREAD`, or without a live run of that thread, the hook
 /// is not one of kiki's agents and does nothing.
 pub fn record(
-    outside: &Outside,
-    state_dir: &Path,
+    cx: &Context<'_>,
     store: &mut Store,
     event_name: &str,
     input: impl FnOnce() -> Vec<u8>,
-) -> Result<HookOutput, Failure> {
+) -> Result<Recorded, Failure> {
+    let outside = cx.outside;
+    let state_dir = cx.state_dir.as_path();
     let Some(thread_id) = std::env::var("KIKI_THREAD")
         .ok()
         .filter(|id| !id.is_empty())
     else {
-        return Ok(HookOutput::default());
+        return Ok(Recorded::default());
     };
     let Some(live) = read_live(store, &thread_id)? else {
-        return Ok(HookOutput::default());
+        return Ok(Recorded::default());
     };
     let harness = outside.harness(live.harness);
     // An event kiki does not listen to, such as `wait` before the wake
     // step exists, or a payload it cannot read: nothing to record.
     let Ok(event) = harness.parse_hook(event_name, &input()) else {
-        return Ok(HookOutput::default());
+        return Ok(Recorded::default());
     };
     // A hook from another conversation than the one this run reported,
     // such as a second harness left in the same folder, is not this run's.
@@ -73,7 +97,25 @@ pub fn record(
         (Some(known), Some(sent)) if known != sent
     );
     if other_session && !matches!(event.kind, HookKind::SessionStarted { .. }) {
-        return Ok(HookOutput::default());
+        return Ok(Recorded::default());
+    }
+
+    // A prompt waits while files move, and may be refused if they move
+    // for too long. It also brings any note that waits.
+    let mut prompt_notes = Vec::new();
+    if matches!(event.kind, HookKind::PromptSubmitted { .. }) && event.agent_id.is_none() {
+        match prompt_may_enter(cx, store, &live)? {
+            Entry::Refused(text) => {
+                return Ok(Recorded {
+                    output: harness.reply(&event, &HookReply::RefusePrompt(text)),
+                    ..Recorded::default()
+                });
+            }
+            Entry::Enters(notes) => prompt_notes = notes,
+        }
+        if let Some(pid) = live.pid {
+            moment::note_tool_servers(cx, store, &live.session_id, pid)?;
+        }
     }
 
     let now = outside.clock.now_ms();
@@ -115,11 +157,259 @@ pub fn record(
         )
     })?;
 
+    let moment = safe_moment(cx, store, &live, &event)?;
     let reply = match &event.kind {
         HookKind::SessionStarted { .. } => HookReply::Context(session_start_text(&live)),
+        HookKind::PromptSubmitted { .. } if !prompt_notes.is_empty() => {
+            HookReply::Context(prompt_notes.join("\n\n"))
+        }
         _ => HookReply::Nothing,
     };
-    Ok(harness.reply(&event, &reply))
+    Ok(Recorded {
+        output: harness.reply(&event, &reply),
+        moment,
+        found: Some((thread_id, live.session_id.clone(), live.harness, event)),
+    })
+}
+
+/// Whether this hook is a safe moment for its own thread's files
+/// (`docs/reference/book/05-cascade.md#safe-moments`). It reads the
+/// session as this hook just saved it.
+fn safe_moment(
+    cx: &Context<'_>,
+    store: &Store,
+    live: &Live,
+    event: &HookEvent,
+) -> Result<Option<Moment>, Failure> {
+    // A hook inside a subagent is never one: the main agent may be
+    // working too (`05-cascade.md#background-tasks-and-subagents`).
+    if event.agent_id.is_some() {
+        return Ok(None);
+    }
+    let background: Option<i64> = store
+        .reader()
+        .query_row(
+            "SELECT background FROM sessions WHERE session_id = ?1",
+            [&live.session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read the session"))?
+        .flatten();
+    Ok(match (&event.kind, live.harness) {
+        // Codex has no hook for a whole batch, so its threads update only
+        // when a turn ends (`harness-adapter.md#codex`).
+        (HookKind::ToolBatchEnded { .. }, HarnessKind::ClaudeCode) if background == Some(0) => {
+            Some(Moment::Batch)
+        }
+        (HookKind::Stopped { .. }, HarnessKind::ClaudeCode) if background == Some(0) => {
+            Some(Moment::Stop)
+        }
+        // Codex lists no background tasks at `Stop`, so kiki looks for
+        // programs that its harness started since the first prompt.
+        (HookKind::Stopped { .. }, HarnessKind::Codex) => {
+            let quiet = match live.pid {
+                Some(pid) => moment::new_processes(cx, store, &live.session_id, pid)?.is_empty(),
+                None => false,
+            };
+            quiet.then_some(Moment::Stop)
+        }
+        _ => None,
+    })
+}
+
+/// Runs the thread's waiting update if this hook is a safe moment, after
+/// catch-up. At a batch, the note goes back to the agent at once, in the
+/// hook's answer. At `Stop` it waits for the next prompt
+/// (`docs/reference/book/05-cascade.md#notes`).
+///
+/// A hook never fails because of this: on any error the agent goes on,
+/// and the next hook or the watcher tries again.
+pub fn update_now(cx: &Context<'_>, store: &mut Store, recorded: Recorded) -> HookOutput {
+    let Recorded {
+        output,
+        moment,
+        found,
+    } = recorded;
+    let (Some(moment), Some((thread_id, session_id, harness, event))) = (moment, found) else {
+        return output;
+    };
+    if due::run(cx, store, &thread_id, Some(moment)).is_err() {
+        return output;
+    }
+    if moment != Moment::Batch {
+        return output;
+    }
+    match give_update_notes(cx, store, &thread_id, &session_id) {
+        Ok(notes) if !notes.is_empty() => cx
+            .outside
+            .harness(harness)
+            .reply(&event, &HookReply::Context(notes.join("\n\n"))),
+        _ => output,
+    }
+}
+
+/// The update notes of a thread that no hook has given yet, oldest first.
+/// Each is marked as given to this session.
+pub fn give_update_notes(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    session_id: &str,
+) -> Result<Vec<String>, Failure> {
+    let now = cx.now();
+    store.write(|tx| {
+        let notes: Vec<(String, String)> = {
+            let mut statement = tx
+                .prepare(
+                    "SELECT note_id, text FROM notes
+                     WHERE thread_id = ?1 AND kind = 'update' AND given_at IS NULL
+                       AND seen_at IS NULL AND gave_up_at IS NULL
+                     ORDER BY created_at, note_id",
+                )
+                .map_err(db("read the waiting notes"))?;
+            statement
+                .query_map([thread_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(db("read the waiting notes"))?
+                .collect::<Result<_, _>>()
+                .map_err(db("read the waiting notes"))?
+        };
+        for (note_id, _) in &notes {
+            tx.execute(
+                "UPDATE notes SET attempts = attempts + 1, given_session = ?1, given_at = ?2
+                 WHERE note_id = ?3",
+                params![session_id, now, note_id],
+            )
+            .map_err(db("mark a note as given"))?;
+        }
+        Ok(notes.into_iter().map(|(_, text)| text).collect())
+    })
+}
+
+/// What happens to a new prompt.
+enum Entry {
+    /// It goes in, with these notes.
+    Enters(Vec<String>),
+    /// It is refused, with this text for the sender.
+    Refused(String),
+}
+
+/// Lets a prompt in only when no update is moving the thread's files
+/// (`docs/reference/book/05-cascade.md#when-a-prompt-arrives-during-an-update`).
+///
+/// 1. If a crash left a move half done, the prompt first finishes it when
+///    the agent is idle. Otherwise it goes in with a note to run `kk sync`.
+/// 2. The hook marks the session: a prompt is waiting. Then it tries for
+///    the thread's lock, which every update holds.
+/// 3. An update that has touched no file sees the mark at its next step.
+///    Once the mark is 3 seconds old, it gives way and tries later.
+/// 4. An update that is moving files goes on. The prompt waits for it,
+///    until shortly before the hook's own 120-second limit. Then it
+///    refuses this one prompt, and the sender may send it again.
+///
+/// Every wait reads kiki's clock, so tests move time instead of sleeping.
+fn prompt_may_enter(cx: &Context<'_>, store: &mut Store, live: &Live) -> Result<Entry, Failure> {
+    let mut notes = Vec::new();
+    if cut_short(store, &live.thread_id)? {
+        let _ = due::run(cx, store, &live.thread_id, None);
+        if cut_short(store, &live.thread_id)? {
+            notes.push(format!(
+                "[kiki note] An update of the thread {} was cut short while it moved files. \
+                 Some files may be old. `kk sync`, run alone, finishes it.",
+                live.slug
+            ));
+        }
+    }
+
+    let start = cx.now();
+    store.write(|tx| {
+        tx.execute(
+            "UPDATE sessions SET prompt_waiting = ?1 WHERE session_id = ?2",
+            params![start, live.session_id],
+        )
+        .map_err(db("mark the waiting prompt"))?;
+        Ok(())
+    })?;
+    let clock = &cx.outside.clock;
+    let depth = crate::operations::depth(store, &live.thread_id)?;
+    let refuse_at = start + moment::PROMPT_REFUSE_AFTER_MS;
+    let mut told = false;
+    let entry = loop {
+        let mut held = Held::new(&cx.locks);
+        match held.thread(&live.thread_id, depth, std::time::Duration::ZERO) {
+            Ok(()) => break Entry::Enters(Vec::new()),
+            Err(Taken::Busy) => {}
+            Err(Taken::Failed(failure)) => {
+                clear_prompt_mark(store, &live.session_id)?;
+                return Err(failure);
+            }
+        }
+        drop(held);
+        if cx.now() >= refuse_at && moving(store, &live.thread_id)? {
+            break Entry::Refused("kiki is moving files, send it again".to_string());
+        }
+        if !told {
+            clock.waiting("prompt", Some(refuse_at));
+            told = true;
+        }
+        let pause = clock
+            .recheck_every()
+            .unwrap_or(std::time::Duration::from_millis(20))
+            .min(std::time::Duration::from_millis(20));
+        std::thread::sleep(pause);
+    };
+    clock.waiting("prompt", None);
+    Ok(match entry {
+        // The mark stays until the prompt is recorded, in the same write
+        // that marks the turn `working`. Until then the watcher does not
+        // take the agent for idle.
+        Entry::Enters(_) => {
+            // An update that finished while the prompt waited goes in
+            // with it, as the note (`05-cascade.md#when-a-prompt-arrives-during-an-update`).
+            notes.extend(give_update_notes(
+                cx,
+                store,
+                &live.thread_id,
+                &live.session_id,
+            )?);
+            Entry::Enters(notes)
+        }
+        refused => {
+            clear_prompt_mark(store, &live.session_id)?;
+            refused
+        }
+    })
+}
+
+fn clear_prompt_mark(store: &mut Store, session_id: &str) -> Result<(), Failure> {
+    store.write(|tx| {
+        tx.execute(
+            "UPDATE sessions SET prompt_waiting = NULL WHERE session_id = ?1",
+            [session_id],
+        )
+        .map_err(db("clear the waiting prompt"))?;
+        Ok(())
+    })
+}
+
+/// Whether an update of the thread is past its point: jj has begun to
+/// record the move, so it only goes forward.
+fn moving(store: &Store, thread_id: &str) -> Result<bool, Failure> {
+    store
+        .reader()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM operations o JOIN operation_steps s USING (operation_id)
+               WHERE o.thread_id = ?1 AND o.kind = 'update' AND o.state = 'running'
+                 AND s.kind = 'prepare' AND s.state IN ('started','done'))",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .map_err(db("look for files that move"))
+}
+
+/// Whether a crash cut an update short after files began to move.
+fn cut_short(store: &Store, thread_id: &str) -> Result<bool, Failure> {
+    moving(store, thread_id)
 }
 
 fn read_live(store: &Store, thread_id: &str) -> Result<Option<Live>, Failure> {
@@ -127,7 +417,7 @@ fn read_live(store: &Store, thread_id: &str) -> Result<Option<Live>, Failure> {
         .reader()
         .query_row(
             "SELECT t.repo_id, t.slug, t.mode, t.harness, t.workspace_path, t.base_change,
-                    p.slug, s.session_id, s.account, s.harness_session_id, s.turn
+                    p.slug, s.session_id, s.account, s.harness_session_id, s.turn, s.pid
              FROM threads t
              JOIN sessions s ON s.thread_id = t.thread_id
                  AND s.state IN ('claimed','running')
@@ -151,6 +441,7 @@ fn read_live(store: &Store, thread_id: &str) -> Result<Option<Live>, Failure> {
                         account: row.get(8)?,
                         harness_session_id: row.get(9)?,
                         turn: row.get(10)?,
+                        pid: row.get(11)?,
                     },
                 ))
             },
@@ -223,7 +514,10 @@ fn save(
             check_account_folder(tx, harness, state_dir, live, folder_found, now)?;
         }
         HookKind::PromptSubmitted { .. } => {
-            set("turn = 'working', stop_error = NULL", &[])?;
+            set(
+                "turn = 'working', stop_error = NULL, prompt_waiting = NULL",
+                &[],
+            )?;
         }
         HookKind::ToolBatchEnded { background_calls } => {
             if in_subagent {
@@ -263,8 +557,13 @@ fn save(
         HookKind::Stopped {
             last_message,
             background_tasks,
-            ..
+            continued,
         } => {
+            // Another program's `Stop` hook continued this turn. Kiki no
+            // longer takes this session for idle (`05-cascade.md#idle-agents`).
+            if *continued {
+                continued_elsewhere(tx, live, now)?;
+            }
             // Claude Code lists the background tasks at `Stop`, so the
             // count starts again from that list, plus subagents still
             // running (issue #6). If the list also names subagents, they
@@ -416,6 +715,38 @@ fn blocked(tx: &Transaction<'_>, live: &Live, why: &str, now: i64) -> Result<(),
             kind: "agent_blocked",
             level: "loud",
             detail: json!({"session_id": live.session_id, "why": why}),
+        },
+    )?;
+    Ok(())
+}
+
+/// Records, once for each session, that a turn was continued by someone
+/// other than kiki. Kiki continues a turn only after it records the
+/// `turn_continued` event, which no code writes yet; the finishing work
+/// that asks agents at `Stop` will.
+fn continued_elsewhere(tx: &Transaction<'_>, live: &Live, now: i64) -> Result<(), Failure> {
+    let known: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE thread_id = ?1
+               AND kind IN (?2, 'turn_continued')
+               AND json_extract(detail, '$.session_id') = ?3)",
+            params![live.thread_id, moment::CONTINUED_ELSEWHERE, live.session_id],
+            |row| row.get(0),
+        )
+        .map_err(db("look for a continued turn"))?;
+    if known {
+        return Ok(());
+    }
+    record_event(
+        tx,
+        &Event {
+            at: now,
+            repo_id: Some(&live.repo_id),
+            thread_id: Some(&live.thread_id),
+            actor: "kiki",
+            kind: moment::CONTINUED_ELSEWHERE,
+            level: "silent",
+            detail: json!({ "session_id": live.session_id }),
         },
     )?;
     Ok(())

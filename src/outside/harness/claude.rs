@@ -255,7 +255,10 @@ fn with_folder(call: ProgramCall, folder: Option<&Path>) -> ProgramCall {
     }
 }
 
-/// Counts the calls in a batch that asked to run in the background.
+/// Counts the calls in a batch that may go on working after it: those
+/// that asked to run in the background, and `Agent` calls, which start a
+/// subagent (`docs/reference/book/05-cascade.md#background-tasks-and-subagents`).
+/// Older Claude Code names the subagent tool `Task`.
 ///
 /// The book says `PostToolBatch` lists each call with its input, such as
 /// `run_in_background`, but not the list's name. Kiki reads `tool_calls`,
@@ -268,7 +271,10 @@ fn background_calls(raw: &Value) -> usize {
         .map_or(0, |calls| {
             calls
                 .iter()
-                .filter(|call| call["tool_input"]["run_in_background"] == Value::Bool(true))
+                .filter(|call| {
+                    call["tool_input"]["run_in_background"] == Value::Bool(true)
+                        || matches!(call["tool_name"].as_str(), Some("Agent" | "Task"))
+                })
                 .count()
         })
 }

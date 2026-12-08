@@ -15,8 +15,9 @@
 //!    whose parent finished more work ([`behind`]).
 //! 4. Finish or undo interrupted work ([`crate::operations::recover`]).
 //! 5. Start work that is due, if this caller may. So far that is moving
-//!    kiki's own bookmarks forward to their finished tips, and deleting
-//!    trash entries past their day, which only the watcher does.
+//!    kiki's own bookmarks forward to their finished tips, and, in the
+//!    watcher only, base updates at an idle moment
+//!    ([`crate::update::due`]) and deleting trash entries past their day.
 //! 6. Start the watcher if it is missing ([`crate::watch::start_if_missing`]).
 //!    Only a command or a hook does this; the watcher is already running.
 //!
@@ -170,6 +171,18 @@ pub fn catch_up_only(
         report.warnings.push(format!(
             "operation {operation_id} is stuck: {message}; run `kk repair`"
         ));
+    }
+
+    // Only the watcher starts base updates for every thread: a command or
+    // hook that notices one leaves it to the watcher, and a hook runs its
+    // own thread's at a safe moment (`05-cascade.md#idle-agents`).
+    if matches!(scope, Scope::Watcher) {
+        match crate::update::due::run_all(cx, store) {
+            Ok(warnings) => report.warnings.extend(warnings),
+            Err(failure) => report
+                .warnings
+                .push(format!("could not run due updates: {}", failure.message)),
+        }
     }
 
     // The trash: keep and report entries that changed after they were

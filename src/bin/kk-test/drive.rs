@@ -12,6 +12,7 @@
 //! | `kk-test drive start <thread> [reason]` | `thread::launch::start_agent`        |
 //! | `kk-test drive start <thread> <reason> <account>` | `thread::launch::start_agent_as` |
 //! | `kk-test drive update <thread> <revset>` | `update::run`: a base update now |
+//! | `kk-test drive due <thread>` | `update::due::run`: the watcher's step for one thread |
 //!
 //! Each prints one JSON object, or a failure with `kk`'s exit codes.
 //! Move a test to the real command once it exists, and remove its line.
@@ -35,10 +36,11 @@ pub fn main(outside: Outside, args: &[String]) -> ExitCode {
         ["start", thread, reason] => start(&outside, thread, reason, None),
         ["start", thread, reason, account] => start(&outside, thread, reason, Some(account)),
         ["update", thread, to] => update(&outside, thread, to),
+        ["due", thread] => due(&outside, thread),
         _ => {
             eprintln!(
                 "kk-test drive: use `server`, `start <thread> [reason [account]]`, \
-                 or `update <thread> <revset>`"
+                 `update <thread> <revset>`, or `due <thread>`"
             );
             return ExitCode::from(2);
         }
@@ -81,6 +83,33 @@ fn update(outside: &Outside, thread: &str, to: &str) -> Result<Value, Failure> {
     let cwd = std::env::current_dir().unwrap_or_default();
     kiki::catchup::catch_up_only(&cx, &mut store, &kiki::catchup::Scope::Command { cwd })?;
     kiki::update::run(&cx, &mut store, thread, to)
+}
+
+/// One thread's due update, as the watcher runs it at each catch-up: only
+/// if the agent is idle or no harness runs, and the folder is quiet. It
+/// catches up first, like any command.
+fn due(outside: &Outside, thread: &str) -> Result<Value, Failure> {
+    let state_dir = config::state_dir()?;
+    let mut store = Store::open(&state_dir, outside.stops.as_ref())?;
+    let cx = Context::new(outside, state_dir);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    kiki::catchup::catch_up_only(&cx, &mut store, &kiki::catchup::Scope::Command { cwd })?;
+    let thread_id: String = store
+        .reader()
+        .query_row(
+            "SELECT thread_id FROM threads WHERE thread_id = ?1 OR slug = ?1
+             ORDER BY created_at DESC LIMIT 1",
+            [thread],
+            |row| row.get(0),
+        )
+        .map_err(|_| Failure::new(2, "no_thread", format!("there is no thread {thread}")))?;
+    Ok(
+        match kiki::update::due::run(&cx, &mut store, &thread_id, None)? {
+            kiki::update::due::Due::Nothing => json!({ "state": "nothing" }),
+            kiki::update::due::Due::Waits(why) => json!({ "state": "waits", "why": why }),
+            kiki::update::due::Due::Ran(answer) => answer,
+        },
+    )
 }
 
 fn start(

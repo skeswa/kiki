@@ -681,12 +681,13 @@ fn hook_steps(
     let here = std::env::current_dir()
         .map_err(|error| Failure::failed("no_cwd", format!("no current folder: {error}")))?;
     let _newest = catchup::newest_operation(&here);
-    let output = match event {
-        Some(event) => {
-            crate::thread::hooks::record(outside, &state_dir, &mut store, event, read_hook_input)?
-        }
+    let recorded = match event {
+        Some(event) => crate::thread::hooks::record(&cx, &mut store, event, read_hook_input)?,
         None => Default::default(),
     };
+    // At a safe moment, catch-up may also finish this thread's update that
+    // a crash cut short.
+    cx.set_moment(recorded.moment);
     // A hook of one of kiki's agents then catches up for its own thread:
     // that thread's jj facts, processes, and interrupted work
     // (`docs/reference/book/13-architecture/op-log-watcher.md#what-catch-up-does`).
@@ -702,6 +703,7 @@ fn hook_steps(
     {
         let _ = catchup::catch_up_only(&cx, &mut store, &catchup::Scope::Hook { thread_id });
     }
+    let output = crate::thread::hooks::update_now(&cx, &mut store, recorded);
     // A hook starts a missing watcher too (catch-up's last step).
     crate::watch::start_if_missing(&cx);
     Ok(output)

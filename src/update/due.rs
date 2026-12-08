@@ -1,0 +1,264 @@
+//! Starting the updates that are due, each at a safe moment. See
+//! `docs/reference/book/05-cascade.md#safe-moments`.
+//!
+//! Catch-up writes a `waiting` row when a thread's base changes
+//! ([`crate::catchup::behind`]). This module runs that row, or finishes an
+//! update a crash cut short, once [`super::moment`] says the thread's
+//! files may change. Who calls it:
+//!
+//! | Caller                       | Moment                     | Threads          |
+//! | ---------------------------- | -------------------------- | ---------------- |
+//! | A hook at `PostToolBatch`    | 1, batch                   | its own          |
+//! | A hook at `Stop`             | 2, the end of a turn       | its own          |
+//! | The watcher                  | 3 or 4, idle or no harness | every thread     |
+//! | `kk sync`                    | 5                          | its own          |
+//!
+//! A command or hook that notices another thread's update leaves it to
+//! the watcher (`05-cascade.md#idle-agents`).
+
+use rusqlite::OptionalExtension;
+use serde_json::Value;
+
+use super::moment::{self, Moment, Verdict};
+use crate::config::TrunkUpdates;
+use crate::failure::Failure;
+use crate::operations::{self, Context, Within};
+use crate::store::Store;
+
+/// What [`run`] did.
+#[derive(Debug, Clone)]
+pub enum Due {
+    /// No update waits, and none was cut short.
+    Nothing,
+    /// One waits, for this reason.
+    Waits(String),
+    /// An update ran to its end: `done` or `recovery`. The value is the
+    /// update's row, as [`super::run`] answers.
+    Ran(Value),
+}
+
+/// Runs the thread's waiting update, or finishes one that a crash cut
+/// short, if `at` (or, without it, the records) makes this a safe moment.
+pub fn run(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    at: Option<Moment>,
+) -> Result<Due, Failure> {
+    let Some(thread) = read_thread(store, thread_id)? else {
+        return Ok(Due::Nothing);
+    };
+    if let Some(operation_id) = interrupted(store, thread_id)? {
+        return finish_interrupted(cx, store, &thread, &operation_id, at);
+    }
+    let Some(to) = waiting(store, thread_id)? else {
+        return Ok(Due::Nothing);
+    };
+    if let Some(why) = held_back(store, &thread, at)? {
+        return Ok(Due::Waits(why));
+    }
+    if let Verdict::Wait(why) = moment::check(cx, store, thread_id, at)? {
+        return Ok(Due::Waits(why));
+    }
+    // Under the lock, the moment must still be safe: a launch may have
+    // claimed the thread, or a prompt may have come in, since the look.
+    let recheck = |cx: &Context<'_>, store: &mut Store| -> Result<Option<String>, Failure> {
+        Ok(match moment::check(cx, store, thread_id, at)? {
+            Verdict::Safe(_) => None,
+            Verdict::Wait(why) => Some(why),
+        })
+    };
+    match super::run_checked(cx, store, thread_id, &to, Some(&recheck)) {
+        Ok(answer) => {
+            moment::forget_quiet(store, thread_id)?;
+            Ok(Due::Ran(answer))
+        }
+        Err(failure) if failure.code == 4 => Ok(Due::Waits(failure.message)),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// Runs every due update that the watcher may start, nearest trunk first,
+/// so a stack moves from the bottom up (`05-cascade.md#stacks`). Returns
+/// one warning for each update that failed.
+pub fn run_all(cx: &Context<'_>, store: &mut Store) -> Result<Vec<String>, Failure> {
+    let mut due: Vec<(usize, String, String)> = Vec::new();
+    {
+        let conn = store.reader();
+        let mut statement = conn
+            .prepare(
+                "SELECT DISTINCT t.thread_id, t.slug FROM threads t JOIN base_updates u
+                   USING (thread_id)
+                 WHERE u.state = 'waiting' AND t.lifecycle IN ('active','proposed')
+                 ORDER BY t.created_at, t.thread_id",
+            )
+            .map_err(db("list the waiting updates"))?;
+        let rows: Vec<(String, String)> = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(db("list the waiting updates"))?
+            .collect::<Result<_, _>>()
+            .map_err(db("list the waiting updates"))?;
+        for (thread_id, slug) in rows {
+            due.push((operations::depth(store, &thread_id)?, thread_id, slug));
+        }
+    }
+    due.sort();
+    let mut warnings = Vec::new();
+    for (_, thread_id, slug) in due {
+        if let Err(failure) = run(cx, store, &thread_id, None) {
+            warnings.push(format!("could not update {slug}: {}", failure.message));
+        }
+    }
+    Ok(warnings)
+}
+
+/// The thread as this module needs it.
+struct Thread {
+    thread_id: String,
+    slug: String,
+    root: std::path::PathBuf,
+    on_trunk: bool,
+    pinned: bool,
+    diverged: Option<String>,
+}
+
+fn read_thread(store: &Store, thread_id: &str) -> Result<Option<Thread>, Failure> {
+    store
+        .reader()
+        .query_row(
+            "SELECT t.thread_id, t.slug, r.root_path, t.parent_id IS NULL, t.pinned, t.diverged
+             FROM threads t JOIN repos r USING (repo_id)
+             WHERE t.thread_id = ?1 AND t.lifecycle IN ('active','proposed')",
+            [thread_id],
+            |row| {
+                Ok(Thread {
+                    thread_id: row.get(0)?,
+                    slug: row.get(1)?,
+                    root: std::path::PathBuf::from(row.get::<_, String>(2)?),
+                    on_trunk: row.get(3)?,
+                    pinned: row.get(4)?,
+                    diverged: row.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(db("read the thread"))
+}
+
+/// Why a waiting update cannot run at all now, whatever the moment.
+fn held_back(
+    store: &Store,
+    thread: &Thread,
+    at: Option<Moment>,
+) -> Result<Option<String>, Failure> {
+    if let Some(why) = &thread.diverged {
+        return Ok(Some(format!("{} is diverged ({why})", thread.slug)));
+    }
+    let open: Option<String> = store
+        .reader()
+        .query_row(
+            "SELECT state FROM base_updates
+             WHERE thread_id = ?1 AND state IN ('updating','recovery')",
+            [&thread.thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("look for an open update"))?;
+    if let Some(state) = open {
+        return Ok(Some(format!("{} has an update in {state}", thread.slug)));
+    }
+    if thread.on_trunk {
+        // A pinned thread gets no trunk updates. Trunk changes rarely
+        // concern the work, so a busy agent is not disturbed for them
+        // between batches unless the owner asks (`05-cascade.md#trunk`).
+        if thread.pinned {
+            return Ok(Some(format!("{} is pinned", thread.slug)));
+        }
+        if at == Some(Moment::Batch) && moment::settings(&thread.root).trunk == TrunkUpdates::Idle {
+            return Ok(Some(
+                "a trunk update waits for the end of the turn ([update] trunk = \"idle\")"
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(None)
+}
+
+/// The commit the thread's waiting update goes to.
+fn waiting(store: &Store, thread_id: &str) -> Result<Option<String>, Failure> {
+    store
+        .reader()
+        .query_row(
+            "SELECT to_commit FROM base_updates WHERE thread_id = ?1 AND state = 'waiting'",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read the waiting update"))
+}
+
+/// Whether a crash cut an update of this thread short.
+pub fn cut_short(store: &Store, thread_id: &str) -> Result<bool, Failure> {
+    Ok(interrupted(store, thread_id)?.is_some())
+}
+
+/// An update of this thread that a crash cut short.
+fn interrupted(store: &Store, thread_id: &str) -> Result<Option<String>, Failure> {
+    store
+        .reader()
+        .query_row(
+            "SELECT operation_id FROM operations
+             WHERE thread_id = ?1 AND kind = 'update' AND state IN ('running','undoing')",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("look for a cut-short update"))
+}
+
+/// Finishes a cut-short update at this moment, through the same catch-up
+/// path as any other caller, so there is one recovery path
+/// (`docs/reference/book/02-invariants.md#one-recovery-path`).
+fn finish_interrupted(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread: &Thread,
+    operation_id: &str,
+    at: Option<Moment>,
+) -> Result<Due, Failure> {
+    let before = cx.moment();
+    cx.set_moment(at.or(before));
+    let recovered = operations::recover(cx, store, &Within::Thread(thread.thread_id.clone()));
+    cx.set_moment(before);
+    let recovered = recovered?;
+    if let Some((_, message)) = recovered.failed.into_iter().next() {
+        return Ok(Due::Waits(message));
+    }
+    let state: String = store
+        .reader()
+        .query_row(
+            "SELECT state FROM operations WHERE operation_id = ?1",
+            [operation_id],
+            |row| row.get(0),
+        )
+        .map_err(db("read the update's state"))?;
+    match state.as_str() {
+        "done" => Ok(Due::Ran(super::answer(store, &thread.slug, operation_id)?)),
+        "undone" => Ok(Due::Waits(
+            "the update was cut short before anything moved, and waits again".to_string(),
+        )),
+        _ => Ok(Due::Waits(format!(
+            "an update of {} was cut short and waits for a safe moment",
+            thread.slug
+        ))),
+    }
+}
+
+fn db(step: &'static str) -> impl Fn(rusqlite::Error) -> Failure {
+    move |error| {
+        Failure::failed(
+            "database",
+            format!("the state database failed to {step}: {error}"),
+        )
+    }
+}

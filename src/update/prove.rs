@@ -189,6 +189,21 @@ impl Step for Prove {
             .filter(|(_, entry)| **entry == Entry::Conflict)
             .map(|(path, _)| path)
             .collect();
+        // The thread's own revisions below `@` that now hold a conflict,
+        // newest first, so the note can name where each fix belongs. A
+        // conflict only in `@` needs no squash (`05-cascade.md#conflicts`).
+        let conflicted_revisions = if conflicts.is_empty() {
+            Vec::new()
+        } else {
+            super::commits(
+                cx,
+                root,
+                &format!(
+                    "conflicts() & ({}..{}) ~ {}",
+                    plan.to_commit, final_commit, final_commit
+                ),
+            )?
+        };
         let copy = match prepared["copies"].as_array().map(Vec::as_slice) {
             Some([copy]) => copy.clone(),
             _ => Value::Null,
@@ -198,6 +213,7 @@ impl Step for Prove {
             "failures": failures,
             "changed": moved,
             "conflicts": conflicts,
+            "conflicted_revisions": conflicted_revisions,
             "skipped": skipped,
             "saved_commit": saved_commit,
             "copy": copy,

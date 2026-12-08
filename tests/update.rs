@@ -482,6 +482,11 @@ fn crash_at(w: &World, point: &str, after: &Folder) {
     assert_eq!(run.signal, Some(libc::SIGKILL), "{point}: {run:?}");
     std::fs::remove_file(w.home.layout().stop_at()).ok();
 
+    // Files move only at a safe moment, even after a crash. `tests` has no
+    // harness, so that is once its folder has stayed the same for the
+    // quiet period. The first look starts that period.
+    w.home.kk_in(&w.repo, &["ls"]).expect_ok();
+    w.home.advance_clock(Duration::from_secs(2));
     wait_for(
         &format!("{point}: the update to settle"),
         Duration::from_secs(10),
