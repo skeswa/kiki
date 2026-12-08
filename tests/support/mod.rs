@@ -904,6 +904,174 @@ impl Home {
     }
 }
 
+/// A stand-in for a running harness, for tests that send its hooks by
+/// hand with [`Home::agent_hook`]. Its session row is `running`, and its
+/// process is a real one, so catch-up sees a live agent.
+///
+/// The process is a small shell that waits on its input and starts
+/// nothing. [`LiveAgent::start_program`] makes it start one program below
+/// itself, as an agent's background command would; [`LiveAgent::end_program`]
+/// ends that program again. Dropping it ends everything.
+pub struct LiveAgent {
+    pub thread_id: String,
+    pub workspace: PathBuf,
+    /// The harness's own session id, which its hooks report.
+    pub session: String,
+    /// Kiki's row for this run.
+    pub session_id: String,
+    pub harness: String,
+    process: std::process::Child,
+}
+
+impl LiveAgent {
+    pub fn pid(&self) -> u32 {
+        self.process.id()
+    }
+
+    /// Makes the harness start one program below itself, a `sleep`, and
+    /// waits until the system lists it. Returns its process number.
+    pub fn start_program(&mut self) -> i32 {
+        use std::io::Write;
+        let stdin = self.process.stdin.as_mut().expect("the harness's input");
+        stdin.write_all(b"go\n").unwrap();
+        stdin.flush().unwrap();
+        let pid = self.pid() as i32;
+        wait_for("the harness's program", Duration::from_secs(10), || {
+            OsProcesses.descendants(pid).first().map(|child| child.pid)
+        })
+    }
+
+    /// Ends the program that [`LiveAgent::start_program`] started.
+    pub fn end_program(&mut self, child: i32) {
+        // SAFETY: this only sends a signal to the test's own program.
+        unsafe {
+            libc::kill(child, libc::SIGKILL);
+        }
+        let pid = self.pid() as i32;
+        wait_for(
+            "the harness's program to end",
+            Duration::from_secs(10),
+            || OsProcesses.descendants(pid).is_empty().then_some(()),
+        );
+    }
+}
+
+impl Drop for LiveAgent {
+    fn drop(&mut self) {
+        let pid = self.process.id() as i32;
+        for child in OsProcesses.descendants(pid) {
+            // SAFETY: these are the test's own programs.
+            unsafe {
+                libc::kill(child.pid, libc::SIGKILL);
+            }
+        }
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl Home {
+    /// Gives `thread` a live agent of `harness` (`claude-code` or
+    /// `codex`) that has just started: its session-start hook came, and
+    /// no prompt yet. It is faster than `kk-test drive start`, and the
+    /// test sends each hook itself.
+    pub fn live_agent(&self, thread: &Thread, harness: &str) -> LiveAgent {
+        // `read` is part of the shell, so it waits without starting any
+        // program. The first line starts one program; the second never
+        // comes, so the shell stays.
+        let process = Command::new("/bin/sh")
+            .args(["-c", "read first; /bin/sleep 600 & read second"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start a stand-in harness");
+        let pid = process.id();
+        let start_time = kiki::outside::fake::start_time_of(pid).expect("its start time");
+        let session_id = kiki::store::new_id();
+        let session = format!("harness-{}", &session_id[session_id.len() - 8..]);
+        let now = self.now_ms();
+        self.write_db(|tx| {
+            tx.execute(
+                "UPDATE threads SET harness = ?1 WHERE thread_id = ?2",
+                rusqlite::params![harness, thread.id],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO sessions (session_id, thread_id, attempt, reason, state, pid,
+                   start_time, harness_session_id, turn, background, last_hook, last_hook_at,
+                   deadline, created_at)
+                 VALUES (?1, ?2, 1, 'new', 'running', ?3, ?4, ?5, 'idle', 0, 'SessionStart',
+                   ?6, ?6, ?6)",
+                rusqlite::params![session_id, thread.id, pid, start_time, session, now],
+            )
+            .unwrap();
+        });
+        LiveAgent {
+            thread_id: thread.id.clone(),
+            workspace: thread.workspace.clone(),
+            session,
+            session_id,
+            harness: harness.to_string(),
+            process,
+        }
+    }
+
+    /// Sends one of `agent`'s hooks, `kk hook <event>`, as its harness
+    /// would: in its folder, with `KIKI_THREAD`, and with `fields` added to
+    /// the usual payload.
+    pub fn agent_hook(&self, agent: &LiveAgent, event: &str, fields: Value) -> Run {
+        self.hook(
+            &agent.workspace,
+            event,
+            &agent_payload(agent, event, fields),
+            &[("KIKI_THREAD", &agent.thread_id)],
+        )
+    }
+
+    /// [`Home::agent_hook`] in the background, for a hook that is expected
+    /// to wait.
+    pub fn agent_hook_in_background(
+        &self,
+        agent: &LiveAgent,
+        event: &str,
+        fields: Value,
+    ) -> Background {
+        use std::io::Write;
+        let mut command = self.command(KK_TEST);
+        command
+            .args(["hook", event])
+            .current_dir(&agent.workspace)
+            .env("KIKI_THREAD", &agent.thread_id)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().expect("start kk hook");
+        let input = agent_payload(agent, event, fields).to_string();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        Background {
+            child: Some(child),
+            what: format!("kk hook {event}"),
+        }
+    }
+}
+
+fn agent_payload(agent: &LiveAgent, event: &str, fields: Value) -> Value {
+    let mut payload = json!({
+        "session_id": agent.session,
+        "cwd": agent.workspace,
+        "hook_event_name": event,
+    });
+    if let Value::Object(fields) = fields {
+        for (key, value) in fields {
+            payload[key] = value;
+        }
+    }
+    payload
+}
+
 /// Any program a test started by hand. Dropping it kills the program, so
 /// a failed test leaves nothing running.
 pub struct Stray(pub std::process::Child);
