@@ -48,7 +48,7 @@ use crate::store::{Event, Store, new_id, record_event};
 use crate::update::moment::{self, Verdict};
 use crate::update::save::{copy_checked, copy_tree, list, private_folder, remove_folder};
 use crate::update::{
-    Entry, commit_of, commits, diff_paths, fileset, keep_folder_as_trash, read_json, tree,
+    Entry, commit_at, commit_of, commits, commits_at, diff_paths, fileset, keep_folder_as_trash, read_json, tree,
     write_json,
 };
 
@@ -74,24 +74,44 @@ pub(super) struct Recovery {
 /// Reads the recovery of `row`, or `None` if it is not in recovery or jj
 /// no longer lists its workspace. It only reads: jj runs with
 /// `--ignore-working-copy`, so looking changes nothing.
+///
+/// `listing` is true for `kk repair` with no thread, which only shows
+/// things. It then reads jj at the operation that catch-up saved, so it
+/// cannot join operation heads (`02-invariants.md#looking-changes-nothing`).
+/// A repair that applies a choice holds the locks, and reads jj as it is.
 pub(super) fn look(
     cx: &Context<'_>,
     conn: &Connection,
     row: &view::Row,
+    listing: bool,
 ) -> Result<Option<Recovery>, Failure> {
-    let found: Option<(String, Option<String>, String)> = conn
+    let found: Option<(String, Option<String>, String, String)> = conn
         .query_row(
-            "SELECT u.update_id, u.recovery_path, r.root_path
+            "SELECT u.update_id, u.recovery_path, r.root_path, r.repo_id
              FROM base_updates u JOIN threads t USING (thread_id) JOIN repos r USING (repo_id)
              WHERE u.thread_id = ?1 AND u.state = 'recovery'",
             [&row.thread_id],
-            |found| Ok((found.get(0)?, found.get(1)?, found.get(2)?)),
+            |found| Ok((found.get(0)?, found.get(1)?, found.get(2)?, found.get(3)?)),
         )
         .optional()
         .map_err(db("read the thread's update"))?;
-    let Some((update_id, Some(folder), root)) = found else {
+    let Some((update_id, Some(folder), root, repo_id)) = found else {
         return Ok(None);
     };
+    let op = if listing {
+        match crate::catchup::seen_with(conn, &repo_id)?.op_heads.as_slice() {
+            [op] => Some(op.clone()),
+            _ => {
+                return Err(Failure::outside(
+                    "several_heads",
+                    "jj has several operation heads right now; run kk repair again",
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    let op = op.as_deref();
     let (folder, root) = (PathBuf::from(folder), PathBuf::from(root));
     let proof = read_json(&folder.join("proof.json")).unwrap_or(Value::Null);
     let mut failed = BTreeSet::new();
@@ -105,19 +125,20 @@ pub(super) fn look(
         }
     }
     let at = format!("{}@", chain::quote(&row.workspace_name));
-    let Some((here, change)) = commit_of(cx, &root, &at)? else {
+    let Some((here, change)) = commit_at(cx, &root, op, &at)? else {
         return Ok(None);
     };
     let mut copies = BTreeSet::new();
     let prepared = read_json(&folder.join("prepared.json")).unwrap_or(Value::Null);
     for copy in list(&prepared["copies"]) {
-        if copy != here && visible(cx, &root, &copy)? {
+        if copy != here && visible_at(cx, &root, op, &copy)? {
             copies.insert(copy);
         }
     }
-    copies.extend(commits(
+    copies.extend(commits_at(
         cx,
         &root,
+        op,
         &format!("change_id({change}) ~ {here}"),
     )?);
     let copies: Vec<String> = copies.into_iter().collect();
@@ -247,7 +268,7 @@ pub(super) fn apply(
             "what kk repair showed is no longer true, so nothing was done",
         )
     };
-    let rec = look(cx, store.reader(), row)?.ok_or_else(changed)?;
+    let rec = look(cx, store.reader(), row, false)?.ok_or_else(changed)?;
     let target = target(&rec, name).ok_or_else(changed)?;
     if rec.key != shown.key {
         return Err(changed());
@@ -520,7 +541,7 @@ impl Step for StillTrue {
         let plan = Plan::of(op);
         let store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
         let row = view::row(store.reader(), &op.thread_id)?.ok_or_else(no_workspace)?;
-        let now = look(cx, store.reader(), &row)?;
+        let now = look(cx, store.reader(), &row, false)?;
         // The save's snapshot may give `@` a new commit, so the working
         // revision is matched by being `@`, and only the other copies by
         // their commits.
@@ -1087,9 +1108,19 @@ fn holds(
 
 /// Whether jj still shows `commit`: it exists and was not abandoned.
 fn visible(cx: &Context<'_>, root: &Path, commit: &str) -> Result<bool, Failure> {
-    let out = crate::update::read(
+    visible_at(cx, root, None, commit)
+}
+
+fn visible_at(
+    cx: &Context<'_>,
+    root: &Path,
+    op: Option<&str>,
+    commit: &str,
+) -> Result<bool, Failure> {
+    let out = crate::update::read_op(
         cx,
         root,
+        op,
         &[
             "log",
             "--no-graph",

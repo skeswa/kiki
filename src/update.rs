@@ -653,6 +653,26 @@ pub(crate) fn read(cx: &Context<'_>, root: &Path, args: &[&str]) -> Result<Strin
         .map_err(|error| error.into_failure("jj_failed"))
 }
 
+/// Like [`read`], but at operation `op` when one is given. A command that
+/// only shows things names the operation that catch-up saved. Without
+/// one, jj would join several operation heads as it loads the repo, and
+/// that join is a write (`02-invariants.md#looking-changes-nothing`).
+pub(crate) fn read_op(
+    cx: &Context<'_>,
+    root: &Path,
+    op: Option<&str>,
+    args: &[&str],
+) -> Result<String, Failure> {
+    let Some(op) = op else {
+        return read(cx, root, args);
+    };
+    cx.outside
+        .jj
+        .read_at(root, op, args)
+        .map(|out| out.stdout_text())
+        .map_err(|error| error.into_failure("jj_failed"))
+}
+
 /// Runs a jj command in `dir` that may save and write files there.
 pub(crate) fn write(
     cx: &Context<'_>,
@@ -673,9 +693,20 @@ pub(crate) fn commit_of(
     root: &Path,
     revset: &str,
 ) -> Result<Option<(String, String)>, Failure> {
-    let out = read(
+    commit_at(cx, root, None, revset)
+}
+
+/// [`commit_of`] at operation `op`, when one is given.
+pub(crate) fn commit_at(
+    cx: &Context<'_>,
+    root: &Path,
+    op: Option<&str>,
+    revset: &str,
+) -> Result<Option<(String, String)>, Failure> {
+    let out = read_op(
         cx,
         root,
+        op,
         &[
             "log",
             "--no-graph",
@@ -702,9 +733,20 @@ pub(crate) fn commit_of(
 
 /// The commits that `revset` names, newest first.
 pub(crate) fn commits(cx: &Context<'_>, root: &Path, revset: &str) -> Result<Vec<String>, Failure> {
-    let out = read(
+    commits_at(cx, root, None, revset)
+}
+
+/// [`commits`] at operation `op`, when one is given.
+pub(crate) fn commits_at(
+    cx: &Context<'_>,
+    root: &Path,
+    op: Option<&str>,
+    revset: &str,
+) -> Result<Vec<String>, Failure> {
+    let out = read_op(
         cx,
         root,
+        op,
         &[
             "log",
             "--no-graph",

@@ -288,7 +288,7 @@ pub fn problems(
         }
         if matches!(row.lifecycle.as_str(), "active" | "proposed")
             && present
-            && let Some(rec) = recovery::look(cx, conn, row)?
+            && let Some(rec) = recovery::look(cx, conn, row, true)?
         {
             found.push(recovery::problem(&rec, row));
         }

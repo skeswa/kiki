@@ -279,6 +279,41 @@ fn an_agent_may_restore_the_saved_files_in_a_new_revision_but_not_keep_a_copy() 
     );
 }
 
+/// Listing only shows things, so it reads jj at the operation that
+/// catch-up saved. A plain jj read would join a second operation head as
+/// it loads the repo, and that join is a write
+/// (`docs/reference/book/02-invariants.md#looking-changes-nothing`).
+#[test]
+fn listing_repairs_reads_jj_at_one_operation_and_joins_no_heads() {
+    let w = moved();
+    w.kk(&["ls"]).expect_ok();
+    let ops = w.home.jj(
+        &w.repo,
+        &["op", "log", "--no-graph", "-n2", "-T", r#"id ++ "\n""#],
+    );
+    let older = ops.lines().nth(1).unwrap();
+    // Right after catch-up, another jj writes from an older operation, so
+    // jj has two heads while kiki lists.
+    w.home.jj_fault(
+        "second-head",
+        json!({
+            "match": ["log"],
+            "action": "run",
+            "argv": [
+                w.home.layout().bin().join("jj"),
+                "-R", w.repo,
+                format!("--at-op={}", older.trim()),
+                "--ignore-working-copy",
+                "describe", "-m", "a second head",
+            ],
+        }),
+    );
+    let listed = w.kk(&["repair", "--json"]);
+    listed.expect_ok();
+    assert_eq!(listed.json()["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(w.home.op_heads(&w.repo).len(), 2);
+}
+
 #[test]
 fn the_owner_keeps_the_folder_as_it_is_and_the_saved_copy_stays_for_seven_days() {
     let w = moved();
