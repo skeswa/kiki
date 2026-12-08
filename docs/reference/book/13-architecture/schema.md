@@ -460,6 +460,24 @@ CREATE TABLE account_limits (
 
 One row is a [limit mark](harness-adapter.md#at-a-usage-limit): this Mac saw the [account](../appendix-a-glossary.md#account) reach its [usage limit](../appendix-a-glossary.md#ext-usage-limit) at `seen_at`. Kiki keeps new work away from it until `until`. A newer limit replaces the row, and a turn that ends well under the account deletes it. The table holds no login and nothing about one.
 
+### `repair_findings`
+
+```sql
+CREATE TABLE repair_findings (
+  thread_id  TEXT NOT NULL REFERENCES threads,
+  problem    TEXT NOT NULL CHECK (problem IN
+             ('workspace_unknown','terminal_missing','two_terminals')),
+  detail     TEXT NOT NULL,
+  found_at   INTEGER NOT NULL,
+  checked_at INTEGER NOT NULL,
+  PRIMARY KEY (thread_id, problem)
+) STRICT;
+```
+
+One row is a [repair](../03-threads.md#repair) problem that only [jj](../appendix-a-glossary.md#ext-jj) or [Rex](../appendix-a-glossary.md#rex) can show: jj lost the [workspace](../appendix-a-glossary.md#workspace), the terminal is missing, or there are two terminals. The [watcher](../appendix-a-glossary.md#watcher) runs these checks when it starts, on its timer, and after a Rex event. It saves each problem it finds. `found_at` is when a check first found it, and `checked_at` is the time of the newest check that still found it. A later check that no longer finds the problem deletes the row. A check that could not run keeps the row and its old time.
+
+[`kk ls`](../09-commands.md#kk-ls) and the [attention list](../10-interface/spec.md#attention-list) read this table and never ask jj or Rex themselves. With no watcher running, nothing new appears. [`kk repair`](../09-commands.md#kk-repair) still checks live.
+
 ## Rules the database enforces
 
 These hold even if kiki's own code has a bug:

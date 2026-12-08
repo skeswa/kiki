@@ -243,6 +243,8 @@ A hung agent shows `working`, because its [process](appendix-a-glossary.md#ext-p
 
 [Catch-up](appendix-a-glossary.md#catch-up) reads [jj](appendix-a-glossary.md#ext-jj) and [Rex](appendix-a-glossary.md#rex) first, so a thread whose agent crashed shows `◐ blocked` even if a window is still open. After Rex or the Mac restarts, agents show `· stopped`.
 
+Some [repair](03-threads.md#repair) problems need a slower question to jj or Rex: the terminal is missing, two terminals, or jj lost the [workspace](appendix-a-glossary.md#workspace). `kk ls` does not ask. It shows what the [watcher](appendix-a-glossary.md#watcher) last [saved](13-architecture/schema.md#tables), with the time of that check, such as `terminal missing, checked 14:02`. With `--json`, each thread has `repair_problems`, a list with `kind`, `what`, `found_at`, and `checked_at`.
+
 ```json
 {
   "repos": [

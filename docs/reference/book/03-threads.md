@@ -369,6 +369,8 @@ Applying a choice is a step-by-step operation in the [operations journal](append
 | Reopening failed and left edits                                                                         | Adopt the folder as `active`, or leave it                                                                                  |
 | Folder both in place and in trash                                                                       | Look at both, then pick one; the other stays in the trash                                                                  |
 
+Three problems need a question to [jj](appendix-a-glossary.md#ext-jj) or [Rex](appendix-a-glossary.md#rex): the workspace is missing in jj, the terminal is missing, and two terminals. The [watcher](appendix-a-glossary.md#watcher) asks on its timer and after each Rex event, and [saves what it finds](13-architecture/schema.md#tables) with the time of the check. [`kk ls`](09-commands.md#kk-ls) and the [attention list](10-interface/spec.md#attention-list) show those saved problems and that time, so they stay fast. With no watcher running, they show nothing new. `kk repair` asks jj and Rex again before it fixes anything.
+
 Making a missing folder again cannot bring back edits that jj had not yet snapshotted. Repair says so first. Once you fix a `diverged` chain in jj, the next [catch-up](appendix-a-glossary.md#catch-up) clears the condition. A crashed harness is not a repair: use `kk restart`.
 
 ## Workspaces are not a sandbox

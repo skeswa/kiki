@@ -39,6 +39,9 @@ pub(crate) struct Item {
     /// When the cause began, in milliseconds, from its newest event.
     /// `None` when no event records it.
     pub since: Option<i64>,
+    /// For a problem the watcher's deep repair checks saved: when the
+    /// newest check that still found it ran.
+    pub checked_at: Option<i64>,
 }
 
 impl Item {
@@ -51,6 +54,7 @@ impl Item {
             why: None,
             about: None,
             since: None,
+            checked_at: None,
         }
     }
 
@@ -63,6 +67,7 @@ impl Item {
             "why": self.why,
             "about": self.about,
             "since": self.since.map(utc_text),
+            "checked_at": self.checked_at.map(utc_text),
         })
     }
 }
@@ -70,7 +75,8 @@ impl Item {
 /// What waits for a person in one repo, newest first.
 ///
 /// `views` are the repo's open threads. Most problems come from
-/// `kk repair`'s list, so the two never disagree. The rest are states
+/// `kk repair`'s list, so the two never disagree. The problems that only
+/// jj or Rex can show come from the watcher's saved checks instead. The rest are states
 /// that repair does not fix: a blocked or crashed agent, a conflict, a
 /// failed check, and work that waits for approval.
 pub(crate) fn attention(
@@ -97,6 +103,7 @@ pub(crate) fn attention(
             why: None,
             about: None,
             since: None,
+            checked_at: None,
         };
         item.since = newest(conn, problem.kind, problem.thread_id.as_deref())?.map(|(at, _)| at);
         if problem.kind == "rex_restarted" {
@@ -104,6 +111,20 @@ pub(crate) fn attention(
             item.about = Some(format!("{stopped} stopped"));
         }
         items.push(item);
+    }
+    // What the watcher's deep repair checks found and saved, with the
+    // time of the check. Reading them asks neither jj nor Rex (D-0037).
+    for finding in crate::thread::repair::findings::saved(conn, &repo.repo_id)? {
+        let view = views
+            .iter()
+            .find(|view| view.row.thread_id == finding.thread_id);
+        items.push(Item {
+            detail: Some(finding.what),
+            since: Some(finding.found_at),
+            checked_at: Some(finding.checked_at),
+            thread_id: Some(finding.thread_id),
+            ..Item::new(finding.kind, view)
+        });
     }
     if let Some(low) = crate::cleanup::trash::disk_low_now(conn)? {
         let mut item = Item::new("trash_disk_low", None);

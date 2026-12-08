@@ -481,3 +481,128 @@ fn a_crash_while_adding_a_workspace_again_loses_no_edit() {
         }
     }
 }
+
+/// The problems of one thread in `kk ls --json`, as the watcher saved them.
+fn saved_problems(w: &World, slug: &str) -> Vec<serde_json::Value> {
+    let ls = w.kk(&["ls", "--json"]);
+    ls.expect_ok();
+    ls.json()["repos"][0]["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| thread["name"] == slug)
+        .unwrap_or_else(|| panic!("no {slug} in {}", ls.stdout))["repair_problems"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// Lets each burst of the watcher end until it sleeps on its timer, and
+/// returns when the timer rings.
+fn settle(w: &World, watcher: u32) -> i64 {
+    wait_for("the watcher to settle", SOON, || {
+        let wait = w
+            .home
+            .waits()
+            .into_iter()
+            .find(|wait| wait["pid"] == watcher)?;
+        let until = wait["until"].as_i64()?;
+        if wait["why"] == "idle" {
+            return Some(until);
+        }
+        w.home.set_clock(until.max(w.home.now_ms()));
+        None
+    })
+}
+
+#[test]
+fn the_watcher_saves_the_deep_checks_and_kk_ls_shows_them_with_their_time() {
+    let w = world();
+    w.new_thread("login");
+    let session = w.thread("login")["rex_session"].clone();
+    // Rex lost login's terminal, and jj forgot api's workspace.
+    w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET rex_session = 'session:999' WHERE slug = 'login'",
+            [],
+        )
+        .unwrap();
+    });
+    w.home.add_thread(&w.repo, &w.repo_id, "api");
+    w.home.jj(&w.repo, &["workspace", "forget", "app-kiki-api"]);
+
+    // With no watcher, `kk ls` shows nothing new, and it asks Rex nothing.
+    let asked = w.home.rex_requests().len();
+    assert_eq!(saved_problems(&w, "login"), Vec::<serde_json::Value>::new());
+    assert_eq!(saved_problems(&w, "api"), Vec::<serde_json::Value>::new());
+    assert_eq!(w.home.rex_requests().len(), asked);
+
+    // The watcher checks when it starts, and saves what it found.
+    let watcher = w.home.start_watcher();
+    let first = w.home.now_ms();
+    let login = saved_problems(&w, "login");
+    assert_eq!(login.len(), 1, "{login:?}");
+    assert_eq!(login[0]["kind"], "terminal_missing");
+    assert_eq!(
+        login[0]["checked_at"],
+        json!(kiki::outside::clock::utc_text(first))
+    );
+    let api = saved_problems(&w, "api");
+    assert_eq!(api[0]["kind"], "workspace_unknown", "{api:?}");
+
+    // The text and the attention list say so too, with the check's time.
+    let text = w.kk(&["ls"]);
+    let clock = kiki::outside::clock::local_clock_text(first);
+    assert!(
+        text.stdout
+            .contains(&format!("terminal missing, checked {clock}")),
+        "{}",
+        text.stdout
+    );
+    let status = w.kk(&["status", "--json"]);
+    status.expect_ok();
+    let attention = status.json()["attention"].clone();
+    let item = attention
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "terminal_missing")
+        .unwrap_or_else(|| panic!("{attention}"))
+        .clone();
+    assert_eq!(item["thread"], "login");
+    assert!(item["checked_at"].is_string(), "{item}");
+    let shown = w.home.kk_on_screen(&w.repo, "size 120 40\nsnap\nkey q\n");
+    shown.run.expect_ok();
+    assert!(
+        shown.screens[0].contains("terminal missing, checked 0s ago"),
+        "{}",
+        shown.screens[0]
+    );
+
+    // The terminal is back. The next check on the timer clears login's
+    // problem and checks api's again, at the new time.
+    w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET rex_session = ?1 WHERE slug = 'login'",
+            [session.as_str()],
+        )
+        .unwrap();
+    });
+    // Each round lets the watcher's wait end, burst or timer, until a
+    // check on the timer has run.
+    wait_for("the timer's check", SOON, || {
+        let until = settle(&w, watcher.id());
+        w.home.set_clock(until);
+        saved_problems(&w, "login").is_empty().then_some(())
+    });
+    let api = saved_problems(&w, "api");
+    assert_eq!(api[0]["kind"], "workspace_unknown");
+    assert_ne!(
+        api[0]["checked_at"],
+        json!(kiki::outside::clock::utc_text(first))
+    );
+    assert_eq!(
+        api[0]["found_at"],
+        json!(kiki::outside::clock::utc_text(first))
+    );
+}
