@@ -6,11 +6,13 @@
 //! update ([`crate::catchup::behind`]). `kk sync` then checks that this is
 //! a safe moment and asks the update module to run it.
 //!
-//! The update module, which saves, moves, and proves, is not built yet. So
-//! for now `kk sync` stops after the checks: it says which update waits and
-//! exits with code 4. When the update module exists, it replaces
-//! [`run_waiting`], and the two meet only in the `base_updates` table, as
-//! issue #38 asks. Folding helpers whose gates passed waits for it too.
+//! The update module, which saves, moves, and proves, now exists
+//! ([`crate::update::run`]). But nothing calls it at a safe moment yet, and
+//! `kk sync` is one of those moments. So for now `kk sync` stops after the
+//! checks: it says which update waits and exits with code 4. The safe-moment
+//! work should make [`run_waiting`] call the update module. The two meet
+//! only in the `base_updates` table, as issue #38 asks. Folding helpers
+//! whose gates passed waits for that work too.
 
 use std::path::Path;
 
@@ -112,7 +114,7 @@ pub fn sync(
     run_waiting(&row, base_name.as_deref(), &waiting)
 }
 
-/// Runs the waiting update. The update module is not built yet, so this
+/// Runs the waiting update. Until `kk sync` starts updates itself, this
 /// says what waits and refuses with code 4.
 fn run_waiting(
     row: &view::Row,

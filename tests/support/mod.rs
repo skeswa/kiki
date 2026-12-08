@@ -306,6 +306,31 @@ impl Home {
         run.stdout
     }
 
+    /// The commit id of `rev`, as jj in `dir` sees it.
+    pub fn commit(&self, dir: &Path, rev: &str) -> String {
+        self.jj(dir, &["log", "--no-graph", "-r", rev, "-T", "commit_id"])
+            .trim()
+            .to_string()
+    }
+
+    /// Writes `file` in the thread's folder and finishes the working
+    /// revision with `jj commit`, as an agent may do instead of `kk done`.
+    /// Returns the finished commit.
+    pub fn finish(&self, thread: &Thread, file: &str, title: &str) -> String {
+        std::fs::write(thread.workspace.join(file), format!("{title}\n")).unwrap();
+        self.jj(&thread.workspace, &["commit", "-m", title]);
+        self.commit(&thread.workspace, "@-")
+    }
+
+    /// The thread's rows in `base_updates`, oldest first, with only the
+    /// columns that say where it goes and how far it got.
+    pub fn base_updates(&self, thread_id: &str) -> Vec<Value> {
+        self.rows(&format!(
+            "SELECT shape, from_commit, to_commit, state FROM base_updates
+             WHERE thread_id = '{thread_id}' ORDER BY created_at"
+        ))
+    }
+
     /// Copies the prepared scratch repository into `<home>/<name>`, with a
     /// bare Git remote `origin` at `<home>/<name>-origin.git`.
     ///

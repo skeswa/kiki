@@ -21,21 +21,6 @@ fn setup() -> (Home, PathBuf, String) {
     (home, std::fs::canonicalize(repo).unwrap(), repo_id)
 }
 
-/// The commit id of `rev`, as jj in `dir` sees it.
-fn commit(home: &Home, dir: &Path, rev: &str) -> String {
-    home.jj(dir, &["log", "--no-graph", "-r", rev, "-T", "commit_id"])
-        .trim()
-        .to_string()
-}
-
-/// Writes `file` and finishes the working revision with `jj commit`, as an
-/// agent may do instead of `kk done`. Returns the finished commit.
-fn finish(home: &Home, thread: &Thread, file: &str, title: &str) -> String {
-    std::fs::write(thread.workspace.join(file), format!("{title}\n")).unwrap();
-    home.jj(&thread.workspace, &["commit", "-m", title]);
-    commit(home, &thread.workspace, "@-")
-}
-
 /// Where the bookmark `name` points, or `None` if it does not exist.
 fn bookmark(home: &Home, repo: &Path, name: &str) -> Option<String> {
     let out = home.jj(
@@ -88,7 +73,7 @@ fn a_commit_by_hand_finishes_a_revision_and_kiki_moves_its_bookmark_once() {
     let (home, repo, repo_id) = setup();
     let auth = home.add_thread(&repo, &repo_id, "auth");
     home.add_bookmark(&repo, &auth);
-    let login = finish(&home, &auth, "login.txt", "Add login");
+    let login = home.finish(&auth, "login.txt", "Add login");
 
     // Any command catches up: the revision is the finished tip, and kiki
     // moves its own bookmark onto it.
@@ -130,7 +115,7 @@ fn an_undescribed_revision_keeps_the_finished_tip_below_a_described_one() {
     // r1 has content but no description; r2 above it is described.
     std::fs::write(auth.workspace.join("limits.txt"), "limits\n").unwrap();
     home.jj(&auth.workspace, &["new"]);
-    finish(&home, &auth, "retry.txt", "Add retries");
+    home.finish(&auth, "retry.txt", "Add retries");
 
     let json = status(&home, &repo, "auth");
     assert_eq!(json["finished_tip"], base);
@@ -144,7 +129,7 @@ fn an_undescribed_revision_keeps_the_finished_tip_below_a_described_one() {
     let json = status(&home, &repo, "auth");
     assert_eq!(
         json["finished_tip"],
-        json!(commit(&home, &auth.workspace, "@-"))
+        json!(home.commit(&auth.workspace, "@-"))
     );
     assert_eq!(json["finished_revisions"], 2);
     assert_eq!(json["unfinished_files"], 0);
@@ -162,7 +147,7 @@ fn an_empty_described_revision_is_not_finished_and_blocks_nothing() {
     assert_eq!(json["finished_revisions"], 0);
 
     // A finished revision above it is the tip; the empty one is skipped.
-    let real = finish(&home, &auth, "real.txt", "Real work");
+    let real = home.finish(&auth, "real.txt", "Real work");
     let json = status(&home, &repo, "auth");
     assert_eq!(json["finished_tip"], json!(real));
     assert_eq!(json["finished_revisions"], 1);
@@ -201,13 +186,13 @@ fn a_merge_makes_the_thread_diverged_until_the_chain_is_straight_again() {
     home.jj(&repo, &["new", "main", "-m", "Side work"]);
     std::fs::write(repo.join("side.txt"), "side\n").unwrap();
     home.jj(&repo, &["new"]);
-    let side = commit(&home, &repo, "@-");
+    let side = home.commit(&repo, "@-");
     // The thread finishes work on a merge of its base and that revision.
-    let r1 = finish(&home, &auth, "a.txt", "Add a");
+    let r1 = home.finish(&auth, "a.txt", "Add a");
     home.jj(&auth.workspace, &["new", &r1, &side, "-m", "Merge side"]);
     std::fs::write(auth.workspace.join("m.txt"), "m\n").unwrap();
     home.jj(&auth.workspace, &["new"]);
-    let merge = commit(&home, &auth.workspace, "@-");
+    let merge = home.commit(&auth.workspace, "@-");
 
     let json = status(&home, &repo, "auth");
     assert!(
@@ -243,7 +228,7 @@ fn a_merge_makes_the_thread_diverged_until_the_chain_is_straight_again() {
     );
     assert_eq!(row(&home, &auth)["diverged"], Value::Null);
     assert_eq!(home.events_of("diverged_cleared").len(), 1);
-    let tip = commit(&home, &auth.workspace, "@-");
+    let tip = home.commit(&auth.workspace, "@-");
     assert_eq!(json["finished_tip"], json!(tip));
     assert_eq!(bookmark(&home, &repo, "auth"), Some(tip));
 }
@@ -268,8 +253,8 @@ fn another_threads_revision_diverges_only_the_thread_that_took_it() {
     let (home, repo, repo_id) = setup();
     let auth = home.add_thread(&repo, &repo_id, "auth");
     let docs = home.add_thread(&repo, &repo_id, "docs");
-    let a1 = finish(&home, &auth, "a.txt", "Add a");
-    let d1 = finish(&home, &docs, "d.txt", "Add d");
+    let a1 = home.finish(&auth, "a.txt", "Add a");
+    let d1 = home.finish(&docs, "d.txt", "Add d");
     home.kk_in(&repo, &["ls"]).expect_ok();
     // Someone moves docs' work onto auth's revision by hand.
     home.jj(&docs.workspace, &["rebase", "-s", &d1, "-d", &a1]);
@@ -299,7 +284,7 @@ fn another_threads_revision_diverges_only_the_thread_that_took_it() {
 fn a_change_with_two_visible_copies_is_diverged() {
     let (home, repo, repo_id) = setup();
     let auth = home.add_thread(&repo, &repo_id, "auth");
-    let a1 = finish(&home, &auth, "a.txt", "Add a");
+    let a1 = home.finish(&auth, "a.txt", "Add a");
     let op = home
         .jj(&repo, &["op", "log", "--no-graph", "-n1", "-T", "id"])
         .trim()
@@ -341,14 +326,14 @@ fn kiki_leaves_a_bookmark_that_someone_else_moved_and_says_so() {
         .as_str()
         .unwrap()
         .to_string();
-    finish(&home, &auth, "a.txt", "Add a");
+    home.finish(&auth, "a.txt", "Add a");
     home.kk_in(&repo, &["ls"]).expect_ok();
     // The owner moves the bookmark back to trunk.
     home.jj(
         &repo,
         &["bookmark", "set", "auth", "-r", "main", "--allow-backwards"],
     );
-    let a2 = finish(&home, &auth, "b.txt", "Add b");
+    let a2 = home.finish(&auth, "b.txt", "Add b");
 
     // Kiki leaves it there and says so. The thread still works.
     let json = status(&home, &repo, "auth");
@@ -384,7 +369,7 @@ fn kiki_leaves_a_bookmark_that_someone_else_moved_and_says_so() {
     home.kk_in(&repo, &["repair", "auth", "--choose", "put-back"])
         .expect_ok();
     assert_eq!(bookmark(&home, &repo, "auth"), Some(a2.clone()));
-    let a3 = finish(&home, &auth, "c.txt", "Add c");
+    let a3 = home.finish(&auth, "c.txt", "Add c");
     home.kk_in(&repo, &["ls"]).expect_ok();
     assert_eq!(bookmark(&home, &repo, "auth"), Some(a3));
 }
@@ -395,7 +380,7 @@ fn kiki_leaves_a_deleted_or_renamed_bookmark_and_the_thread_keeps_its_name() {
     let auth = home.add_thread(&repo, &repo_id, "auth");
     home.add_bookmark(&repo, &auth);
     home.jj(&repo, &["bookmark", "rename", "auth", "auth-v2"]);
-    let a1 = finish(&home, &auth, "a.txt", "Add a");
+    let a1 = home.finish(&auth, "a.txt", "Add a");
 
     let json = status(&home, &repo, "auth");
     assert_eq!(json["name"], "auth");
@@ -420,14 +405,14 @@ fn a_bookmark_that_jj_carries_through_a_rewrite_stays_kikis() {
     let (home, repo, repo_id) = setup();
     let auth = home.add_thread(&repo, &repo_id, "auth");
     home.add_bookmark(&repo, &auth);
-    finish(&home, &auth, "a.txt", "Add a");
+    home.finish(&auth, "a.txt", "Add a");
     home.kk_in(&repo, &["ls"]).expect_ok();
     // A new description rewrites the revision; jj carries the bookmark.
     home.jj(
         &auth.workspace,
         &["describe", "@-", "-m", "Add a, in better words"],
     );
-    let rewritten = commit(&home, &auth.workspace, "@-");
+    let rewritten = home.commit(&auth.workspace, "@-");
 
     let json = status(&home, &repo, "auth");
     assert_eq!(json["bookmark_state"]["state"], "kiki");
@@ -436,7 +421,7 @@ fn a_bookmark_that_jj_carries_through_a_rewrite_stays_kikis() {
     assert_eq!(home.events_of("revision_finished").len(), 1);
 
     // And kiki still moves it forward.
-    let a2 = finish(&home, &auth, "b.txt", "Add b");
+    let a2 = home.finish(&auth, "b.txt", "Add b");
     home.kk_in(&repo, &["ls"]).expect_ok();
     assert_eq!(bookmark(&home, &repo, "auth"), Some(a2));
 }
@@ -446,8 +431,8 @@ fn a_tip_above_the_working_revision_stays_until_it_is_abandoned() {
     let (home, repo, repo_id) = setup();
     let auth = home.add_thread(&repo, &repo_id, "auth");
     let base = row(&home, &auth)["synced_base"].clone();
-    let r1 = finish(&home, &auth, "a.txt", "Add a");
-    let r2 = finish(&home, &auth, "b.txt", "Add b");
+    let r1 = home.finish(&auth, "a.txt", "Add a");
+    let r2 = home.finish(&auth, "b.txt", "Add b");
     home.kk_in(&repo, &["ls"]).expect_ok();
     // The agent goes back to fix r1.
     home.jj(&auth.workspace, &["edit", &r1]);
@@ -477,7 +462,7 @@ fn crash_while_moving_the_bookmark(point: &str) {
     let (home, repo, repo_id) = setup();
     let auth = home.add_thread(&repo, &repo_id, "auth");
     home.add_bookmark(&repo, &auth);
-    let a1 = finish(&home, &auth, "a.txt", "Add a");
+    let a1 = home.finish(&auth, "a.txt", "Add a");
 
     home.stop_at(point);
     let killed = home.kk_in(&repo, &["ls"]);

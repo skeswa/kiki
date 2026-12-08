@@ -11,7 +11,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use support::{Home, Thread};
 
 /// A registered repo `app` with thread `auth` on trunk, which has its
@@ -23,12 +23,6 @@ fn setup() -> (Home, PathBuf, String, Thread) {
     let auth = home.add_thread(&repo, &repo_id, "auth");
     home.add_bookmark(&repo, &auth);
     (home, repo, repo_id, auth)
-}
-
-fn commit(home: &Home, dir: &Path, rev: &str) -> String {
-    home.jj(dir, &["log", "--no-graph", "-r", rev, "-T", "commit_id"])
-        .trim()
-        .to_string()
 }
 
 fn description(home: &Home, dir: &Path, rev: &str) -> String {
@@ -58,24 +52,16 @@ fn write(thread: &Thread, file: &str, text: &str) {
     std::fs::write(thread.workspace.join(file), text).unwrap();
 }
 
-fn updates(home: &Home, thread: &Thread) -> Vec<Value> {
-    home.rows(&format!(
-        "SELECT shape, from_commit, to_commit, state FROM base_updates
-         WHERE thread_id = '{}' ORDER BY created_at",
-        thread.id
-    ))
-}
-
 #[test]
 fn done_finishes_the_working_revision_moves_the_bookmark_and_names_the_child() {
     let (home, repo, repo_id, auth) = setup();
-    let trunk = commit(&home, &repo, "main");
+    let trunk = home.commit(&repo, "main");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
     write(&auth, "login.txt", "login\n");
 
     let run = home.kk_in(&auth.workspace, &["done", "-m", "Add login"]);
     run.expect_ok();
-    let finished = commit(&home, &auth.workspace, "@-");
+    let finished = home.commit(&auth.workspace, "@-");
     assert_eq!(description(&home, &auth.workspace, "@-"), "Add login");
     assert_eq!(
         run.stdout,
@@ -87,7 +73,7 @@ fn done_finishes_the_working_revision_moves_the_bookmark_and_names_the_child() {
     assert_eq!(bookmark(&home, &repo, "auth"), Some(finished.clone()));
     // The child is behind: one waiting move, from trunk to the new tip.
     assert_eq!(
-        updates(&home, &tests),
+        home.base_updates(&tests.id),
         [
             json!({ "shape": "move", "from_commit": trunk, "to_commit": finished, "state": "waiting" })
         ]
@@ -117,7 +103,7 @@ fn done_with_json_prints_the_thread_and_what_it_finished() {
     let run = home.kk_in(&auth.workspace, &["done", "-m", "Add login", "--json"]);
     run.expect_ok();
     let json = run.json();
-    let finished = commit(&home, &auth.workspace, "@-");
+    let finished = home.commit(&auth.workspace, "@-");
     assert_eq!(json["name"], "auth");
     assert_eq!(json["finished"]["commit"], json!(finished));
     assert_eq!(json["finished"]["title"], "Add login");
@@ -129,16 +115,16 @@ fn done_with_json_prints_the_thread_and_what_it_finished() {
 #[test]
 fn a_commit_by_hand_queues_the_same_update_at_the_next_catch_up() {
     let (home, repo, repo_id, auth) = setup();
-    let trunk = commit(&home, &repo, "main");
+    let trunk = home.commit(&repo, "main");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
     write(&auth, "login.txt", "login\n");
     home.jj(&auth.workspace, &["commit", "-m", "Add login"]);
-    let finished = commit(&home, &auth.workspace, "@-");
+    let finished = home.commit(&auth.workspace, "@-");
 
     home.kk_in(&repo, &["ls"]).expect_ok();
     assert_eq!(bookmark(&home, &repo, "auth"), Some(finished.clone()));
     assert_eq!(
-        updates(&home, &tests),
+        home.base_updates(&tests.id),
         [
             json!({ "shape": "move", "from_commit": trunk, "to_commit": finished, "state": "waiting" })
         ]
@@ -150,13 +136,13 @@ fn a_failing_done_check_prints_its_output_and_commits_nothing() {
     let (home, _repo, _, auth) = setup();
     home.write_config("[done]\ncheck = \"echo the tests failed; exit 3\"\n");
     write(&auth, "login.txt", "login\n");
-    let before = commit(&home, &auth.workspace, "@-");
+    let before = home.commit(&auth.workspace, "@-");
 
     let run = home.kk_in(&auth.workspace, &["done", "-m", "Add login"]);
     run.expect_code(1);
     assert!(run.stderr.contains("the tests failed"), "{}", run.stderr);
     assert!(run.stderr.contains("code 3"), "{}", run.stderr);
-    assert_eq!(commit(&home, &auth.workspace, "@-"), before);
+    assert_eq!(home.commit(&auth.workspace, "@-"), before);
     assert_eq!(description(&home, &auth.workspace, "@"), "");
 }
 
@@ -197,7 +183,7 @@ fn done_refuses_a_diverged_thread() {
     let (home, repo, _, auth) = setup();
     // A merge in the chain: `@` gets a second parent.
     home.jj(&repo, &["new", "root()", "-m", "side"]);
-    let side = commit(&home, &repo, "@");
+    let side = home.commit(&repo, "@");
     home.jj(&auth.workspace, &["new", "@", &side]);
     write(&auth, "login.txt", "login\n");
     let run = home.kk_in(&auth.workspace, &["done", "-m", "Add login", "--json"]);
@@ -207,21 +193,27 @@ fn done_refuses_a_diverged_thread() {
 
 #[test]
 fn done_refuses_a_thread_in_recovery() {
-    let (home, _repo, _, auth) = setup();
-    write(&auth, "login.txt", "login\n");
-    // Only a failed proof makes `recovery`, and updates are another
-    // module's; the row is what kk done reads.
-    let now = home.now_ms();
-    home.write_db(|tx| {
-        tx.execute(
-            "INSERT INTO base_updates (update_id, thread_id, shape, from_commit, to_commit,
-               state, created_at)
-             VALUES ('u1', ?1, 'move', 'a', 'b', 'recovery', ?2)",
-            rusqlite::params![auth.id, now],
-        )
-        .unwrap();
-    });
-    let run = home.kk_in(&auth.workspace, &["done", "-m", "Add login", "--json"]);
+    let (home, repo, repo_id, auth) = setup();
+    let trunk = home.commit(&repo, "main");
+    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
+    let a1 = home.finish(&auth, "a1.txt", "A1");
+    write(&tests, "login.txt", "login\n");
+    // A byte that changes while jj moves the files fails the update's
+    // proof, so the real update leaves `tests` in recovery.
+    home.jj_fault(
+        "flip",
+        json!({
+            "match": ["rebase"],
+            "action": "flip_byte",
+            "path": tests.workspace.join("login.txt"),
+            "offset": 0,
+        }),
+    );
+    let moved = home.drive(&["update", "tests", &a1]);
+    moved.expect_ok();
+    assert_eq!(moved.json()["state"], "recovery");
+
+    let run = home.kk_in(&tests.workspace, &["done", "-m", "Add login", "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "recovery");
 }
@@ -231,7 +223,7 @@ fn done_in_a_stale_workspace_refuses_and_names_kk_sync() {
     let (home, repo, _, auth) = setup();
     // Moving the thread's `@` from the main folder, onto a commit with
     // another file, leaves its files behind: the workspace is stale.
-    let head = commit(&home, &auth.workspace, "@");
+    let head = home.commit(&auth.workspace, "@");
     std::fs::write(repo.join("side.txt"), "side\n").unwrap();
     home.jj(&repo, &["commit", "-m", "side"]);
     home.jj(&repo, &["rebase", "-r", &head, "-d", "@-"]);
@@ -253,7 +245,7 @@ fn a_conflict_beneath_the_working_revision_needs_a_squash_first() {
     let (home, _repo, _, auth) = setup();
     write(&auth, "x.txt", "1\n");
     home.jj(&auth.workspace, &["commit", "-m", "r1"]);
-    let r1 = commit(&home, &auth.workspace, "@-");
+    let r1 = home.commit(&auth.workspace, "@-");
     write(&auth, "x.txt", "2\n");
     home.jj(&auth.workspace, &["commit", "-m", "r2"]);
     // Change r1 under r2, so r2 no longer applies cleanly.
@@ -363,7 +355,7 @@ fn an_agent_may_finish_only_its_own_thread() {
 #[test]
 fn a_crash_after_the_commit_is_finished_by_catch_up() {
     let (home, repo, repo_id, auth) = setup();
-    let trunk = commit(&home, &repo, "main");
+    let trunk = home.commit(&repo, "main");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
     write(&auth, "login.txt", "login\n");
     home.stop_at("done.commit:after");
@@ -372,13 +364,13 @@ fn a_crash_after_the_commit_is_finished_by_catch_up() {
     std::fs::remove_file(home.layout().stop_at()).ok();
 
     home.kk_in(&repo, &["ls"]).expect_ok();
-    let finished = commit(&home, &auth.workspace, "@-");
+    let finished = home.commit(&auth.workspace, "@-");
     assert_eq!(description(&home, &auth.workspace, "@-"), "Add login");
     assert_eq!(bookmark(&home, &repo, "auth"), Some(finished.clone()));
-    assert_eq!(updates(&home, &tests).len(), 1);
+    assert_eq!(home.base_updates(&tests.id).len(), 1);
     // Again: nothing changes.
     home.kk_in(&repo, &["ls"]).expect_ok();
-    assert_eq!(updates(&home, &tests).len(), 1);
+    assert_eq!(home.base_updates(&tests.id).len(), 1);
     assert_eq!(home.events_of("bookmark_moved").len(), 1);
 }
 
@@ -397,45 +389,48 @@ fn a_crash_before_the_commit_leaves_the_edit_for_another_run() {
     assert_eq!(description(&home, &auth.workspace, "@-"), "Add login");
 }
 
+/// `tests` on A1 in `auth`, moved by a real update onto A2, which changed
+/// `f.txt` from "one" to "two". Returns the home, `tests`, and the update.
+fn moved_by_an_update() -> (Home, Thread, String) {
+    let (home, repo, repo_id, auth) = setup();
+    write(&auth, "f.txt", "one\n");
+    home.jj(&auth.workspace, &["commit", "-m", "A1"]);
+    let a1 = home.commit(&auth.workspace, "@-");
+    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
+    write(&auth, "f.txt", "two\n");
+    home.jj(&auth.workspace, &["commit", "-m", "A2"]);
+    let a2 = home.commit(&auth.workspace, "@-");
+    let moved = home.drive(&["update", "tests", &a2]);
+    moved.expect_ok();
+    let moved = moved.json();
+    assert_eq!(moved["state"], "done", "{moved}");
+    assert!(
+        moved["changed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("f.txt")),
+        "{moved}"
+    );
+    let update_id = moved["update_id"].as_str().unwrap().to_string();
+    (home, tests, update_id)
+}
+
 /// Provisional rule for issue #3: a child's edit that puts back the old
 /// base's version of a file its last update brought is refused once.
 #[test]
 fn an_edit_that_undoes_the_last_update_is_refused_once() {
-    let (home, repo, repo_id, auth) = setup();
-    write(&auth, "f.txt", "one\n");
-    home.jj(&auth.workspace, &["commit", "-m", "A1"]);
-    let a1 = commit(&home, &auth.workspace, "@-");
-    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
-    write(&auth, "f.txt", "two\n");
-    home.jj(&auth.workspace, &["commit", "-m", "A2"]);
-    let a2 = commit(&home, &auth.workspace, "@-");
-    // What the update module leaves after a move: the child on A2, and a
-    // `done` row that names the files the move changed.
-    home.jj(&tests.workspace, &["rebase", "-b", "@", "-d", &a2]);
-    let change = home.jj(&repo, &["log", "--no-graph", "-r", &a2, "-T", "change_id"]);
-    let now = home.now_ms();
-    home.write_db(|tx| {
-        tx.execute(
-            "INSERT INTO base_updates (update_id, thread_id, shape, from_commit, to_commit,
-               state, changed_paths, ended_at, created_at)
-             VALUES ('u1', ?1, 'move', ?2, ?3, 'done', '[\"f.txt\"]', ?4, ?4)",
-            rusqlite::params![tests.id, a1, a2, now],
-        )
-        .unwrap();
-        tx.execute(
-            "UPDATE threads SET synced_base = ?1, base_change = ?2 WHERE thread_id = ?3",
-            rusqlite::params![a2, change.trim(), tests.id],
-        )
-        .unwrap();
-    });
+    let (home, tests, update_id) = moved_by_an_update();
     // An editor that still held the old file saves it again.
     write(&tests, "f.txt", "one\n");
 
     let run = home.kk_in(&tests.workspace, &["done", "-m", "Put it back", "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "undoes_update");
-    let notes = home.rows("SELECT kind, cause FROM notes WHERE cause = 'undo:u1'");
-    assert_eq!(notes, [json!({ "kind": "update", "cause": "undo:u1" })]);
+    let cause = format!("undo:{update_id}");
+    let notes = home.rows(&format!(
+        "SELECT kind, cause FROM notes WHERE cause = '{cause}'"
+    ));
+    assert_eq!(notes, [json!({ "kind": "update", "cause": cause })]);
     // Once is enough: the agent may mean it.
     home.kk_in(&tests.workspace, &["done", "-m", "Put it back"])
         .expect_ok();
@@ -444,21 +439,7 @@ fn an_edit_that_undoes_the_last_update_is_refused_once() {
 
 #[test]
 fn an_edit_that_changes_the_file_further_is_not_an_undo() {
-    let (home, repo, repo_id, auth) = setup();
-    write(&auth, "f.txt", "one\n");
-    home.jj(&auth.workspace, &["commit", "-m", "A1"]);
-    let a1 = commit(&home, &auth.workspace, "@-");
-    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
-    let now = home.now_ms();
-    home.write_db(|tx| {
-        tx.execute(
-            "INSERT INTO base_updates (update_id, thread_id, shape, from_commit, to_commit,
-               state, changed_paths, ended_at, created_at)
-             VALUES ('u1', ?1, 'move', ?2, ?2, 'done', '[\"f.txt\"]', ?3, ?3)",
-            rusqlite::params![tests.id, a1, now],
-        )
-        .unwrap();
-    });
+    let (home, tests, _) = moved_by_an_update();
     write(&tests, "f.txt", "three\n");
     home.kk_in(&tests.workspace, &["done", "-m", "Three"])
         .expect_ok();

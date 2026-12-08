@@ -24,31 +24,10 @@ fn setup() -> (Home, PathBuf, String, Thread) {
     (home, repo, repo_id, auth)
 }
 
-fn commit(home: &Home, dir: &Path, rev: &str) -> String {
-    home.jj(dir, &["log", "--no-graph", "-r", rev, "-T", "commit_id"])
-        .trim()
-        .to_string()
-}
-
-/// Writes `file` in the thread's folder and finishes it with `jj commit`.
-/// Returns the finished commit.
-fn finish(home: &Home, thread: &Thread, file: &str, title: &str) -> String {
-    std::fs::write(thread.workspace.join(file), format!("{title}\n")).unwrap();
-    home.jj(&thread.workspace, &["commit", "-m", title]);
-    commit(home, &thread.workspace, "@-")
-}
-
 fn thread_row(home: &Home, slug: &str) -> Value {
     home.rows(&format!("SELECT * FROM threads WHERE slug = '{slug}'"))
         .pop()
         .unwrap_or_else(|| panic!("no thread {slug}"))
-}
-
-fn updates(home: &Home, thread_id: &str) -> Vec<Value> {
-    home.rows(&format!(
-        "SELECT shape, from_commit, to_commit, state FROM base_updates
-         WHERE thread_id = '{thread_id}' ORDER BY created_at"
-    ))
 }
 
 fn waiting(shape: &str, from: &str, to: &str) -> Value {
@@ -73,7 +52,7 @@ fn conditions(json: &Value) -> Vec<String> {
 #[test]
 fn new_inside_a_thread_sits_on_its_finished_tip_without_its_unfinished_files() {
     let (home, repo, _, auth) = setup();
-    let a1 = finish(&home, &auth, "a1.txt", "A1");
+    let a1 = home.finish(&auth, "a1.txt", "A1");
     for file in ["x.txt", "y.txt", "z.txt"] {
         std::fs::write(auth.workspace.join(file), "unfinished\n").unwrap();
     }
@@ -97,7 +76,7 @@ fn new_inside_a_thread_sits_on_its_finished_tip_without_its_unfinished_files() {
     assert_eq!(row["synced_base"], json!(a1));
     assert_eq!(row["created_by"], Value::Null);
     let workspace = PathBuf::from(row["workspace_path"].as_str().unwrap());
-    assert_eq!(commit(&home, &workspace, "@-"), a1);
+    assert_eq!(home.commit(&workspace, "@-"), a1);
     assert!(workspace.join("a1.txt").is_file());
     assert!(!workspace.join("x.txt").exists());
 
@@ -195,14 +174,14 @@ fn an_agent_starts_a_helper_on_its_own_thread() {
 #[test]
 fn unfinished_edits_in_the_parent_start_no_update() {
     let (home, repo, repo_id, auth) = setup();
-    let trunk = commit(&home, &repo, "main");
+    let trunk = home.commit(&repo, "main");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
     std::fs::write(auth.workspace.join("x.txt"), "x\n").unwrap();
     home.jj(&auth.workspace, &["status"]);
     // A revision with no description is not finished either.
     home.jj(&auth.workspace, &["new"]);
     home.kk_in(&repo, &["ls"]).expect_ok();
-    assert!(updates(&home, &tests.id).is_empty());
+    assert!(home.base_updates(&tests.id).is_empty());
     assert_eq!(
         conditions(&status(&home, &repo, "tests")),
         Vec::<String>::new()
@@ -212,17 +191,17 @@ fn unfinished_edits_in_the_parent_start_no_update() {
 #[test]
 fn waiting_updates_merge_into_one_and_go_when_the_tip_goes_back() {
     let (home, repo, repo_id, auth) = setup();
-    let trunk = commit(&home, &repo, "main");
+    let trunk = home.commit(&repo, "main");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
 
-    let a1 = finish(&home, &auth, "a1.txt", "A1");
+    let a1 = home.finish(&auth, "a1.txt", "A1");
     home.kk_in(&repo, &["ls"]).expect_ok();
-    assert_eq!(updates(&home, &tests.id), [waiting("move", &trunk, &a1)]);
-    let a2 = finish(&home, &auth, "a2.txt", "A2");
-    let a3 = finish(&home, &auth, "a3.txt", "A3");
+    assert_eq!(home.base_updates(&tests.id), [waiting("move", &trunk, &a1)]);
+    let a2 = home.finish(&auth, "a2.txt", "A2");
+    let a3 = home.finish(&auth, "a3.txt", "A3");
     home.kk_in(&repo, &["ls"]).expect_ok();
     // One row, straight to A3.
-    assert_eq!(updates(&home, &tests.id), [waiting("move", &trunk, &a3)]);
+    assert_eq!(home.base_updates(&tests.id), [waiting("move", &trunk, &a3)]);
     assert_eq!(home.events_of("update_retargeted").len(), 1);
 
     // The parent abandons all three: the base is back where the child
@@ -230,16 +209,16 @@ fn waiting_updates_merge_into_one_and_go_when_the_tip_goes_back() {
     home.jj(&auth.workspace, &["abandon", &format!("{a1}::{a3}")]);
     let _ = a2;
     home.kk_in(&repo, &["ls"]).expect_ok();
-    assert!(updates(&home, &tests.id).is_empty());
+    assert!(home.base_updates(&tests.id).is_empty());
     assert_eq!(home.events_of("update_dropped").len(), 1);
 }
 
 #[test]
 fn a_started_update_keeps_its_target_and_a_second_one_waits() {
     let (home, repo, repo_id, auth) = setup();
-    let trunk = commit(&home, &repo, "main");
+    let trunk = home.commit(&repo, "main");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
-    let a1 = finish(&home, &auth, "a1.txt", "A1");
+    let a1 = home.finish(&auth, "a1.txt", "A1");
     home.kk_in(&repo, &["ls"]).expect_ok();
     // The update module takes the row over: it starts it.
     home.write_db(|tx| {
@@ -249,10 +228,10 @@ fn a_started_update_keeps_its_target_and_a_second_one_waits() {
         )
         .unwrap();
     });
-    let a2 = finish(&home, &auth, "a2.txt", "A2");
+    let a2 = home.finish(&auth, "a2.txt", "A2");
     home.kk_in(&repo, &["ls"]).expect_ok();
     assert_eq!(
-        updates(&home, &tests.id),
+        home.base_updates(&tests.id),
         [
             json!({ "shape": "move", "from_commit": trunk, "to_commit": a1, "state": "updating" }),
             waiting("move", &a1, &a2),
@@ -263,12 +242,12 @@ fn a_started_update_keeps_its_target_and_a_second_one_waits() {
 #[test]
 fn a_rewritten_base_waits_as_the_rewritten_shape() {
     let (home, repo, repo_id, auth) = setup();
-    let a1 = finish(&home, &auth, "a1.txt", "A1");
+    let a1 = home.finish(&auth, "a1.txt", "A1");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
     std::fs::write(tests.workspace.join("t.txt"), "t\n").unwrap();
     home.jj(&tests.workspace, &["commit", "-m", "T1"]);
     home.kk_in(&repo, &["ls"]).expect_ok();
-    assert!(updates(&home, &tests.id).is_empty());
+    assert!(home.base_updates(&tests.id).is_empty());
 
     // The parent rewrites A1 beneath the child. jj rebuilds the child's
     // revisions, and its folder is now behind.
@@ -276,10 +255,10 @@ fn a_rewritten_base_waits_as_the_rewritten_shape() {
         &auth.workspace,
         &["describe", "-r", &a1, "-m", "A1, renamed"],
     );
-    let a1_new = commit(&home, &auth.workspace, "@-");
+    let a1_new = home.commit(&auth.workspace, "@-");
     home.kk_in(&repo, &["ls"]).expect_ok();
     assert_eq!(
-        updates(&home, &tests.id),
+        home.base_updates(&tests.id),
         [waiting("rewritten", &a1, &a1_new)]
     );
     let shown = status(&home, &repo, "tests");
@@ -290,7 +269,7 @@ fn a_rewritten_base_waits_as_the_rewritten_shape() {
 #[test]
 fn sync_with_nothing_waiting_says_so() {
     let (home, repo, repo_id, auth) = setup();
-    let trunk = commit(&home, &repo, "main");
+    let trunk = home.commit(&repo, "main");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
     let run = home.kk_in(&tests.workspace, &["sync"]);
     run.expect_ok();
@@ -306,9 +285,9 @@ fn sync_with_nothing_waiting_says_so() {
 #[test]
 fn sync_names_the_waiting_update_it_cannot_run_yet() {
     let (home, repo, repo_id, auth) = setup();
-    let trunk = commit(&home, &repo, "main");
+    let trunk = home.commit(&repo, "main");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
-    let a1 = finish(&home, &auth, "a1.txt", "A1");
+    let a1 = home.finish(&auth, "a1.txt", "A1");
     let run = home.kk_in(&tests.workspace, &["sync", "--json"]);
     run.expect_code(4);
     let error = &run.json()["error"];
@@ -319,14 +298,14 @@ fn sync_names_the_waiting_update_it_cannot_run_yet() {
         "{message}"
     );
     // The update still waits, and no file moved.
-    assert_eq!(updates(&home, &tests.id), [waiting("move", &trunk, &a1)]);
+    assert_eq!(home.base_updates(&tests.id), [waiting("move", &trunk, &a1)]);
     assert!(!tests.workspace.join("a1.txt").exists());
 }
 
 #[test]
 fn sync_refuses_an_agent_with_background_work_and_another_thread() {
     let (home, repo, repo_id, auth) = setup();
-    let trunk = commit(&home, &repo, "main");
+    let trunk = home.commit(&repo, "main");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
     let as_tests = [("KIKI_THREAD", tests.id.as_str())];
     home.kk_env(&repo, &["sync", "auth", "--json"], &as_tests)
@@ -341,7 +320,7 @@ fn sync_refuses_an_agent_with_background_work_and_another_thread() {
         )
         .unwrap();
     });
-    finish(&home, &auth, "a1.txt", "A1");
+    home.finish(&auth, "a1.txt", "A1");
     let run = home.kk_env(&tests.workspace, &["sync", "--json"], &as_tests);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "background_work");
@@ -350,13 +329,13 @@ fn sync_refuses_an_agent_with_background_work_and_another_thread() {
 #[test]
 fn detach_puts_the_child_on_the_trunk_commit_beneath_and_keeps_its_revisions() {
     let (home, repo, repo_id, auth) = setup();
-    let trunk = commit(&home, &repo, "main");
-    let a1 = finish(&home, &auth, "a1.txt", "A1");
+    let trunk = home.commit(&repo, "main");
+    let a1 = home.finish(&auth, "a1.txt", "A1");
     let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
-    let u1 = finish(&home, &tests, "u1.txt", "U1");
-    let a2 = finish(&home, &auth, "a2.txt", "A2");
+    let u1 = home.finish(&tests, "u1.txt", "U1");
+    let a2 = home.finish(&auth, "a2.txt", "A2");
     home.kk_in(&repo, &["ls"]).expect_ok();
-    assert_eq!(updates(&home, &tests.id), [waiting("move", &a1, &a2)]);
+    assert_eq!(home.base_updates(&tests.id), [waiting("move", &a1, &a2)]);
     let history = |home: &Home| {
         home.jj(
             &tests.workspace,
@@ -386,7 +365,7 @@ fn detach_puts_the_child_on_the_trunk_commit_beneath_and_keeps_its_revisions() {
     assert_eq!(row["parent_id"], Value::Null);
     assert_eq!(row["detached_from"], json!(auth.id));
     assert_eq!(row["synced_base"], json!(trunk));
-    assert!(updates(&home, &tests.id).is_empty());
+    assert!(home.base_updates(&tests.id).is_empty());
     let shown = status(&home, &repo, "tests");
     assert_eq!(shown["parent"], Value::Null);
     assert_eq!(conditions(&shown), Vec::<String>::new());
@@ -395,16 +374,16 @@ fn detach_puts_the_child_on_the_trunk_commit_beneath_and_keeps_its_revisions() {
     // The parent is not diverged either, and a new finish there queues
     // nothing for the detached thread.
     assert!(!conditions(&status(&home, &repo, "auth")).contains(&"diverged".to_string()));
-    finish(&home, &auth, "a3.txt", "A3");
+    home.finish(&auth, "a3.txt", "A3");
     home.kk_in(&repo, &["ls"]).expect_ok();
-    assert!(updates(&home, &tests.id).is_empty());
+    assert!(home.base_updates(&tests.id).is_empty());
     assert_eq!(home.events_of("detached").len(), 1);
 }
 
 #[test]
 fn detach_refuses_a_root_thread_an_agent_and_a_thread_in_an_update() {
     let (home, repo, repo_id, auth) = setup();
-    let trunk = commit(&home, &repo, "main");
+    let trunk = home.commit(&repo, "main");
     let run = home.kk_in(&repo, &["detach", "auth", "--json"]);
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "on_trunk");
