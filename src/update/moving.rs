@@ -4,7 +4,7 @@
 //!
 //! jj does all of its writing in the copy, `move/`. Then each file that jj
 //! changed trades places with the thread's own, in one step for each file
-//! (provisional choice for issue #4). Nothing is written over: if another
+//! ("move by swapping", D-0031). Nothing is written over: if another
 //! program wrote to a file in the meantime, its bytes are now in `move/`,
 //! where the proof finds them.
 

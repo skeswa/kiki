@@ -32,11 +32,12 @@
 //!
 //! Steps 2 to 5 run jj in the copy, never in the thread's own folder. So a
 //! program that writes a file while jj works cannot lose bytes: its write
-//! lands in a file that kiki swaps out and can still see. This is the
-//! provisional answer to issue #4 ("move by swapping"), from
+//! lands in a file that kiki swaps out and can still see. The owner chose
+//! this "move by swapping" in D-0031, after
 //! `journal/investigations/2026/2026-11-30-cascade-probe.md`. When the disk
 //! cannot clone a folder, kiki falls back to the book's plan: copy what jj
-//! does not save, move in place, and prove.
+//! does not save, move in place, and prove. That is less safe, so the
+//! first fallback in a repo is a loud event, and `kk repo ls` shows it.
 //!
 //! Before step 2 begins, a crash undoes the update: it waits again and
 //! nothing moved. From step 2 on, kiki only goes forward, as the crash
@@ -135,6 +136,7 @@ impl OperationKind for Update {
             .unwrap_or(Value::Null);
         let proven = proof["proven"] == json!(true);
         let state = if proven { "done" } else { "recovery" };
+        let how = record_how_files_moved(tx, op, now)?;
         let changed = tx
             .execute(
                 "UPDATE base_updates SET state = ?1, saved_commit = ?2, recovery_path = ?3,
@@ -194,6 +196,8 @@ impl OperationKind for Update {
                     "changed": proof["changed"],
                     "conflicts": proof["conflicts"],
                     "skipped": proof["skipped"],
+                    "mode": how["mode"],
+                    "clone_ms": how["clone_ms"],
                 }),
             )?;
             // Conflicts are loud: the owner hears of them at once, even if
@@ -227,6 +231,8 @@ impl OperationKind for Update {
                     "update_id": plan.update_id,
                     "failures": proof["failures"],
                     "recovery_path": plan.recovery.to_string_lossy(),
+                    "mode": how["mode"],
+                    "clone_ms": how["clone_ms"],
                 }),
             )?;
             crate::note::store(
@@ -380,6 +386,71 @@ pub(crate) fn gives_way(
 /// while the thread lock was still held: milliseconds since 1970.
 pub fn prompt_in_key(thread_id: &str) -> String {
     format!("prompt_in.{thread_id}")
+}
+
+/// The `meta` key that says how the repo's last update moved files:
+/// `swap` or `in_place`. `kk repo ls` reads it.
+pub fn moves_key(repo_id: &str) -> String {
+    format!("moves.{repo_id}")
+}
+
+/// Reads how the `save` step moved files, `swap` or `in_place`, and how
+/// long it took to clone the thread's folder. It saves the way in `meta`
+/// for `kk repo ls`. The first time a repo falls back to moving in place,
+/// it records a loud `updates_in_place` event, because moving in place is
+/// less safe and the owner should know (D-0031). Returns
+/// `{"mode", "clone_ms"}` for the update's own event.
+pub(crate) fn record_how_files_moved(
+    tx: &Transaction<'_>,
+    op: &OperationRow,
+    now: i64,
+) -> Result<Value, Failure> {
+    let saved: Value = tx
+        .query_row(
+            "SELECT result FROM operation_steps WHERE operation_id = ?1 AND kind = 'save'",
+            [&op.operation_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(db("read the save"))?
+        .flatten()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null);
+    let Some(mode) = saved["mode"].as_str() else {
+        return Ok(json!({ "mode": null, "clone_ms": null }));
+    };
+    let key = moves_key(&op.repo_id);
+    let before: Option<String> = tx
+        .query_row("SELECT value FROM meta WHERE key = ?1", [&key], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(db("read how the repo moves files"))?;
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, mode],
+    )
+    .map_err(db("save how the repo moves files"))?;
+    if mode == "in_place" && before.as_deref() != Some("in_place") {
+        record_event(
+            tx,
+            &Event {
+                at: now,
+                repo_id: Some(&op.repo_id),
+                thread_id: Some(&op.thread_id),
+                actor: "kiki",
+                kind: "updates_in_place",
+                level: "loud",
+                detail: json!({
+                    "operation_id": op.operation_id,
+                    "why": "this disk cannot clone a folder, so updates move files \
+                            in the thread's own folder, which is less safe",
+                }),
+            },
+        )?;
+    }
+    Ok(json!({ "mode": mode, "clone_ms": saved["clone_ms"] }))
 }
 
 pub const GAVE_WAY: &str = "a prompt arrived before any file moved, so the update gave way";

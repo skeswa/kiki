@@ -146,13 +146,19 @@ pub(super) fn ls(outside: &Outside) -> Result<Output, Failure> {
         let trunk = catchup::seen(&started.store, &repo.repo_id)?.trunk;
         let open = open_threads(started.store.reader(), &repo.repo_id)?.len();
         let name = folder_name(&repo.root_path);
+        let in_place = moves_in_place(started.store.reader(), &repo.repo_id)?;
         lines.push(format!(
-            "{name}  {}  trunk {}  {}",
+            "{name}  {}  trunk {}  {}{}",
             tilde(&repo.root_path),
             trunk.as_deref().map_or("unknown", short),
             match open {
                 1 => "1 open thread".to_string(),
                 n => format!("{n} open threads"),
+            },
+            if in_place {
+                "\n  updates move files in place: this disk cannot clone, so they are less safe"
+            } else {
+                ""
             }
         ));
         listed.push(json!({
@@ -161,6 +167,7 @@ pub(super) fn ls(outside: &Outside) -> Result<Output, Failure> {
             "path": repo.root_path,
             "trunk": trunk,
             "open_threads": open,
+            "updates_in_place": in_place,
         }));
     }
     let text = if lines.is_empty() {
@@ -467,4 +474,19 @@ fn db(step: &'static str) -> impl Fn(rusqlite::Error) -> Failure {
             format!("the state database failed to {step}: {error}"),
         )
     }
+}
+
+/// Whether the repo's last update had to move files in place, because the
+/// disk could not clone the thread's folder (D-0031). Moving in place is
+/// less safe than swapping, so `kk repo ls` says so.
+fn moves_in_place(conn: &Connection, repo_id: &str) -> Result<bool, Failure> {
+    let mode: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [crate::update::moves_key(repo_id)],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read how the repo moves files"))?;
+    Ok(mode.as_deref() == Some("in_place"))
 }
