@@ -647,25 +647,36 @@ fn hook(outside: &Outside, event: Option<&str>) -> ExitCode {
     // A bug that panics must not print to the agent either. Rust would
     // print the panic message and end with code 101.
     std::panic::set_hook(Box::new(|_| {}));
-    let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        hook_steps(outside, event).ok()
-    }))
-    .ok()
-    .flatten()
-    .unwrap_or_default();
-    // Only the adapter's own answer may use another code, such as the 2
-    // that wakes an agent from `kk hook wait`.
-    let mut stdout = std::io::stdout().lock();
-    let _ = stdout.write_all(output.stdout.as_bytes());
-    let mut stderr = std::io::stderr().lock();
-    let _ = stderr.write_all(output.stderr.as_bytes());
-    ExitCode::from(u8::try_from(output.exit_code).unwrap_or(0))
+    let mut code = None;
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        hook_steps(outside, event, &mut |output| {
+            code = Some(print_hook(output))
+        })
+    }));
+    ExitCode::from(code.unwrap_or(0))
 }
 
+/// Prints a hook's answer and returns its exit code. Only the adapter's
+/// own answer may use a code other than 0, such as the 2 that wakes an
+/// agent from `kk hook wait`.
+fn print_hook(output: &crate::outside::harness::HookOutput) -> u8 {
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.write_all(output.stdout.as_bytes());
+    let _ = stdout.flush();
+    let mut stderr = std::io::stderr().lock();
+    let _ = stderr.write_all(output.stderr.as_bytes());
+    let _ = stderr.flush();
+    u8::try_from(output.exit_code).unwrap_or(0)
+}
+
+/// Runs the hook's steps, and calls `print` once with its answer. A note
+/// counts as given only after `print` returns, so a crash before then
+/// gives it again at the next chance (`docs/reference/book/05-cascade.md#notes`).
 fn hook_steps(
     outside: &Outside,
     event: Option<&str>,
-) -> Result<crate::outside::harness::HookOutput, Failure> {
+    print: &mut dyn FnMut(&crate::outside::harness::HookOutput),
+) -> Result<(), Failure> {
     // A mistake in the settings file stops commands, but a hook must still
     // record what happened, so it reads the file the forgiving way: a bad
     // value is left out and its default used.
@@ -673,7 +684,7 @@ fn hook_steps(
     // No file, an older file, or a newer one: the hook does not migrate.
     // The next command does that, as the schema chapter says.
     let Some(mut store) = Store::open_for_hook(&state_dir)? else {
-        return Ok(Default::default());
+        return Ok(());
     };
     let cx = Context::new(outside, state_dir.clone());
     // A harness runs its hooks in the agent's folder, so the repo is the
@@ -703,10 +714,12 @@ fn hook_steps(
     {
         let _ = catchup::catch_up_only(&cx, &mut store, &catchup::Scope::Hook { thread_id });
     }
-    let output = crate::thread::hooks::update_now(&cx, &mut store, recorded);
+    let answer = crate::thread::hooks::update_now(&cx, &mut store, recorded);
+    print(&answer.output);
+    crate::thread::hooks::printed(&cx, &mut store, &answer);
     // A hook starts a missing watcher too (catch-up's last step).
     crate::watch::start_if_missing(&cx);
-    Ok(output)
+    Ok(())
 }
 
 /// The event's details, which the harness writes to standard input. A

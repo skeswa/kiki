@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use support::{Home, LiveAgent, Thread, Watching, wait_for};
+use support::{Home, LiveAgent, Thread, Watching, context, wait_for};
 
 /// A repo `app` with `auth` on trunk, which finished A1, and its child
 /// `tests` on A1, which finished B1.
@@ -90,18 +90,6 @@ impl World {
         run.expect_ok();
         run.json()
     }
-}
-
-/// The text a hook added for the model, if any.
-fn context(run: &support::Run) -> Option<String> {
-    run.expect_ok();
-    if run.stdout.trim().is_empty() {
-        return None;
-    }
-    let out: Value = serde_json::from_str(&run.stdout).unwrap();
-    out["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .map(str::to_string)
 }
 
 /// Sends a prompt, and returns the text that its hook added: the notes

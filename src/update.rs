@@ -212,19 +212,14 @@ impl OperationKind for Update {
                     "recovery_path": plan.recovery.to_string_lossy(),
                 }),
             )?;
-            tx.execute(
-                "INSERT INTO notes (note_id, thread_id, kind, text, cause, created_at)
-                 VALUES (?1, ?2, 'recovery', ?3, ?4, ?5)
-                 ON CONFLICT (thread_id, kind, cause) DO NOTHING",
-                params![
-                    new_id(),
-                    op.thread_id,
-                    recovery_note(&plan, &proof),
-                    plan.update_id,
-                    now
-                ],
-            )
-            .map_err(db("store the recovery note"))?;
+            crate::note::store(
+                tx,
+                &op.thread_id,
+                "recovery",
+                &plan.update_id,
+                &recovery_note(&plan, &proof),
+                now,
+            )?;
         }
         Ok(())
     }
@@ -406,14 +401,22 @@ fn store_note(
         &list("conflicted_revisions"),
         &skipped,
     );
-    tx.execute(
-        "INSERT INTO notes (note_id, thread_id, kind, text, cause, created_at)
-         VALUES (?1, ?2, 'update', ?3, ?4, ?5)
-         ON CONFLICT (thread_id, kind, cause) DO NOTHING",
-        params![note_id, op.thread_id, text, plan.update_id, now],
-    )
-    .map_err(db("store the update's note"))?;
+    // A note with conflicts has its own kind, because only such a note may
+    // continue a turn at `Stop`, and its reason is the base commit: one
+    // note for each base that left conflicts
+    // (`docs/reference/book/13-architecture/schema.md#notes`).
+    let (kind, cause) = note_reason(plan, !conflicts.is_empty());
+    crate::note::store_with_id(tx, &note_id, &op.thread_id, kind, cause, &text, now)?;
     Ok(())
+}
+
+/// The kind and reason of an update's note.
+fn note_reason(plan: &Plan, conflicted: bool) -> (&'static str, &str) {
+    if conflicted {
+        ("conflict", plan.to_commit.as_str())
+    } else {
+        ("update", plan.update_id.as_str())
+    }
 }
 
 /// The most files a note names before it gives a count, so it stays
@@ -528,8 +531,18 @@ pub struct Plan {
 
 impl Plan {
     pub fn of(op: &OperationRow) -> Result<Plan, Failure> {
+        Plan::from_json(&op.plan)
+    }
+
+    /// The plan from an update operation's saved JSON, or `None` if it is
+    /// not one.
+    fn of_value(plan: &Value) -> Option<Plan> {
+        Plan::from_json(plan).ok()
+    }
+
+    fn from_json(plan: &Value) -> Result<Plan, Failure> {
         let text = |key: &str| -> Result<String, Failure> {
-            op.plan[key].as_str().map(str::to_string).ok_or_else(|| {
+            plan[key].as_str().map(str::to_string).ok_or_else(|| {
                 Failure::failed("bad_plan", format!("the update's plan has no {key}"))
             })
         };
@@ -542,7 +555,7 @@ impl Plan {
             to_commit: text("to_commit")?,
             to_change: text("to_change")?,
             base_change: text("base_change")?,
-            trash_days: op.plan["trash_days"].as_u64().unwrap_or(7) as u32,
+            trash_days: plan["trash_days"].as_u64().unwrap_or(7) as u32,
         })
     }
 
@@ -1055,10 +1068,21 @@ pub(crate) fn answer(store: &Store, slug: &str, operation_id: &str) -> Result<Va
         )
         .map_err(db("read the update"))?;
     let mut row = row;
+    let conflicted = row["conflicts"]
+        .as_array()
+        .is_some_and(|list| !list.is_empty());
+    let (kind, cause) = match Plan::of_value(&plan) {
+        Some(plan) => {
+            let (kind, cause) = note_reason(&plan, conflicted);
+            (kind, cause.to_string())
+        }
+        None => ("update", update_id.to_string()),
+    };
     let note: Option<(String, String)> = conn
         .query_row(
-            "SELECT note_id, text FROM notes WHERE kind = 'update' AND cause = ?1",
-            [update_id],
+            "SELECT n.note_id, n.text FROM notes n JOIN operations o ON o.thread_id = n.thread_id
+             WHERE o.operation_id = ?1 AND n.kind = ?2 AND n.cause = ?3",
+            params![operation_id, kind, cause],
             |found| Ok((found.get(0)?, found.get(1)?)),
         )
         .optional()

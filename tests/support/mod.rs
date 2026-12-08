@@ -984,7 +984,7 @@ impl Drop for LiveAgent {
 impl Home {
     /// Gives `thread` a live agent of `harness` (`claude-code` or
     /// `codex`) that has just started: its session-start hook came, and
-    /// no prompt yet. It is faster than `kk-test drive start`, and the
+    /// no prompt yet. A thread whose last run ended gets the next attempt. It is faster than `kk-test drive start`, and the
     /// test sends each hook itself.
     pub fn live_agent(&self, thread: &Thread, harness: &str) -> LiveAgent {
         // `read` is part of the shell, so it waits without starting any
@@ -1012,8 +1012,9 @@ impl Home {
                 "INSERT INTO sessions (session_id, thread_id, attempt, reason, state, pid,
                    start_time, harness_session_id, turn, background, last_hook, last_hook_at,
                    deadline, created_at)
-                 VALUES (?1, ?2, 1, 'new', 'running', ?3, ?4, ?5, 'idle', 0, 'SessionStart',
-                   ?6, ?6, ?6)",
+                 VALUES (?1, ?2,
+                   (SELECT COALESCE(MAX(attempt), 0) + 1 FROM sessions WHERE thread_id = ?2),
+                   'new', 'running', ?3, ?4, ?5, 'idle', 0, 'SessionStart', ?6, ?6, ?6)",
                 rusqlite::params![session_id, thread.id, pid, start_time, session, now],
             )
             .unwrap();
@@ -1081,6 +1082,21 @@ fn agent_payload(agent: &LiveAgent, event: &str, fields: Value) -> Value {
         }
     }
     payload
+}
+
+/// The text a hook added for the model, if any: Claude Code's
+/// `additionalContext`, or the reason of a `decision: "block"`, which
+/// Codex reads as a new prompt. Fails the test if the hook failed.
+pub fn context(run: &Run) -> Option<String> {
+    run.expect_ok();
+    if run.stdout.trim().is_empty() {
+        return None;
+    }
+    let out: Value = serde_json::from_str(&run.stdout).unwrap();
+    out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .or_else(|| out["reason"].as_str())
+        .map(str::to_string)
 }
 
 /// Any program a test started by hand. Dropping it kills the program, so
