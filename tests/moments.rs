@@ -1298,10 +1298,12 @@ fn two_commands_that_catch_up_together_make_one_update_and_one_note() {
     stop(&w.home, &agent, json!([])).expect_ok();
     let a2 = w.home.finish(&w.auth, "a2.txt", "A2");
 
+    // The first read of the first look: the graph of revisions, which
+    // also names trunk.
     w.home.jj_fault(
         "race",
         json!({
-            "match": ["trunk()"],
+            "match": ["log", "--no-graph", "--ignore-working-copy"],
             "action": "run",
             "argv": [support::KK_TEST, "sync", "tests"],
         }),

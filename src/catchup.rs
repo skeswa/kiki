@@ -505,32 +505,37 @@ fn look_at_repo(
         {
             return Ok(Look::Unchanged);
         }
-        let trunk = match read_trunk(cx, repo, &heads[0]) {
-            Ok(trunk) => trunk,
-            Err(problem) => {
-                // The operation may be gone because someone trimmed jj's
-                // operation log after kiki listed it. Then the heads have
-                // changed too, and kiki looks again.
-                if jj::list_op_heads(&repo.op_heads_path).is_ok_and(|now| now != heads) {
-                    continue;
-                }
-                return save_problem(cx, store, repo, &before, problem);
-            }
-        };
-        let mut chains = match crate::chain::read_repo(
+        let (mut chains, read_with_chains) = match crate::chain::read_repo_and_trunk(
             cx,
             store.reader(),
             &repo.root_path,
             &heads[0],
             &repo.repo_id,
         ) {
-            Ok(chains) => chains,
+            Ok(read) => read,
             Err(failure) => {
+                // The operation may be gone because someone trimmed jj's
+                // operation log after kiki listed it. Then the heads have
+                // changed too, and kiki looks again.
                 if jj::list_op_heads(&repo.op_heads_path).is_ok_and(|now| now != heads) {
                     continue;
                 }
                 return save_problem(cx, store, repo, &before, failure.message);
             }
+        };
+        // The graph read above names trunk too. A repo with no open thread
+        // reads no graph, so then trunk is read on its own.
+        let trunk = match read_with_chains {
+            Some(trunk) => Some(trunk),
+            None => match read_trunk(cx, repo, &heads[0]) {
+                Ok(trunk) => trunk,
+                Err(problem) => {
+                    if jj::list_op_heads(&repo.op_heads_path).is_ok_and(|now| now != heads) {
+                        continue;
+                    }
+                    return save_problem(cx, store, repo, &before, problem);
+                }
+            },
         };
         // Landing detection comes before any trunk update, so a thread
         // whose work trunk holds is not moved onto it. Its merge tests are

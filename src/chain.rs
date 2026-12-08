@@ -163,6 +163,8 @@ struct Node {
     hidden: bool,
     /// It is trunk or below trunk.
     in_trunk: bool,
+    /// It is the commit that `trunk()` names.
+    is_trunk: bool,
     parents: Vec<String>,
     workspaces: Vec<String>,
     /// Local bookmarks on it. A name that ends in `?` is in conflict.
@@ -174,7 +176,7 @@ struct Node {
 /// The fields of one commit line, joined with a tab. Lists are joined
 /// with the "unit separator" character, which no path or name holds.
 /// Trunk's files are skipped, because a trunk merge can touch thousands.
-const TEMPLATE: &str = r#"commit_id ++ "\t" ++ change_id ++ "\t" ++ empty ++ "\t" ++ conflict ++ "\t" ++ if(description, "1", "0") ++ "\t" ++ divergent ++ "\t" ++ hidden ++ "\t" ++ if(self.contained_in("::trunk()"), "1", "0") ++ "\t" ++ parents.map(|c| c.commit_id()).join(",") ++ "\t" ++ working_copies.map(|w| w.name()).join("\x1f") ++ "\t" ++ local_bookmarks.map(|b| b.name() ++ if(b.conflict(), "?", "")).join("\x1f") ++ "\t" ++ if(self.contained_in("::trunk()"), "", diff.files().map(|f| f.path()).join("\x1f")) ++ "\t" ++ description.first_line() ++ "\n""#;
+const TEMPLATE: &str = r#"commit_id ++ "\t" ++ change_id ++ "\t" ++ empty ++ "\t" ++ conflict ++ "\t" ++ if(description, "1", "0") ++ "\t" ++ divergent ++ "\t" ++ hidden ++ "\t" ++ if(self.contained_in("trunk()"), "2", if(self.contained_in("::trunk()"), "1", "0")) ++ "\t" ++ parents.map(|c| c.commit_id()).join(",") ++ "\t" ++ working_copies.map(|w| w.name()).join("\x1f") ++ "\t" ++ local_bookmarks.map(|b| b.name() ++ if(b.conflict(), "?", "")).join("\x1f") ++ "\t" ++ if(self.contained_in("::trunk()"), "", diff.files().map(|f| f.path()).join("\x1f")) ++ "\t" ++ description.first_line() ++ "\n""#;
 
 /// The thread rows a chain is read for: those with a workspace.
 const OPEN: &str = "'active','proposed','arrived','closing'";
@@ -188,12 +190,30 @@ pub fn read_repo(
     op: &str,
     repo_id: &str,
 ) -> Result<Chains, Failure> {
+    Ok(read_repo_and_trunk(cx, conn, root, op, repo_id)?.0)
+}
+
+/// [`read_repo`], and also the commit that `trunk()` names at `op`, read
+/// with the same jj command. The trunk commit is `None` when the repo has
+/// no open thread, because then no graph is read.
+pub fn read_repo_and_trunk(
+    cx: &Context<'_>,
+    conn: &Connection,
+    root: &Path,
+    op: &str,
+    repo_id: &str,
+) -> Result<(Chains, Option<String>), Failure> {
     let threads = known(conn, repo_id)?;
     if threads.is_empty() {
-        return Ok(Chains::new());
+        return Ok((Chains::new(), None));
     }
     let landings = landings(conn, repo_id)?;
     let graph = read_graph(cx, root, op, &threads, &landings)?;
+    let trunk_head = graph
+        .nodes
+        .iter()
+        .find(|(_, node)| node.is_trunk)
+        .map(|(commit, _)| commit.clone());
     let mut chains = work_out(&threads, &graph);
     if !landings.is_empty() {
         let trunk = graph.trunk();
@@ -217,7 +237,7 @@ pub fn read_repo(
             chain.landed_in = landed_in(&held, chain);
         }
     }
-    Ok(chains)
+    Ok((chains, trunk_head))
 }
 
 /// One revision that landed, and the trunk commit that holds it.
@@ -609,7 +629,8 @@ fn read_graph(
                 described: described == "1",
                 divergent: divergent == "true",
                 hidden: hidden == "true",
-                in_trunk: in_trunk == "1",
+                in_trunk: in_trunk != "0",
+                is_trunk: in_trunk == "2",
                 parents: list(parents, ','),
                 workspaces: list(workspaces, '\u{1f}'),
                 bookmarks: list(bookmarks, '\u{1f}'),
