@@ -496,10 +496,10 @@ fn a_renamed_bookmark_rex_label_or_folder_is_still_the_same_thread() {
     assert_eq!(status.json()["thread_id"], json!(thread_id));
     assert_eq!(status.json()["problems"][0]["kind"], "folder_missing");
     std::fs::rename(&moved, w.folder("login")).unwrap();
-    assert_eq!(
-        w.kk(&["status", "login", "--json"]).json()["problems"],
-        json!([])
-    );
+    // Only the renamed bookmark is left, which kiki shows and leaves alone.
+    let problems = w.kk(&["status", "login", "--json"]).json()["problems"].clone();
+    assert_eq!(problems.as_array().unwrap().len(), 1, "{problems}");
+    assert_eq!(problems[0]["kind"], "bookmark_moved");
 }
 
 /// "A tip that seems to go backward": after `jj edit` of an older

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::{Output, Started, begin, tilde};
 use crate::catchup::{self, Repo};
+use crate::chain::Bookmark;
 use crate::config::{Config, Settings};
 use crate::failure::Failure;
 use crate::operations::Context;
@@ -54,13 +55,13 @@ pub(crate) fn views(
     repo: &Repo,
     with_closed: bool,
 ) -> Result<Vec<View>, Failure> {
-    let op = catchup::seen_with(conn, &repo.repo_id)?
-        .op_heads
-        .first()
-        .cloned();
+    let mut chains = view::chains(cx, conn, &repo.root_path, &repo.repo_id);
     view::rows(conn, &repo.repo_id, with_closed)?
         .into_iter()
-        .map(|row| view::view(cx, conn, settings, &repo.root_path, op.as_deref(), row))
+        .map(|row| {
+            let chain = chains.remove(&row.thread_id);
+            view::view(cx, conn, settings, chain, row)
+        })
         .collect()
 }
 
@@ -201,6 +202,11 @@ fn details(cx: &Context<'_>, view: &View) -> Vec<String> {
             words.push(condition.to_string());
         }
     }
+    match view.chain.as_ref().map(|chain| &chain.bookmark) {
+        Some(Bookmark::Moved { .. }) => words.push("bookmark moved".to_string()),
+        Some(Bookmark::Gone) => words.push("bookmark gone".to_string()),
+        _ => {}
+    }
     if view.row.pinned {
         words.push("pinned".to_string());
     }
@@ -269,6 +275,15 @@ pub(crate) fn status(
     shape["messages_waiting"] = json!(messages_waiting);
     shape["last_message"] = json!(last_message);
     shape["arrival"] = Value::Null;
+    let bookmark = view.chain.as_ref().map(|chain| &chain.bookmark);
+    shape["bookmark_state"] = match bookmark {
+        Some(Bookmark::Ours { at }) => json!({ "state": "kiki", "at": [at] }),
+        Some(Bookmark::Moved { at }) => json!({ "state": "moved", "at": at }),
+        Some(Bookmark::Gone) => json!({ "state": "gone", "at": [] }),
+        Some(Bookmark::None) | None => Value::Null,
+    };
+    let tip_above = view.chain.as_ref().is_some_and(|chain| chain.tip_above);
+    shape["tip_above"] = json!(tip_above);
     shape["problems"] = json!(problems(&cx, &store, &repo, &row.thread_id)?);
     shape["events"] = json!(events);
 
@@ -302,7 +317,7 @@ pub(crate) fn status(
             "finished revisions"
         ),
         short(&view.finished_tip),
-        row.bookmark.as_deref().unwrap_or("none")
+        bookmark_words(row.bookmark.as_deref(), bookmark)
     );
     if view.unfinished_files > 0 {
         work.push_str(&format!(
@@ -311,6 +326,18 @@ pub(crate) fn status(
         ));
     }
     lines.push(work);
+    if tip_above {
+        lines.push(format!(
+            "  note      the finished tip {} is above @, as after jj edit of an older revision; \
+             kiki keeps it until it is abandoned",
+            short(&view.finished_tip)
+        ));
+    }
+    if let Some(chain) = &view.chain
+        && let Some(why) = &chain.diverged
+    {
+        lines.push(format!("  diverged  {why}; see kk repair {}", row.slug));
+    }
     if !row.unsaved.is_empty() {
         lines.push(format!("  unsaved   {}", row.unsaved.join(", ")));
     }
@@ -341,6 +368,28 @@ pub(crate) fn status(
         json: shape,
         text: lines.join("\n"),
     })
+}
+
+/// The bookmark, in words: its name, and what someone else did to it.
+/// Kiki leaves such a bookmark alone, so it only says so
+/// (`docs/reference/book/03-threads.md#the-bookmark`).
+fn bookmark_words(name: Option<&str>, bookmark: Option<&Bookmark>) -> String {
+    let Some(name) = name else {
+        return "none".to_string();
+    };
+    match bookmark {
+        Some(Bookmark::Moved { at }) => format!(
+            "{name} (moved by someone else, to {}; kiki leaves it there)",
+            at.iter()
+                .map(|c| short(c))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        ),
+        Some(Bookmark::Gone) => {
+            format!("{name} (deleted or renamed by someone else; kiki leaves it)")
+        }
+        _ => name.to_string(),
+    }
 }
 
 /// What `kk repair` would list for this thread
@@ -488,11 +537,8 @@ fn one_view(cx: &Context<'_>, conn: &Connection, thread_id: &str) -> Result<(Rep
         .find(|repo| repo.repo_id == row.repo_id)
         .ok_or_else(|| Failure::new(2, "no_repo", "the thread's repo is not registered"))?;
     let settings = Config::load()?.settings(Some(&repo.root_path));
-    let op = catchup::seen_with(conn, &repo.repo_id)?
-        .op_heads
-        .first()
-        .cloned();
-    let view = view::view(cx, conn, &settings, &repo.root_path, op.as_deref(), row)?;
+    let chain = view::chains(cx, conn, &repo.root_path, &repo.repo_id).remove(&row.thread_id);
+    let view = view::view(cx, conn, &settings, chain, row)?;
     Ok((repo, view))
 }
 

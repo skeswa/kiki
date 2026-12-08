@@ -5,15 +5,17 @@
 //!
 //! The steps, in order:
 //!
-//! 1. Read what changed in jj ([`look_at_repo`]).
+//! 1. Read what changed in jj ([`look_at_repo`]): trunk, and each
+//!    thread's chain, finished tip, and bookmark ([`crate::chain`]).
 //! 2. Look at processes, Rex terminals, and the trash. [`agents`] looks
 //!    at the Rex server, launch attempts, and harness processes.
 //!    [`crate::cleanup::trash::look`] looks at the trash and its disk.
 //! 3. Record what it saw, one event for each change, in one short
 //!    transaction.
 //! 4. Finish or undo interrupted work ([`crate::operations::recover`]).
-//! 5. Start work that is due, if this caller may. So far that is only
-//!    deleting trash entries past their day, which only the watcher does.
+//! 5. Start work that is due, if this caller may. So far that is moving
+//!    kiki's own bookmarks forward to their finished tips, and deleting
+//!    trash entries past their day, which only the watcher does.
 //! 6. Start the watcher if it is missing ([`crate::watch::start_if_missing`]).
 //!    Only a command or a hook does this; the watcher is already running.
 //!
@@ -103,8 +105,34 @@ pub fn catch_up_only(
     };
 
     for repo in &repos {
-        match look_at_repo(cx, store, repo)? {
-            Look::Unchanged | Look::Saved => {}
+        let mut look = look_at_repo(cx, store, repo)?;
+        if let Look::Saved(due) = &look
+            && !due.is_empty()
+        {
+            // Kiki's own bookmarks follow the finished tips. A hook moves
+            // only its own thread's. Each move is a new jj operation, so
+            // kiki then looks once more, to save the heads after it.
+            let mut moved = false;
+            for due in due {
+                if let Scope::Hook { thread_id } = scope
+                    && *thread_id != due.thread_id
+                {
+                    continue;
+                }
+                match crate::chain::move_bookmark(cx, store, repo, due) {
+                    Ok(done) => moved |= done,
+                    Err(failure) => report.warnings.push(format!(
+                        "could not move bookmark {}: {}",
+                        due.bookmark, failure.message
+                    )),
+                }
+            }
+            if moved {
+                look = look_at_repo(cx, store, repo)?;
+            }
+        }
+        match look {
+            Look::Unchanged | Look::Saved(_) => {}
             Look::Busy => report.warnings.push(format!(
                 "skipped {}: another kk holds its repo lock",
                 repo.root_path.display()
@@ -272,8 +300,8 @@ pub fn seen_with(conn: &rusqlite::Connection, repo_id: &str) -> Result<Seen, Fai
 enum Look {
     /// jj's heads are the ones kiki last saw, so no jj ran.
     Unchanged,
-    /// New facts were saved.
-    Saved,
+    /// New facts were saved. These bookmark moves are due.
+    Saved(Vec<crate::chain::Due>),
     /// Several heads needed joining, and the repo lock was busy.
     Busy,
     /// The repo could not be read. The reason is saved in `jj_seen`.
@@ -324,8 +352,36 @@ fn look_at_repo(cx: &Context<'_>, store: &mut Store, repo: &Repo) -> Result<Look
                 return save_problem(cx, store, repo, &before, problem);
             }
         };
-        if save(cx, store, repo, &before, &heads, trunk.as_deref(), None)? {
-            return Ok(Look::Saved);
+        let chains = match crate::chain::read_repo(
+            cx,
+            store.reader(),
+            &repo.root_path,
+            &heads[0],
+            &repo.repo_id,
+        ) {
+            Ok(chains) => chains,
+            Err(failure) => {
+                if jj::list_op_heads(&repo.op_heads_path).is_ok_and(|now| now != heads) {
+                    continue;
+                }
+                return save_problem(cx, store, repo, &before, failure.message);
+            }
+        };
+        // While a bookmark move is due, the old heads stay saved. So the
+        // next caller looks again, even if this one dies before the move or
+        // may not make it.
+        let due = due_moves(store, &chains)?;
+        let facts = Facts {
+            heads: if due.is_empty() {
+                &heads
+            } else {
+                &before.op_heads
+            },
+            trunk: trunk.as_deref(),
+            chains: Some(&chains),
+        };
+        if save(cx, store, repo, &before, &facts, None)? {
+            return Ok(Look::Saved(due));
         }
     }
     Ok(Look::GaveUp)
@@ -341,17 +397,48 @@ fn save_problem(
     if before.problem.as_deref() != Some(problem.as_str()) {
         // If another caller saved first, it saw the same folder, so its
         // word stands; either way the repo is reported as unreadable.
-        save(
-            cx,
-            store,
-            repo,
-            before,
-            &before.op_heads,
-            before.trunk.as_deref(),
-            Some(&problem),
-        )?;
+        let facts = Facts {
+            heads: &before.op_heads,
+            trunk: before.trunk.as_deref(),
+            chains: None,
+        };
+        save(cx, store, repo, before, &facts, Some(&problem))?;
     }
     Ok(Look::Unreadable(problem))
+}
+
+/// What one look at a repo's jj found.
+struct Facts<'a> {
+    heads: &'a [String],
+    trunk: Option<&'a str>,
+    /// Each thread's chain, or `None` when jj could not be read.
+    chains: Option<&'a crate::chain::Chains>,
+}
+
+/// The bookmark moves that the chains just saved make due.
+fn due_moves(
+    store: &Store,
+    chains: &crate::chain::Chains,
+) -> Result<Vec<crate::chain::Due>, Failure> {
+    let mut due = Vec::new();
+    for (thread_id, chain) in chains {
+        let row: Option<(String, Option<String>)> = store
+            .reader()
+            .query_row(
+                "SELECT lifecycle, bookmark FROM threads WHERE thread_id = ?1",
+                [thread_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db("read a thread"))?;
+        if let Some((lifecycle, bookmark)) = row
+            && lifecycle == "active"
+            && let Some(one) = crate::chain::due_move(thread_id, bookmark.as_deref(), chain)
+        {
+            due.push(one);
+        }
+    }
+    Ok(due)
 }
 
 /// Saves new facts, if `jj_seen.counter` is still the one in `before`,
@@ -362,13 +449,33 @@ fn save(
     store: &mut Store,
     repo: &Repo,
     before: &Seen,
-    heads: &[String],
-    trunk: Option<&str>,
+    facts: &Facts<'_>,
     problem: Option<&str>,
 ) -> Result<bool, Failure> {
     let now = cx.now();
-    let heads_json = json!(heads).to_string();
+    let heads_json = json!(facts.heads).to_string();
+    let trunk = facts.trunk;
     store.write(|tx| {
+        // Check the counter before writing anything, so a lost race
+        // leaves no thread row half saved.
+        let counter: Option<i64> = tx
+            .query_row(
+                "SELECT counter FROM jj_seen WHERE repo_id = ?1",
+                [&repo.repo_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db("read what kiki saw of jj"))?;
+        if counter != before.exists.then_some(before.counter) {
+            return Ok(false);
+        }
+        // If a thread row changed since the chains were read, nothing is
+        // saved, and the caller reads again.
+        if let Some(chains) = facts.chains
+            && !crate::chain::record(tx, &repo.repo_id, now, chains)?
+        {
+            return Ok(false);
+        }
         let changed = if before.exists {
             tx.execute(
                 "UPDATE jj_seen SET counter = counter + 1, op_heads = ?1, trunk = ?2, problem = ?3

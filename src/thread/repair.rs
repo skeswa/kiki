@@ -12,6 +12,7 @@
 //! | the workspace folder is missing  | `restore`, `recreate`, or `close`          |
 //! | a trash entry has a late edit    | `restore-beside` the workspace, or `leave` |
 //! | the chain is diverged            | the jj commands to straighten it           |
+//! | someone else moved the bookmark  | `put-back` on the finished tip, or `leave` |
 //! | the Rex server restarted         | `kk restart --all`                         |
 //! | two harness processes run        | `end-<attempt>` one of them, owner only    |
 //! | a harness outlived its server    | `end` it, owner only                       |
@@ -35,7 +36,7 @@ use serde_json::{Value, json};
 
 use super::{close, view};
 use crate::catchup::Repo;
-use crate::chain;
+use crate::chain::{self, Bookmark, Chain};
 use crate::cleanup::{self, Plan, restore, trash};
 use crate::config;
 use crate::failure::Failure;
@@ -343,6 +344,34 @@ pub fn problems(
         });
     }
 
+    // Bookmarks that someone else moved, renamed, or deleted. Kiki leaves
+    // them alone and says so (`03-threads.md#the-bookmark`).
+    for repo in repos {
+        let any: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM threads WHERE repo_id = ?1
+                   AND bookmark IS NOT NULL AND (?2 IS NULL OR thread_id = ?2)
+                   AND lifecycle IN ('active','proposed','arrived'))",
+                params![repo.repo_id, thread],
+                |row| row.get(0),
+            )
+            .map_err(db("look for bookmarks"))?;
+        if !any {
+            continue;
+        }
+        let chains = view::chains(cx, conn, &repo.root_path, &repo.repo_id);
+        let mut ids: Vec<&String> = chains.keys().collect();
+        ids.sort();
+        for thread_id in ids {
+            if thread.is_some_and(|id| id != thread_id) {
+                continue;
+            }
+            if let Some(problem) = bookmark_problem(store, thread_id, &chains[thread_id])? {
+                found.push(problem);
+            }
+        }
+    }
+
     // Harness processes: two for one thread, or one that outlived its Rex
     // server. Only the owner may end one.
     harness_problems(cx, store, &threads, &mut found)?;
@@ -506,6 +535,11 @@ pub fn apply(
         ("two_harnesses" | "agent_outlived_server", name) if name.starts_with("end") => {
             let session_id = session_for(&problem, name)?;
             end_one(cx, store, thread_id, &session_id, &problem.key, &actor)?
+        }
+        ("bookmark_moved", "put-back") => put_back(cx, store, thread_id, &problem.key, &actor)?,
+        ("bookmark_moved", "leave") => {
+            leave(cx, store, thread_id, &problem.key, &actor)?;
+            "left where it is".to_string()
         }
         ("trash_late_edit", "restore-beside") => {
             let entry_id = problem.key.trim_start_matches("late_edit:");
@@ -686,6 +720,131 @@ fn adopt(
     })
 }
 
+/// The key of a bookmark that someone else moved, or `None` if it is
+/// kiki's. It names where the bookmark is now, so a bookmark that was
+/// left and then moved again is listed again.
+fn bookmark_key(thread_id: &str, bookmark: &Bookmark) -> Option<String> {
+    let place = match bookmark {
+        Bookmark::Moved { at } => at.join(","),
+        Bookmark::Gone => "gone".to_string(),
+        Bookmark::None | Bookmark::Ours { .. } => return None,
+    };
+    Some(format!("bookmark:{thread_id}:{place}"))
+}
+
+fn bookmark_problem(
+    store: &Store,
+    thread_id: &str,
+    chain: &Chain,
+) -> Result<Option<Problem>, Failure> {
+    let Some(key) = bookmark_key(thread_id, &chain.bookmark) else {
+        return Ok(None);
+    };
+    if left(store, &key)? {
+        return Ok(None);
+    }
+    let row = row(store, thread_id)?;
+    let name = row.bookmark.clone().unwrap_or_default();
+    let what = match &chain.bookmark {
+        Bookmark::Moved { at } => format!(
+            "its bookmark {name} was moved by someone else, to {}",
+            at.iter()
+                .map(|commit| chain::short(commit))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        ),
+        _ => format!("its bookmark {name} was deleted or renamed by someone else"),
+    };
+    let target = chain.tip.clone().unwrap_or(row.synced_base.clone());
+    Ok(Some(Problem {
+        key,
+        kind: "bookmark_moved",
+        thread_id: Some(thread_id.to_string()),
+        thread_name: Some(row.slug.clone()),
+        what,
+        choices: vec![
+            Choice {
+                name: "put-back".to_string(),
+                text: format!(
+                    "put {name} back on the finished tip {}",
+                    chain::short(&target)
+                ),
+                owner_only: false,
+            },
+            Choice {
+                name: "leave".to_string(),
+                text: "leave it where it is; kiki will not move it".to_string(),
+                owner_only: false,
+            },
+        ],
+        advice: Vec::new(),
+    }))
+}
+
+/// Puts a thread's bookmark back on its finished tip, after checking under
+/// the locks that the problem shown is still the same. It moves only a
+/// pointer, so no file changes and nothing is discarded.
+fn put_back(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread_id: &str,
+    key: &str,
+    actor: &str,
+) -> Result<String, Failure> {
+    let row = row(store, thread_id)?;
+    let repo = close::repo_of(store, &row.repo_id)?;
+    let depth = operations::depth(store, thread_id)?;
+    let mut held = Held::new(&cx.locks);
+    close::lock_thread(&mut held, thread_id, depth)?;
+    match held.repo(&row.repo_id, operations::locks::COMMAND_WAIT) {
+        Ok(()) => {}
+        Err(operations::locks::Taken::Busy) => {
+            return Err(Failure::new(
+                6,
+                "lock_busy",
+                "another kk kept the repo busy for 30 seconds; try again",
+            ));
+        }
+        Err(operations::locks::Taken::Failed(failure)) => return Err(failure),
+    }
+    let heads = crate::outside::jj::list_op_heads(&repo.op_heads_path)
+        .map_err(|problem| Failure::outside("jj_unreadable", problem))?;
+    let [op] = heads.as_slice() else {
+        return Err(Failure::new(
+            6,
+            "several_heads",
+            "jj has several operation heads right now; try again",
+        ));
+    };
+    let chain = chain::read_thread(cx, store.reader(), &repo.root_path, op, thread_id)?;
+    let still = chain
+        .as_ref()
+        .and_then(|chain| bookmark_key(thread_id, &chain.bookmark));
+    let (Some(chain), Some(name)) = (chain, row.bookmark.as_deref()) else {
+        return Err(Failure::new(4, "changed", "the thread changed; look again"));
+    };
+    if still.as_deref() != Some(key) {
+        return Err(Failure::new(
+            4,
+            "changed",
+            "the bookmark changed; look again",
+        ));
+    }
+    let target = chain.tip.clone().unwrap_or(row.synced_base.clone());
+    chain::set_bookmark(cx, &repo.root_path, name, &target, true, &held.fds())?;
+    held.release_repo();
+    let now = cx.now();
+    store.write(|tx| {
+        tx.execute(
+            "UPDATE threads SET bookmark_commit = ?1 WHERE thread_id = ?2",
+            params![target, thread_id],
+        )
+        .map_err(db("save where the bookmark is"))?;
+        repair_event(tx, thread_id, key, "put-back", actor, now)
+    })?;
+    Ok(format!("{name} is back on {}", chain::short(&target)))
+}
+
 /// Stops listing a problem, and changes nothing else.
 fn leave(
     cx: &Context<'_>,
@@ -730,13 +889,8 @@ fn close_by_repair(
             .first()
             .cloned()
             .ok_or_else(|| Failure::new(4, "no_trunk", "kiki has not read this repo yet"))?;
-        let read = chain::read(
-            cx,
-            &repo.root_path,
-            &op,
-            &row.synced_base,
-            &row.workspace_name,
-        );
+        let read = chain::read_thread(cx, store.reader(), &repo.root_path, &op, thread_id)
+            .and_then(|chain| chain.ok_or_else(|| Failure::new(4, "changed", "jj lost it")));
         let (kept, unfinished, tip) = match read {
             Ok(chain) => (
                 chain

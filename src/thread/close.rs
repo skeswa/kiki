@@ -285,12 +285,15 @@ fn decide(
             ));
         };
         tip_not_below(cx, repo, op, row)?;
-        chain::read(
-            cx,
-            &repo.root_path,
-            op,
-            &row.synced_base,
-            &row.workspace_name,
+        chain::read_thread(cx, store.reader(), &repo.root_path, op, &row.thread_id)?.ok_or_else(
+            || {
+                Failure::new(
+                    4,
+                    "workspace_missing",
+                    format!("jj does not list the workspace of {}", row.slug),
+                )
+                .with_next(format!("kk repair {}", row.slug))
+            },
         )
     })();
     held.release_repo();

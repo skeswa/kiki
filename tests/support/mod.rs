@@ -612,6 +612,24 @@ impl Home {
         }
     }
 
+    /// Gives a thread made by [`Home::add_thread`] its bookmark, as
+    /// `kk new` does: one named like the thread, on trunk, and recorded as
+    /// where kiki put it.
+    pub fn add_bookmark(&self, repo: &Path, thread: &Thread) {
+        self.jj(repo, &["bookmark", "create", &thread.slug, "-r", "main"]);
+        let commit = self.jj(
+            repo,
+            &["log", "--no-graph", "-r", "main", "-T", "commit_id"],
+        );
+        self.write_db(|tx| {
+            tx.execute(
+                "UPDATE threads SET bookmark = ?1, bookmark_commit = ?2 WHERE thread_id = ?3",
+                rusqlite::params![thread.slug, commit.trim(), thread.id],
+            )
+            .unwrap();
+        });
+    }
+
     /// Saves a `prompt` note for a thread. The next new harness gets the
     /// oldest waiting one as its first prompt.
     pub fn add_prompt(&self, thread_id: &str, text: &str) {

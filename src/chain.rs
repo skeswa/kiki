@@ -1,23 +1,48 @@
-//! Finds a thread's owned chain and its finished tip, from jj's graph of
-//! revisions. See `docs/reference/book/03-threads.md#revisions`.
+//! Finds each thread's owned chain, its finished tip, whether it is
+//! diverged, and where its bookmark stands. See
+//! `docs/reference/book/03-threads.md#revisions`.
 //!
 //! The owned chain runs from just above the thread's base up to its
 //! working revision, `@`. Like a stack of plates, each revision sits on
-//! the one below. A finished revision has a description, has content, has
-//! no conflict, and sits below `@`. The finished tip is the newest finished
-//! revision with no unfinished one beneath it; with none, it is the base.
+//! the one below. A finished revision is below `@`, has a description,
+//! has content, and has no conflict. The finished tip is the newest
+//! finished revision with no unfinished one beneath it; with none, it is
+//! the base.
 //!
-//! This build reads the chain only to show it (`kk ls`, `kk status`, and
-//! `kk log`). It reads one exact jj operation and never saves files, so
-//! looking changes nothing (`docs/reference/book/02-invariants.md#looking-changes-nothing`).
-//! Following rewrites by change id, and a parent thread's chain, come with
-//! child threads in Stage 2.
+//! [`read_repo`] reads every open thread of a repo with one `jj log`, at
+//! one exact jj operation, and never saves files. So looking changes
+//! nothing (`docs/reference/book/02-invariants.md#looking-changes-nothing`).
+//! It then works out each chain from that graph of revisions.
+//!
+//! When kiki cannot read a chain safely, the thread is `diverged`, and
+//! kiki stops changing it (`02-invariants.md#kiki-never-guesses`):
+//!
+//! - a merge revision, which has two parents;
+//! - a second root: the chain no longer comes down to its base;
+//! - a revision that belongs to another thread;
+//! - a child sitting on a parent's revision that was never finished there;
+//! - a change id with two visible copies, after jj rewrote it twice.
+//!
+//! An update that leaves a second copy behind on purpose is the one case
+//! the cascade handles (`05-cascade.md#moving`). Updates are not built
+//! yet, so this module does not know that case.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::os::fd::RawFd;
 use std::path::Path;
 
+use rusqlite::{Connection, OptionalExtension, Transaction};
+use serde_json::json;
+
+use crate::catchup::Repo;
 use crate::failure::Failure;
 use crate::operations::Context;
+use crate::operations::locks::{CATCH_UP_WAIT, Held, Taken};
+use crate::outside::jj;
+use crate::store::{Event, Store, record_event};
+
+/// jj's root commit: the empty commit below every other one.
+pub const ROOT: &str = "0000000000000000000000000000000000000000";
 
 /// One revision of a chain, newest first in [`Chain::revisions`].
 #[derive(Debug, Clone)]
@@ -36,38 +61,269 @@ pub struct Revision {
     pub finished: bool,
 }
 
+/// Where a thread's bookmark stands, as jj shows it.
+///
+/// A bookmark is like a sticky note on a page: anyone can move it. So kiki
+/// moves only its own, and leaves one that someone else moved
+/// (`docs/reference/book/03-threads.md#the-bookmark`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bookmark {
+    /// The thread has no bookmark.
+    None,
+    /// Kiki's: where kiki last put it, where jj carried it when it rewrote
+    /// that revision, or already on the finished tip.
+    Ours { at: String },
+    /// Someone else moved it. With two places, jj holds it as a conflict.
+    Moved { at: Vec<String> },
+    /// Deleted or renamed.
+    Gone,
+}
+
 /// A thread's owned chain, read at one jj operation.
 #[derive(Debug, Clone)]
 pub struct Chain {
     /// From `@` down to just above the base.
     pub revisions: Vec<Revision>,
+    /// `@`'s commit and change id.
+    pub head: Option<(String, String)>,
     /// The finished tip's commit, or `None` when it is the base.
     pub tip: Option<String>,
+    /// The finished tip's change id, or `None` when it is the base.
+    pub tip_change: Option<String>,
+    /// The remembered tip is still in jj but not below `@`, as after
+    /// `jj edit` of an older revision. `tip` is then that remembered one.
+    pub tip_above: bool,
     /// How many finished revisions are at or below the tip.
     pub finished: usize,
     /// Files with content above the finished tip, `@` included.
     pub unfinished_files: BTreeSet<String>,
     /// Some revision of the chain has a conflict.
     pub conflicted: bool,
-    /// Why the chain cannot be read as one straight line, if it cannot:
-    /// a merge or a second root.
+    /// Why the chain cannot be read safely, if it cannot.
     pub diverged: Option<String>,
+    /// The commit that the lowest revision sits on.
+    pub sits_on: Option<String>,
+    pub bookmark: Bookmark,
+    /// The row's remembered tip and bookmark when this was read, so a
+    /// save can tell if the row changed since.
+    seen: (Option<String>, Option<String>, Option<String>),
 }
 
-/// The fields of one revision line, joined with a tab. The files are
-/// joined with the "unit separator" character, which no path holds.
-const TEMPLATE: &str = r#"commit_id ++ "\t" ++ change_id ++ "\t" ++ empty ++ "\t" ++ conflict ++ "\t" ++ if(description, "1", "0") ++ "\t" ++ parents.len() ++ "\t" ++ diff.files().map(|f| f.path()).join("\x1f") ++ "\t" ++ description.first_line() ++ "\n""#;
+/// Every chain of one repo, by thread id. A thread whose workspace jj does
+/// not list has none.
+pub type Chains = HashMap<String, Chain>;
 
-/// Reads the chain of the workspace named `workspace`, whose base is
-/// `base`, in the repo at `root`, as jj saw it at operation `op`.
-pub fn read(
+/// What kiki knows of a thread, from its row.
+#[derive(Debug, Clone)]
+struct Known {
+    thread_id: String,
+    slug: String,
+    parent_id: Option<String>,
+    workspace_name: String,
+    synced_base: String,
+    base_change: String,
+    tip_commit: Option<String>,
+    tip_change: Option<String>,
+    bookmark: Option<String>,
+    bookmark_commit: Option<String>,
+    detached_at_commit: Option<String>,
+}
+
+/// One commit of the graph that [`read_repo`] reads.
+#[derive(Debug, Clone)]
+struct Node {
+    change: String,
+    empty: bool,
+    conflict: bool,
+    described: bool,
+    /// Its change id has more than one visible commit.
+    divergent: bool,
+    hidden: bool,
+    /// It is trunk or below trunk.
+    in_trunk: bool,
+    parents: Vec<String>,
+    workspaces: Vec<String>,
+    /// Local bookmarks on it. A name that ends in `?` is in conflict.
+    bookmarks: Vec<String>,
+    files: Vec<String>,
+    title: String,
+}
+
+/// The fields of one commit line, joined with a tab. Lists are joined
+/// with the "unit separator" character, which no path or name holds.
+/// Trunk's files are skipped, because a trunk merge can touch thousands.
+const TEMPLATE: &str = r#"commit_id ++ "\t" ++ change_id ++ "\t" ++ empty ++ "\t" ++ conflict ++ "\t" ++ if(description, "1", "0") ++ "\t" ++ divergent ++ "\t" ++ hidden ++ "\t" ++ if(self.contained_in("::trunk()"), "1", "0") ++ "\t" ++ parents.map(|c| c.commit_id()).join(",") ++ "\t" ++ working_copies.map(|w| w.name()).join("\x1f") ++ "\t" ++ local_bookmarks.map(|b| b.name() ++ if(b.conflict(), "?", "")).join("\x1f") ++ "\t" ++ if(self.contained_in("::trunk()"), "", diff.files().map(|f| f.path()).join("\x1f")) ++ "\t" ++ description.first_line() ++ "\n""#;
+
+/// The thread rows a chain is read for: those with a workspace.
+const OPEN: &str = "'active','proposed','arrived','closing'";
+
+/// Reads the chain of every open thread of the repo `repo_id`, whose main
+/// folder is `root`, as jj saw it at operation `op`.
+pub fn read_repo(
+    cx: &Context<'_>,
+    conn: &Connection,
+    root: &Path,
+    op: &str,
+    repo_id: &str,
+) -> Result<Chains, Failure> {
+    let threads = known(conn, repo_id)?;
+    if threads.is_empty() {
+        return Ok(Chains::new());
+    }
+    let graph = read_graph(cx, root, op, &threads)?;
+    Ok(work_out(&threads, &graph))
+}
+
+/// Reads one thread's chain, as [`read_repo`] does. `None` if jj does not
+/// list its workspace.
+pub fn read_thread(
+    cx: &Context<'_>,
+    conn: &Connection,
+    root: &Path,
+    op: &str,
+    thread_id: &str,
+) -> Result<Option<Chain>, Failure> {
+    let repo_id: String = conn
+        .query_row(
+            "SELECT repo_id FROM threads WHERE thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .map_err(db("find a thread's repo"))?;
+    Ok(read_repo(cx, conn, root, op, &repo_id)?.remove(thread_id))
+}
+
+fn known(conn: &Connection, repo_id: &str) -> Result<Vec<Known>, Failure> {
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT thread_id, slug, parent_id, workspace_name, synced_base, base_change,
+               tip_commit, tip_change, bookmark, bookmark_commit, detached_at_commit
+             FROM threads WHERE repo_id = ?1 AND lifecycle IN ({OPEN})
+             ORDER BY created_at, thread_id"
+        ))
+        .map_err(db("list the threads"))?;
+    statement
+        .query_map([repo_id], |row| {
+            Ok(Known {
+                thread_id: row.get(0)?,
+                slug: row.get(1)?,
+                parent_id: row.get(2)?,
+                workspace_name: row.get(3)?,
+                synced_base: row.get(4)?,
+                base_change: row.get(5)?,
+                tip_commit: row.get(6)?,
+                tip_change: row.get(7)?,
+                bookmark: row.get(8)?,
+                bookmark_commit: row.get(9)?,
+                detached_at_commit: row.get(10)?,
+            })
+        })
+        .map_err(db("list the threads"))?
+        .collect::<Result<_, _>>()
+        .map_err(db("list the threads"))
+}
+
+/// The graph of commits, in jj's order (each commit before its parents),
+/// and each commit's fields.
+struct Graph {
+    order: Vec<String>,
+    nodes: HashMap<String, Node>,
+}
+
+impl Graph {
+    /// The one visible commit with this change id, if there is one.
+    fn visible_by_change(&self, change: &str) -> Option<&str> {
+        let mut found = self
+            .order
+            .iter()
+            .filter(|commit| {
+                let node = &self.nodes[*commit];
+                !node.hidden && node.change == change
+            })
+            .map(String::as_str);
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    }
+
+    /// A commit kiki remembers by both ids, followed through rewrites: the
+    /// commit if it is still visible, or else the one visible commit with
+    /// its change id.
+    fn follow(&self, commit: Option<&str>, change: Option<&str>) -> Option<String> {
+        if let Some(commit) = commit
+            && self.nodes.get(commit).is_some_and(|node| !node.hidden)
+        {
+            return Some(commit.to_string());
+        }
+        let change =
+            change.or_else(|| commit.and_then(|c| self.nodes.get(c)).map(|n| &*n.change))?;
+        self.visible_by_change(change).map(str::to_string)
+    }
+
+    /// `start` and every commit below it in the graph, stopping at
+    /// commits in `stop`.
+    fn ancestors(&self, start: &str, stop: &HashSet<String>) -> HashSet<String> {
+        let mut seen = HashSet::new();
+        let mut todo = vec![start.to_string()];
+        while let Some(commit) = todo.pop() {
+            if stop.contains(&commit) || !seen.insert(commit.clone()) {
+                continue;
+            }
+            if let Some(node) = self.nodes.get(&commit) {
+                todo.extend(node.parents.iter().cloned());
+            }
+        }
+        seen
+    }
+
+    /// The commit that is the working revision of `workspace`.
+    fn working(&self, workspace: &str) -> Option<&str> {
+        self.order
+            .iter()
+            .find(|commit| {
+                self.nodes[*commit]
+                    .workspaces
+                    .iter()
+                    .any(|w| w == workspace)
+            })
+            .map(String::as_str)
+    }
+}
+
+/// Reads the graph with one `jj log`. It holds trunk, and every revision
+/// above trunk that sits under or over a workspace's `@`. It also holds the
+/// commits kiki remembers, even hidden ones, to follow them through rewrites.
+fn read_graph(
     cx: &Context<'_>,
     root: &Path,
     op: &str,
-    base: &str,
-    workspace: &str,
-) -> Result<Chain, Failure> {
-    let revset = format!("::{}@ ~ ::{base}", quote(workspace));
+    threads: &[Known],
+) -> Result<Graph, Failure> {
+    let mut revset =
+        "trunk() | ((::working_copies() | working_copies()::) ~ ::trunk())".to_string();
+    for thread in threads {
+        let commits = [
+            Some(&thread.synced_base),
+            thread.tip_commit.as_ref(),
+            thread.bookmark_commit.as_ref(),
+            thread.detached_at_commit.as_ref(),
+        ];
+        for commit in commits.into_iter().flatten() {
+            if is_id(commit, |c| c.is_ascii_hexdigit()) {
+                revset.push_str(&format!(" | present({commit})"));
+            }
+        }
+        for change in [Some(&thread.base_change), thread.tip_change.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if is_id(change, |c| c.is_ascii_lowercase()) {
+                revset.push_str(&format!(" | present(change_id({change}))"));
+            }
+        }
+        if let Some(bookmark) = &thread.bookmark {
+            revset.push_str(&format!(" | bookmarks(exact:{})", quote(bookmark)));
+        }
+    }
     let output = cx
         .outside
         .jj
@@ -77,17 +333,30 @@ pub fn read(
             &["log", "--no-graph", "-r", &revset, "-T", TEMPLATE],
         )
         .map_err(|error| error.into_failure("jj_failed"))?;
-    let mut revisions = Vec::new();
-    let mut merges = false;
+    let mut graph = Graph {
+        order: Vec::new(),
+        nodes: HashMap::new(),
+    };
+    let list = |text: &str, by: char| -> Vec<String> {
+        text.split(by)
+            .filter(|item| !item.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
     for line in output.stdout_text().lines() {
-        let fields: Vec<&str> = line.splitn(8, '\t').collect();
+        let fields: Vec<&str> = line.splitn(13, '\t').collect();
         let [
             commit,
             change,
             empty,
             conflict,
             described,
+            divergent,
+            hidden,
+            in_trunk,
             parents,
+            workspaces,
+            bookmarks,
             files,
             title,
         ] = fields[..]
@@ -97,66 +366,721 @@ pub fn read(
                 format!("could not read jj's list of revisions: {line:?}"),
             ));
         };
-        merges |= parents != "1";
-        revisions.push(Revision {
-            commit: commit.to_string(),
-            change: change.to_string(),
-            title: title.to_string(),
-            described: described == "1",
-            empty: empty == "true",
-            conflict: conflict == "true",
-            files: files
-                .split('\u{1f}')
-                .filter(|path| !path.is_empty())
+        graph.order.push(commit.to_string());
+        graph.nodes.insert(
+            commit.to_string(),
+            Node {
+                change: change.to_string(),
+                empty: empty == "true",
+                conflict: conflict == "true",
+                described: described == "1",
+                divergent: divergent == "true",
+                hidden: hidden == "true",
+                in_trunk: in_trunk == "1",
+                parents: list(parents, ','),
+                workspaces: list(workspaces, '\u{1f}'),
+                bookmarks: list(bookmarks, '\u{1f}'),
+                files: list(files, '\u{1f}'),
+                title: title.to_string(),
+            },
+        );
+    }
+    Ok(graph)
+}
+
+/// Whether `text` looks like a jj id, so it is safe inside a revset.
+fn is_id(text: &str, allowed: impl Fn(char) -> bool) -> bool {
+    !text.is_empty() && text.len() <= 64 && text.chars().all(allowed)
+}
+
+/// Works out every thread's chain from the graph.
+fn work_out(threads: &[Known], graph: &Graph) -> Chains {
+    let by_id: HashMap<&str, &Known> = threads
+        .iter()
+        .map(|thread| (thread.thread_id.as_str(), thread))
+        .collect();
+    let trunk: HashSet<String> = graph
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.in_trunk)
+        .map(|(commit, _)| commit.clone())
+        .collect();
+
+    // First, each chain on its own: the revisions below `@` down to the
+    // base, which is trunk, the parent thread's work, or `synced_base`.
+    let mut sets: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut chains = Chains::new();
+    for thread in threads {
+        let Some(at) = graph.working(&thread.workspace_name) else {
+            continue;
+        };
+        let mut stop = trunk.clone();
+        let base = graph.follow(Some(&thread.synced_base), Some(&thread.base_change));
+        for below in base.iter() {
+            stop.extend(graph.ancestors(below, &HashSet::new()));
+        }
+        if let Some(parent) = thread.parent_id.as_deref().and_then(|id| by_id.get(id)) {
+            let mut tops: Vec<String> = graph
+                .working(&parent.workspace_name)
                 .map(str::to_string)
-                .collect(),
-            working: false,
-            finished: false,
-        });
+                .into_iter()
+                .collect();
+            tops.extend(graph.follow(parent.tip_commit.as_deref(), parent.tip_change.as_deref()));
+            for top in &tops {
+                stop.extend(graph.ancestors(top, &trunk));
+            }
+        }
+        let set = graph.ancestors(at, &stop);
+        let chain = one_chain(thread, graph, at, &set);
+        sets.insert(thread.thread_id.clone(), set);
+        chains.insert(thread.thread_id.clone(), chain);
     }
-    // jj lists the newest first, so `@` comes first.
-    if let Some(first) = revisions.first_mut() {
-        first.working = true;
+
+    // Then what one chain says about another.
+    let reasons = cross_check(threads, graph, &sets, &chains);
+    for (thread_id, reason) in reasons {
+        if let Some(chain) = chains.get_mut(&thread_id)
+            && chain.diverged.is_none()
+        {
+            chain.diverged = Some(reason);
+        }
     }
-    for revision in &mut revisions {
-        revision.finished =
-            !revision.working && revision.described && !revision.empty && !revision.conflict;
-    }
+    chains
+}
+
+/// One thread's chain from its set of revisions, before any check that
+/// needs another thread.
+fn one_chain(thread: &Known, graph: &Graph, at: &str, set: &HashSet<String>) -> Chain {
+    // jj lists each commit before its parents, so `@` comes first.
+    let revisions: Vec<Revision> = graph
+        .order
+        .iter()
+        .filter(|commit| set.contains(*commit))
+        .map(|commit| {
+            let node = &graph.nodes[commit];
+            let working = commit == at;
+            Revision {
+                commit: commit.clone(),
+                change: node.change.clone(),
+                title: node.title.clone(),
+                described: node.described,
+                empty: node.empty,
+                conflict: node.conflict,
+                files: node.files.clone(),
+                working,
+                finished: !working && node.described && !node.empty && !node.conflict,
+            }
+        })
+        .collect();
+
+    let diverged = shape_problem(thread, graph, set);
+    let sits_on = lowest(graph, set).and_then(|low| graph.nodes[&low].parents.first().cloned());
 
     // Walk up from the base. An empty revision blocks nothing; the first
     // one that is neither finished nor empty ends the finished part.
-    let mut tip = None;
-    let mut finished = 0;
     let mut tip_at = revisions.len();
-    for (at, revision) in revisions.iter().enumerate().rev() {
+    let mut finished = 0;
+    for (index, revision) in revisions.iter().enumerate().rev() {
         if revision.working {
             break;
         }
         if revision.finished {
-            tip = Some(revision.commit.clone());
             finished += 1;
-            tip_at = at;
+            tip_at = index;
         } else if !revision.empty {
             break;
         }
     }
-    let unfinished_files = revisions[..tip_at]
+    let mut tip = revisions
+        .get(tip_at)
+        .map(|rev| (rev.commit.clone(), rev.change.clone()));
+    let mut unfinished_files: BTreeSet<String> = revisions[..tip_at]
         .iter()
         .flat_map(|revision| revision.files.iter().cloned())
         .collect();
+
+    // "A tip that seems to go backward" (`03-threads.md#finished-revisions`):
+    // an agent ran `jj edit r1`, so `r2` is above `@`. While `r2` is still
+    // visible and not below `@`, it stays the tip. Only an abandoned `r2`
+    // lowers it.
+    let mut tip_above = false;
+    if let Some(remembered) =
+        graph.follow(thread.tip_commit.as_deref(), thread.tip_change.as_deref())
+        && !set.contains(&remembered)
+        && !graph.nodes[&remembered].in_trunk
+        && !graph.ancestors(at, &HashSet::new()).contains(&remembered)
+    {
+        tip_above = true;
+        finished = finished.max(1);
+        tip = Some((remembered.clone(), graph.nodes[&remembered].change.clone()));
+        // Everything below `@` is under that tip too.
+        unfinished_files.clear();
+    }
+
     let conflicted = revisions.iter().any(|revision| revision.conflict);
-    let diverged = merges.then(|| "the chain holds a merge revision".to_string());
-    Ok(Chain {
-        revisions,
-        tip,
+    let tip_commit = tip.as_ref().map(|(commit, _)| commit.as_str());
+    let bookmark = bookmark_of(thread, graph, tip_commit);
+    Chain {
+        head: Some((at.to_string(), graph.nodes[at].change.clone())),
+        tip_change: tip.as_ref().map(|(_, change)| change.clone()),
+        tip: tip.map(|(commit, _)| commit),
+        tip_above,
         finished,
         unfinished_files,
         conflicted,
         diverged,
+        sits_on,
+        bookmark,
+        revisions,
+        seen: (
+            thread.tip_commit.clone(),
+            thread.tip_change.clone(),
+            thread.bookmark_commit.clone(),
+        ),
+    }
+}
+
+/// A merge, a second root, or a change id with two visible copies.
+fn shape_problem(thread: &Known, graph: &Graph, set: &HashSet<String>) -> Option<String> {
+    // Walk in jj's order, so the newest problem is named first.
+    let in_order = graph.order.iter().filter(|commit| set.contains(*commit));
+    for commit in in_order.clone() {
+        if graph.nodes[commit].parents.len() > 1 {
+            return Some(format!("merge revision {}", short(commit)));
+        }
+    }
+    let roots: Vec<&String> = in_order
+        .clone()
+        .filter(|commit| {
+            !graph.nodes[*commit]
+                .parents
+                .iter()
+                .any(|parent| set.contains(parent))
+        })
+        .collect();
+    if roots.len() > 1 {
+        return Some(format!(
+            "second root: {} and {} both start the chain",
+            short(roots[0]),
+            short(roots[1])
+        ));
+    }
+    if let Some(low) = roots.first() {
+        let on_root = graph.nodes[*low].parents.iter().any(|p| p == ROOT);
+        if on_root && thread.synced_base != ROOT {
+            return Some(format!(
+                "second root: {} sits on jj's root commit, not on the base",
+                short(low)
+            ));
+        }
+    }
+    for commit in in_order {
+        if graph.nodes[commit].divergent {
+            return Some(format!(
+                "change {} has two visible copies; one is {}",
+                short(&graph.nodes[commit].change),
+                short(commit)
+            ));
+        }
+    }
+    None
+}
+
+/// The lowest revision of a straight chain.
+fn lowest(graph: &Graph, set: &HashSet<String>) -> Option<String> {
+    graph
+        .order
+        .iter()
+        .rev()
+        .find(|commit| set.contains(*commit))
+        .cloned()
+}
+
+/// The checks that compare two threads: a revision that belongs to another
+/// thread, and a child sitting on its parent's unfinished work.
+fn cross_check(
+    threads: &[Known],
+    graph: &Graph,
+    sets: &HashMap<String, HashSet<String>>,
+    chains: &Chains,
+) -> Vec<(String, String)> {
+    let mut reasons = Vec::new();
+    // Revisions below `detached_at_commit` came from the old parent of a
+    // detached thread, so they are known and not foreign
+    // (`03-threads.md#detaching`).
+    let known_below = |thread: &Known| -> HashSet<String> {
+        let Some(at) = graph.follow(thread.detached_at_commit.as_deref(), None) else {
+            return HashSet::new();
+        };
+        let mut below = graph.ancestors(&at, &HashSet::new());
+        below.remove(&at);
+        below
+    };
+    // A thread's anchors are what kiki saw of it: its `@` and its
+    // remembered tip. A revision that holds another thread's anchor is that
+    // thread's work.
+    let anchors = |thread: &Known| -> HashSet<String> {
+        let mut found = HashSet::new();
+        found.extend(graph.working(&thread.workspace_name).map(str::to_string));
+        found.extend(graph.follow(thread.tip_commit.as_deref(), thread.tip_change.as_deref()));
+        found
+    };
+    for (index, one) in threads.iter().enumerate() {
+        let Some(one_set) = sets.get(&one.thread_id) else {
+            continue;
+        };
+        for other in &threads[index + 1..] {
+            let Some(other_set) = sets.get(&other.thread_id) else {
+                continue;
+            };
+            let (one_known, other_known) = (known_below(one), known_below(other));
+            let shared: Vec<&String> = graph
+                .order
+                .iter()
+                .filter(|commit| {
+                    one_set.contains(*commit)
+                        && other_set.contains(*commit)
+                        && !one_known.contains(*commit)
+                        && !other_known.contains(*commit)
+                })
+                .collect();
+            let Some(first) = shared.first() else {
+                continue;
+            };
+            // Who owns the shared revisions? The thread whose anchor they
+            // hold. If both or neither, kiki cannot tell, so both stop.
+            let one_holds_other = shared.iter().any(|c| anchors(other).contains(*c));
+            let other_holds_one = shared.iter().any(|c| anchors(one).contains(*c));
+            let belongs = |owner: &Known| {
+                format!("revision {} belongs to thread {}", short(first), owner.slug)
+            };
+            match (one_holds_other, other_holds_one) {
+                (true, false) => reasons.push((one.thread_id.clone(), belongs(other))),
+                (false, true) => reasons.push((other.thread_id.clone(), belongs(one))),
+                _ => {
+                    for (thread, with) in [(one, other), (other, one)] {
+                        reasons.push((
+                            thread.thread_id.clone(),
+                            format!("revision {} is also in thread {}", short(first), with.slug),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // A child must sit on its parent's finished work, or below it.
+    for thread in threads {
+        let (Some(chain), Some(parent)) = (
+            chains.get(&thread.thread_id),
+            thread
+                .parent_id
+                .as_deref()
+                .and_then(|id| threads.iter().find(|t| t.thread_id == id)),
+        ) else {
+            continue;
+        };
+        let (Some(on), Some(parent_chain)) = (&chain.sits_on, chains.get(&parent.thread_id)) else {
+            continue;
+        };
+        let Some(at) = parent_chain.revisions.iter().position(|r| &r.commit == on) else {
+            continue;
+        };
+        let tip_at = parent_chain
+            .tip
+            .as_ref()
+            .and_then(|tip| parent_chain.revisions.iter().position(|r| &r.commit == tip))
+            .unwrap_or(parent_chain.revisions.len());
+        // `tip_above` keeps the remembered tip, which is not in the list;
+        // the whole list is then below it.
+        if at < tip_at && !parent_chain.tip_above {
+            reasons.push((
+                thread.thread_id.clone(),
+                format!(
+                    "it sits on {} of {}, which was never finished there",
+                    short(on),
+                    parent.slug
+                ),
+            ));
+        }
+    }
+    reasons
+}
+
+/// Where the thread's bookmark stands. `tip` is the finished tip, or
+/// `None` for the base.
+fn bookmark_of(thread: &Known, graph: &Graph, tip: Option<&str>) -> Bookmark {
+    let Some(name) = &thread.bookmark else {
+        return Bookmark::None;
+    };
+    let conflicted = format!("{name}?");
+    let mut at = Vec::new();
+    let mut conflict = false;
+    for commit in &graph.order {
+        let node = &graph.nodes[commit];
+        if node.hidden {
+            continue;
+        }
+        if node.bookmarks.iter().any(|b| b == name) {
+            at.push(commit.clone());
+        } else if node.bookmarks.iter().any(|b| b == &conflicted) {
+            at.push(commit.clone());
+            conflict = true;
+        }
+    }
+    at.dedup();
+    let [only] = at.as_slice() else {
+        return if at.is_empty() {
+            Bookmark::Gone
+        } else {
+            Bookmark::Moved { at }
+        };
+    };
+    if conflict {
+        return Bookmark::Moved { at };
+    }
+    let ours = match thread.bookmark_commit.as_deref() {
+        Some(put) if put == only => true,
+        // jj carried it along when it rewrote that revision.
+        Some(put) => graph
+            .nodes
+            .get(put)
+            .is_some_and(|node| node.hidden && node.change == graph.nodes[only].change),
+        None => false,
+    };
+    // Already on the tip: kiki moved it and died before it wrote that
+    // down, or someone put it just where kiki would have.
+    let base = graph.follow(Some(&thread.synced_base), Some(&thread.base_change));
+    let on_tip = tip.or(base.as_deref()) == Some(only.as_str());
+    if ours || on_tip {
+        Bookmark::Ours { at: only.clone() }
+    } else {
+        Bookmark::Moved { at }
+    }
+}
+
+/// Saves what catch-up saw of each chain in the thread rows, with one
+/// event for each change, inside catch-up's own transaction
+/// (`docs/reference/book/13-architecture/op-log-watcher.md#what-catch-up-does`).
+///
+/// A diverged chain cannot be read safely, so its tip and bookmark stay as
+/// they were. Returns false, and writes nothing, if a row changed since
+/// the chains were read; the caller then reads again.
+pub(crate) fn record(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    now: i64,
+    chains: &Chains,
+) -> Result<bool, Failure> {
+    // Check every row first, so a changed one leaves nothing half saved.
+    let mut rows = Vec::new();
+    for (thread_id, chain) in chains {
+        let row = tx
+            .query_row(
+                "SELECT lifecycle, tip_commit, tip_change, bookmark_commit, diverged
+                 FROM threads WHERE thread_id = ?1",
+                [thread_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        (row.get(1)?, row.get(2)?, row.get(3)?),
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db("read a thread"))?;
+        let Some((lifecycle, seen, diverged)) = row else {
+            continue;
+        };
+        if seen != chain.seen {
+            return Ok(false);
+        }
+        if matches!(lifecycle.as_str(), "active" | "proposed" | "arrived") {
+            rows.push((thread_id, chain, diverged));
+        }
+    }
+
+    for (thread_id, chain, was_diverged) in rows {
+        let event = |kind: &str, level: &str, detail| {
+            record_event(
+                tx,
+                &Event {
+                    at: now,
+                    repo_id: Some(repo_id),
+                    thread_id: Some(thread_id),
+                    actor: "kiki",
+                    kind,
+                    level,
+                    detail,
+                },
+            )
+        };
+        let (head, head_change) = chain.head.clone().unzip();
+        tx.execute(
+            "UPDATE threads SET head_commit = ?1, head_change = ?2, conflicted = ?3,
+               diverged = ?4
+             WHERE thread_id = ?5",
+            rusqlite::params![
+                head,
+                head_change,
+                chain.conflicted,
+                chain.diverged,
+                thread_id
+            ],
+        )
+        .map_err(db("save a thread's chain"))?;
+        match (&was_diverged, &chain.diverged) {
+            (None, Some(reason)) => event("diverged", "loud", json!({ "reason": reason }))?,
+            (Some(reason), None) => event("diverged_cleared", "silent", json!({ "was": reason }))?,
+            _ => 0,
+        };
+        if chain.diverged.is_some() {
+            continue;
+        }
+
+        let (old_tip, old_change, old_bookmark) = &chain.seen;
+        tx.execute(
+            "UPDATE threads SET tip_commit = ?1, tip_change = ?2, unfinished = ?3
+             WHERE thread_id = ?4",
+            rusqlite::params![
+                chain.tip,
+                chain.tip_change,
+                chain.unfinished_files.len() as i64,
+                thread_id
+            ],
+        )
+        .map_err(db("save a thread's finished tip"))?;
+        if chain.tip_change != *old_change {
+            // Raised: the old tip is now below the new one, or there was
+            // none. Anything else, such as an abandoned tip, only moved it.
+            let raised = chain.tip.as_ref().is_some_and(|tip| {
+                let at = chain.revisions.iter().position(|r| &r.commit == tip);
+                old_change.is_none()
+                    || at.is_some_and(|at| {
+                        chain.revisions[at + 1..]
+                            .iter()
+                            .any(|r| Some(&r.change) == old_change.as_ref())
+                    })
+            });
+            let kind = if raised {
+                "revision_finished"
+            } else {
+                "finished_tip_moved"
+            };
+            let title = chain
+                .tip
+                .as_ref()
+                .and_then(|tip| chain.revisions.iter().find(|r| &r.commit == tip))
+                .map(|r| r.title.clone());
+            event(
+                kind,
+                "silent",
+                json!({
+                    "tip": chain.tip,
+                    "change": chain.tip_change,
+                    "title": title,
+                    "from": old_tip,
+                }),
+            )?;
+        }
+        // jj carried kiki's bookmark along a rewrite, or kiki moved it and
+        // died before it saved where: either way, it is kiki's, here.
+        if let Bookmark::Ours { at } = &chain.bookmark
+            && Some(at) != old_bookmark.as_ref()
+        {
+            tx.execute(
+                "UPDATE threads SET bookmark_commit = ?1 WHERE thread_id = ?2",
+                rusqlite::params![at, thread_id],
+            )
+            .map_err(db("save where the bookmark is"))?;
+        }
+    }
+    Ok(true)
+}
+
+/// The first 8 characters of an id, as kiki shows them.
+pub fn short(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+/// A workspace or bookmark name as a jj revset string, so any character in
+/// it is safe.
+pub(crate) fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A bookmark move that catch-up found due: kiki's own bookmark, behind
+/// the finished tip.
+#[derive(Debug, Clone)]
+pub struct Due {
+    pub thread_id: String,
+    pub bookmark: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Whether kiki should move this thread's bookmark forward to its tip:
+/// the bookmark is kiki's, the chain is straight, and the tip is above
+/// where the bookmark is.
+pub fn due_move(thread_id: &str, bookmark: Option<&str>, chain: &Chain) -> Option<Due> {
+    let (Some(name), Bookmark::Ours { at }, Some(tip), None) = (
+        bookmark,
+        &chain.bookmark,
+        chain.tip.as_ref(),
+        &chain.diverged,
+    ) else {
+        return None;
+    };
+    if at == tip || chain.tip_above {
+        return None;
+    }
+    // Forward only: the bookmark must be below the tip, in the chain or
+    // at its base.
+    let tip_at = chain.revisions.iter().position(|r| &r.commit == tip)?;
+    let below = chain.revisions[tip_at..].iter().any(|r| &r.commit == at)
+        || chain.sits_on.as_deref() == Some(at.as_str())
+        || !chain.revisions.iter().any(|r| &r.commit == at);
+    below.then(|| Due {
+        thread_id: thread_id.to_string(),
+        bookmark: name.to_string(),
+        from: at.clone(),
+        to: tip.clone(),
     })
 }
 
-/// A workspace name as a jj revset string, so any character in it is safe.
-pub(crate) fn quote(name: &str) -> String {
-    format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+/// Moves kiki's bookmark of a thread forward to its finished tip, as
+/// `kk done` would after `jj commit` (`docs/reference/book/03-threads.md#finishing-work`).
+///
+/// It takes the thread lock and the repo lock. Then it reads jj again at
+/// the newest operation, so it acts on what is true now, not on an earlier
+/// look. If the bookmark is no longer kiki's, or the tip
+/// changed, it does nothing. Returns whether it moved the bookmark.
+///
+/// A crash between the jj command and the saved row is safe: the next
+/// catch-up sees the bookmark on the tip and takes it as kiki's.
+pub fn move_bookmark(
+    cx: &Context<'_>,
+    store: &mut Store,
+    repo: &Repo,
+    due: &Due,
+) -> Result<bool, Failure> {
+    let depth = crate::operations::depth(store, &due.thread_id)?;
+    let mut held = Held::new(&cx.locks);
+    match held.thread(&due.thread_id, depth, CATCH_UP_WAIT) {
+        Ok(()) => {}
+        Err(Taken::Busy) => return Ok(false),
+        Err(Taken::Failed(failure)) => return Err(failure),
+    }
+    match held.repo(&repo.repo_id, CATCH_UP_WAIT) {
+        Ok(()) => {}
+        Err(Taken::Busy) => return Ok(false),
+        Err(Taken::Failed(failure)) => return Err(failure),
+    }
+    let heads = jj::list_op_heads(&repo.op_heads_path)
+        .map_err(|problem| Failure::outside("jj_unreadable", problem))?;
+    let [op] = heads.as_slice() else {
+        return Ok(false);
+    };
+    let lifecycle: Option<String> = store
+        .reader()
+        .query_row(
+            "SELECT lifecycle FROM threads WHERE thread_id = ?1",
+            [&due.thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read a thread"))?;
+    if lifecycle.as_deref() != Some("active") {
+        return Ok(false);
+    }
+    let Some(chain) = read_thread(cx, store.reader(), &repo.root_path, op, &due.thread_id)? else {
+        return Ok(false);
+    };
+    let still = due_move(&due.thread_id, Some(&due.bookmark), &chain);
+    if still
+        .as_ref()
+        .is_none_or(|now| now.from != due.from || now.to != due.to)
+    {
+        return Ok(false);
+    }
+    cx.stop("chain.move_bookmark:before");
+    set_bookmark(
+        cx,
+        &repo.root_path,
+        &due.bookmark,
+        &due.to,
+        false,
+        &held.fds(),
+    )?;
+    cx.stop("chain.move_bookmark:after");
+    held.release_repo();
+    let now = cx.now();
+    store.write(|tx| {
+        let changed = tx
+            .execute(
+                "UPDATE threads SET bookmark_commit = ?1 WHERE thread_id = ?2
+                   AND bookmark IS ?3",
+                rusqlite::params![due.to, due.thread_id, due.bookmark],
+            )
+            .map_err(db("save where the bookmark is"))?;
+        if changed > 0 {
+            record_event(
+                tx,
+                &Event {
+                    at: now,
+                    repo_id: Some(&repo.repo_id),
+                    thread_id: Some(&due.thread_id),
+                    actor: "kiki",
+                    kind: "bookmark_moved",
+                    level: "silent",
+                    detail: json!({
+                        "bookmark": due.bookmark,
+                        "from": due.from,
+                        "to": due.to,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(true)
+}
+
+/// Points a bookmark at `commit` with jj, without saving any folder.
+/// `backwards` lets it move down or sideways, as putting back a bookmark
+/// that someone moved may need.
+pub fn set_bookmark(
+    cx: &Context<'_>,
+    root: &Path,
+    name: &str,
+    commit: &str,
+    backwards: bool,
+    locks: &[RawFd],
+) -> Result<(), Failure> {
+    let mut args = vec![
+        "--ignore-working-copy",
+        "bookmark",
+        "set",
+        name,
+        "-r",
+        commit,
+    ];
+    if backwards {
+        args.push("--allow-backwards");
+    }
+    cx.outside
+        .jj
+        .run(root, &args, locks)
+        .map_err(|error| error.into_failure("jj_failed"))?;
+    Ok(())
+}
+
+fn db(step: &'static str) -> impl Fn(rusqlite::Error) -> Failure {
+    move |error| {
+        Failure::failed(
+            "database",
+            format!("the state database failed to {step}: {error}"),
+        )
+    }
 }

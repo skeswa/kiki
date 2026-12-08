@@ -247,15 +247,25 @@ impl View {
     }
 }
 
-/// Works out one thread's view. `op` is the jj operation to read the
-/// chain at, from what catch-up last saw; without one, or for a thread
-/// with no workspace in jj, the saved rows are used instead.
+/// Reads the chains of a repo's threads at the jj operation that catch-up
+/// last saw. With none seen yet, or if jj cannot be read, there are none,
+/// and views fall back to the saved rows.
+pub fn chains(cx: &Context<'_>, conn: &Connection, root: &Path, repo_id: &str) -> chain::Chains {
+    let op = crate::catchup::seen_with(conn, repo_id)
+        .ok()
+        .and_then(|seen| seen.op_heads.first().cloned());
+    op.and_then(|op| chain::read_repo(cx, conn, root, &op, repo_id).ok())
+        .unwrap_or_default()
+}
+
+/// Works out one thread's view. `chain` is its chain, read by
+/// [`chain::read_repo`] at the jj operation that catch-up last saw;
+/// without one, the saved rows are used instead.
 pub fn view(
     cx: &Context<'_>,
     conn: &Connection,
     settings: &Settings,
-    root: &Path,
-    op: Option<&str>,
+    chain: Option<Chain>,
     row: Row,
 ) -> Result<View, Failure> {
     let agent = agent(conn, &row.thread_id)?;
@@ -271,12 +281,7 @@ pub fn view(
         None => None,
     };
     let has_workspace = !matches!(row.lifecycle.as_str(), "closed" | "failed" | "creating");
-    let chain = match op {
-        Some(op) if has_workspace => {
-            chain::read(cx, root, op, &row.synced_base, &row.workspace_name).ok()
-        }
-        _ => None,
-    };
+    let chain = chain.filter(|_| has_workspace);
     let update: Option<(String, String)> = conn
         .query_row(
             "SELECT state, to_commit FROM base_updates
@@ -288,13 +293,15 @@ pub fn view(
         .optional()
         .map_err(db("read a thread's updates"))?;
 
+    // A diverged chain cannot be read safely, so its tip is the last one
+    // that catch-up saved.
     let (finished_tip, finished_revisions, saved_unfinished) = match &chain {
-        Some(chain) => (
+        Some(chain) if chain.diverged.is_none() => (
             chain.tip.clone().unwrap_or_else(|| row.synced_base.clone()),
             chain.finished,
             chain.unfinished_files.len(),
         ),
-        None => (
+        _ => (
             row.tip_commit
                 .clone()
                 .unwrap_or_else(|| row.synced_base.clone()),
