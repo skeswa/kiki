@@ -149,12 +149,15 @@ pub fn catch_up_only(
         Within::Everywhere => None,
         _ => Some(ids.as_slice()),
     };
+    // A hook looks only at its own thread, and the trash is no thread's.
     let delete_due = matches!(scope, Scope::Watcher);
-    match crate::cleanup::trash::look(cx, store, in_repos, delete_due) {
-        Ok(warnings) => report.warnings.extend(warnings),
-        Err(failure) => report
-            .warnings
-            .push(format!("could not look at the trash: {}", failure.message)),
+    if !matches!(scope, Scope::Hook { .. }) {
+        match crate::cleanup::trash::look(cx, store, in_repos, delete_due) {
+            Ok(warnings) => report.warnings.extend(warnings),
+            Err(failure) => report
+                .warnings
+                .push(format!("could not look at the trash: {}", failure.message)),
+        }
     }
     Ok(report)
 }

@@ -623,17 +623,36 @@ fn hook_steps(
     let Some(mut store) = Store::open_for_hook(&state_dir)? else {
         return Ok(Default::default());
     };
-    // A hook starts a missing watcher too (catch-up's last step).
-    crate::watch::start_if_missing(&Context::new(outside, state_dir.clone()));
+    let cx = Context::new(outside, state_dir.clone());
     // A harness runs its hooks in the agent's folder, so the repo is the
     // one around the current folder.
     let here = std::env::current_dir()
         .map_err(|error| Failure::failed("no_cwd", format!("no current folder: {error}")))?;
     let _newest = catchup::newest_operation(&here);
-    let Some(event) = event else {
-        return Ok(Default::default());
+    let output = match event {
+        Some(event) => {
+            crate::thread::hooks::record(outside, &state_dir, &mut store, event, read_hook_input)?
+        }
+        None => Default::default(),
     };
-    crate::thread::hooks::record(outside, &state_dir, &mut store, event, read_hook_input)
+    // A hook of one of kiki's agents then catches up for its own thread:
+    // that thread's jj facts, processes, and interrupted work
+    // (`docs/reference/book/13-architecture/op-log-watcher.md#what-catch-up-does`).
+    // With nothing changed it only lists jj's operation heads, so it stays
+    // fast.
+    //
+    // It comes after the record, not before. At `SessionEnd` the harness
+    // may exit while its hook runs. Catching up first would find the
+    // process gone with no goodbye recorded, and call it a crash.
+    if let Some(thread_id) = std::env::var("KIKI_THREAD")
+        .ok()
+        .filter(|id| !id.is_empty())
+    {
+        let _ = catchup::catch_up_only(&cx, &mut store, &catchup::Scope::Hook { thread_id });
+    }
+    // A hook starts a missing watcher too (catch-up's last step).
+    crate::watch::start_if_missing(&cx);
+    Ok(output)
 }
 
 /// The event's details, which the harness writes to standard input. A

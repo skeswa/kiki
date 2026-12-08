@@ -36,6 +36,11 @@ pub(crate) struct Ended {
     /// Its last hook was `SessionEnd`: the harness said it was ending, so
     /// this was no crash.
     pub said_goodbye: bool,
+    /// An operation of its thread was running or being undone. Such an
+    /// operation may be ending this very harness: it closes the terminal
+    /// first and records the end after. Another caller that looks in
+    /// between must not call that a crash.
+    pub in_operation: bool,
 }
 
 /// Looks at the server, then at every launch attempt and harness process
@@ -54,7 +59,7 @@ pub(crate) fn look(cx: &Context<'_>, store: &mut Store, within: &Within) -> Resu
             expire_attempt(tx, session_id, thread_id, repo_id, now)?;
         }
         for row in &ended {
-            let reason = if row.said_goodbye {
+            let reason = if row.said_goodbye || row.in_operation {
                 "ended"
             } else if row.reboot {
                 "reboot"
@@ -179,7 +184,9 @@ fn live_rows(conn: &Connection, within: &Within) -> Result<Vec<Ended>, Failure> 
     let (filter, value) = scope(within);
     let sql = format!(
         "SELECT s.session_id, s.thread_id, t.repo_id, s.pid, s.start_time,
-                s.last_hook IS 'SessionEnd'
+                s.last_hook IS 'SessionEnd',
+                EXISTS (SELECT 1 FROM operations o WHERE o.thread_id = s.thread_id
+                        AND o.state IN ('running','undoing'))
          FROM sessions s JOIN threads t ON t.thread_id = s.thread_id
          WHERE s.state IN ('claimed','running') AND {filter}"
     );
@@ -196,6 +203,7 @@ fn live_rows(conn: &Connection, within: &Within) -> Result<Vec<Ended>, Failure> 
                 },
                 reboot: false,
                 said_goodbye: row.get(5)?,
+                in_operation: row.get(6)?,
             })
         })
         .map_err(db("list live sessions"))?

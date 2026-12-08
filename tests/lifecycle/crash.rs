@@ -1,9 +1,9 @@
 //! Crash tests: `kk` is killed at each stop point of close's cleanup, a
 //! trash restore, a reopen, a restart, and a repair. Then a plain `kk ls`
-//! must finish or undo the work, as
-//! `docs/reference/book/14-testing.md#crash-tests` asks. Each stop point
-//! has its own test, so they run in parallel, and one more test checks
-//! that the lists match kiki's own.
+//! must finish or undo the work, and a second `kk ls` must change nothing,
+//! as `docs/reference/book/14-testing.md#crash-tests` asks. Each stop
+//! point has its own test, so they run in parallel, and one more test
+//! checks that the lists match kiki's own.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -77,6 +77,51 @@ fn assert_still_active(w: &World, folder: &Path, point: &str) {
     assert!(w.trash().is_empty(), "{point}: {:?}", w.trash());
 }
 
+/// What a second catch-up could change: the rows kiki keeps, its events,
+/// jj's operations, and the workspaces and bookmarks.
+fn snapshot(w: &World) -> serde_json::Value {
+    json!({
+        "threads": w.home.rows(
+            "SELECT thread_id, lifecycle, workspace_path, bookmark, bookmark_commit FROM threads
+             ORDER BY thread_id"
+        ),
+        "operations": w.home.rows("SELECT operation_id, state FROM operations ORDER BY operation_id"),
+        "steps": w.home.rows("SELECT * FROM operation_steps ORDER BY operation_id, position"),
+        "trash": w.home.rows("SELECT entry_id, state, late_edit FROM trash ORDER BY entry_id"),
+        "sessions": w.home.rows("SELECT session_id, state, pid FROM sessions ORDER BY session_id"),
+        "events": w.home.events().len(),
+        "op_heads": w.home.op_heads(&w.repo),
+        "workspaces": w.workspaces(),
+        "bookmarks": w.bookmarks(),
+    })
+}
+
+/// Step 2 of a crash test, when the cut-short operation left a harness
+/// running: `kk ls` catches up. That harness's hooks catch up for their
+/// thread too, and one of them may hold the thread's lock, so `kk ls`
+/// skips it and says so. Then the test runs `kk ls` again, as a person
+/// would.
+fn catch_up_until_settled(w: &World, point: &str) {
+    wait_for(&format!("{point}: the operation to settle"), SOON, || {
+        w.kk(&["ls"]).expect_ok();
+        w.home
+            .rows("SELECT 1 FROM operations WHERE state IN ('running','undoing')")
+            .is_empty()
+            .then_some(())
+    });
+}
+
+/// Step 4 of a crash test: the same command again changes nothing.
+fn again_changes_nothing(w: &World, point: &str) {
+    let before = snapshot(w);
+    w.kk(&["ls"]).expect_ok();
+    assert_eq!(
+        snapshot(w),
+        before,
+        "{point}: a second catch-up changed something"
+    );
+}
+
 /// A crash in a close before the forget: the next catch-up undoes it.
 fn close_undone(point: &str) {
     let w = world();
@@ -85,6 +130,7 @@ fn close_undone(point: &str) {
     assert_eq!(w.thread("login")["lifecycle"], "closing", "{point}");
     w.kk(&["ls"]).expect_ok();
     assert_still_active(&w, &folder, point);
+    again_changes_nothing(&w, point);
     // And a new close works.
     w.kk(&["close", "login"]).expect_ok();
     assert_closed(&w, &folder, point);
@@ -97,6 +143,7 @@ fn close_finished(point: &str) {
     killed_at(&w, point, &["close", "login"]);
     w.kk(&["ls"]).expect_ok();
     assert_closed(&w, &folder, point);
+    again_changes_nothing(&w, point);
 }
 
 /// A crash while a cut-short close is undone.
@@ -107,6 +154,7 @@ fn close_while_undoing(point: &str) {
     killed_at(&w, point, &["ls"]);
     w.kk(&["ls"]).expect_ok();
     assert_still_active(&w, &folder, point);
+    again_changes_nothing(&w, point);
 }
 
 /// A crash in `kk trash restore`. Before the rename begins, the next
@@ -129,6 +177,9 @@ fn restore_settled(point: &str) {
         assert!(!moved.exists(), "{point}");
         assert_eq!(w.trash()[0]["state"], "restored", "{point}");
     }
+    // The thread's row remains either way.
+    assert_eq!(w.home.rows("SELECT * FROM threads").len(), 1, "{point}");
+    again_changes_nothing(&w, point);
 }
 
 /// A closed thread `login` made with `kk new`, so it has a conversation.
@@ -149,7 +200,7 @@ fn reopen_undone(point: &str) {
         .harness_script("default", json!({ "session_start": false }));
     killed_at(&w, point, &["reopen", "login"]);
     w.home.advance_clock(Duration::from_secs(61));
-    w.kk(&["ls"]).expect_ok();
+    catch_up_until_settled(&w, point);
     assert_eq!(w.thread("login")["lifecycle"], "closed", "{point}");
     assert!(!folder.exists(), "{point}");
     assert!(
@@ -157,6 +208,7 @@ fn reopen_undone(point: &str) {
         "{point}"
     );
     assert!(w.live_sessions("login").is_empty(), "{point}");
+    again_changes_nothing(&w, point);
 }
 
 /// A crash in `kk reopen` after the report: catch-up finishes it.
@@ -166,10 +218,11 @@ fn reopen_finished(point: &str) {
     killed_at(&w, point, &["reopen", "login"]);
     wait_for_report(&w, 2);
     w.home.advance_clock(Duration::from_secs(61));
-    w.kk(&["ls"]).expect_ok();
+    catch_up_until_settled(&w, point);
     assert_eq!(w.thread("login")["lifecycle"], "active", "{point}");
     assert_eq!(read(&folder.join(".env")), "SECRET=1\n", "{point}");
     assert_eq!(w.live_sessions("login").len(), 1, "{point}");
+    again_changes_nothing(&w, point);
 }
 
 /// A crash in `kk restart`: once its 60 seconds pass, catch-up finishes
@@ -194,7 +247,7 @@ fn restart_settled(point: &str) {
         wait_for_report(&w, 2);
     }
     w.home.advance_clock(Duration::from_secs(61));
-    w.kk(&["ls"]).expect_ok();
+    catch_up_until_settled(&w, point);
     let live = w.live_sessions("login");
     assert!(live.len() <= 1, "{point}: {live:?}");
     if reported {
@@ -208,6 +261,7 @@ fn restart_settled(point: &str) {
         state[0]["state"] == "done" || state[0]["state"] == "undone",
         "{point}: {state:?}"
     );
+    again_changes_nothing(&w, point);
 }
 
 /// A crash while `kk repair --choose recreate` makes a missing folder
@@ -236,6 +290,7 @@ fn repair_settled(point: &str) {
         w.workspaces().contains(&"app-kiki-login".to_string()),
         "{point}"
     );
+    again_changes_nothing(&w, point);
 }
 
 /// Waits until `n` harness runs have reported in, so that moving the
@@ -359,13 +414,22 @@ fn every_reachable_stop_point_has_a_crash_test() {
         [CLOSE_UNDONE, CLOSE_FINISHED, CLOSE_UNDOING].concat(),
         &["end_terminals", "snapshot", "record_folder"],
     );
-    // A restore, a reopen, a restart, and a repair are undone only when a
-    // step fails, which these crashes do not cause; their forward points
-    // are each tested.
+    // A reopen and a restart are undone when their agent never reports
+    // in, so every undo point of theirs is tested too.
+    check(
+        &REOPEN,
+        [REOPEN_UNDONE, REOPEN_FINISHED, REOPEN_UNDOING].concat(),
+        REOPEN.steps(),
+    );
+    check(
+        &RESTART,
+        [RESTART_SETTLED, RESTART_UNDOING].concat(),
+        RESTART.steps(),
+    );
+    // A restore and a repair are undone only when a step fails, which a
+    // crash does not cause; their forward points are each tested.
     for (kind, tested) in [
         (&RESTORE as &dyn OperationKind, RESTORE_SETTLED.to_vec()),
-        (&REOPEN, [REOPEN_UNDONE, REOPEN_FINISHED].concat()),
-        (&RESTART, RESTART_SETTLED.to_vec()),
         (&REPAIR, REPAIR_SETTLED.to_vec()),
     ] {
         let mut expected = forward_stop_points(kind);
@@ -376,23 +440,138 @@ fn every_reachable_stop_point_has_a_crash_test() {
     }
 }
 
-/// A crash while a reopen is undone after its agent never reported in.
-#[test]
-fn a_reopen_cut_short_while_undoing_still_ends_closed() {
+/// A crash while a reopen is undone after its agent never reported in:
+/// the next catch-up finishes the undo, and the thread is closed again
+/// with no folder and no agent.
+fn reopen_while_undoing(point: &str) {
     let w = world();
     let folder = closed_with_agent(&w);
     w.home
         .harness_script("default", json!({ "session_start": false }));
-    w.home.stop_at("reopen.add_workspace.undo:before");
+    w.home.stop_at(point);
     let mut reopen = w.home.spawn_kk(&w.repo, &["reopen", "login"]);
     reopen.wait_for("the harness to start", || {
         (w.home.harness_starts().len() == 2).then_some(())
     });
     w.home.advance_clock(Duration::from_secs(61));
     let run = reopen.finish();
-    assert_eq!(run.signal, Some(libc::SIGKILL), "{run:?}");
+    // The reopen, or a hook of the new harness catching up for its own
+    // thread, may reach the point first. Whoever does is killed there.
+    let fired = w.home.layout().stop_at().with_extension("fired");
+    assert!(
+        run.signal == Some(libc::SIGKILL) || fired.exists(),
+        "{point}: no kk reached it: {run:?}"
+    );
     std::fs::remove_file(w.home.layout().stop_at()).ok();
-    w.kk(&["ls"]).expect_ok();
-    assert_eq!(w.thread("login")["lifecycle"], "closed");
-    assert!(!folder.exists());
+    catch_up_until_settled(&w, point);
+    assert_eq!(w.thread("login")["lifecycle"], "closed", "{point}");
+    assert!(!folder.exists(), "{point}");
+    assert!(
+        !w.workspaces().contains(&"app-kiki-login".to_string()),
+        "{point}"
+    );
+    assert!(w.live_sessions("login").is_empty(), "{point}");
+    again_changes_nothing(&w, point);
+}
+
+/// A crash while a restart is undone after its new agent never reported
+/// in: the next catch-up finishes the undo. The old agent was already
+/// ended, so the thread is left with no harness, which shows `stopped`.
+fn restart_while_undoing(point: &str) {
+    let w = world();
+    w.new_thread("login");
+    w.home
+        .harness_script("default", json!({ "session_start": false }));
+    w.home.stop_at(point);
+    let mut restart = w.home.spawn_kk(&w.repo, &["restart", "login"]);
+    restart.wait_for("the new harness to start", || {
+        (w.home.harness_starts().len() == 2).then_some(())
+    });
+    w.home.advance_clock(Duration::from_secs(61));
+    let run = restart.finish();
+    // The restart, or a hook of the new harness catching up for its own
+    // thread, may reach the point first. Whoever does is killed there.
+    let fired = w.home.layout().stop_at().with_extension("fired");
+    assert!(
+        run.signal == Some(libc::SIGKILL) || fired.exists(),
+        "{point}: no kk reached it: {run:?}"
+    );
+    std::fs::remove_file(w.home.layout().stop_at()).ok();
+    catch_up_until_settled(&w, point);
+    assert!(w.live_sessions("login").is_empty(), "{point}");
+    let state = w
+        .home
+        .rows("SELECT state FROM operations WHERE kind = 'restart'");
+    assert_eq!(state[0]["state"], "undone", "{point}");
+    let shown = w.kk(&["status", "login", "--json"]);
+    shown.expect_ok();
+    assert_eq!(
+        shown.json()["agent"],
+        "stopped",
+        "{point}: {:?} {:?} {:?}",
+        w.home
+            .rows("SELECT attempt, state, end_reason, last_hook FROM sessions"),
+        w.home
+            .events()
+            .iter()
+            .map(|event| event["kind"].clone())
+            .collect::<Vec<_>>(),
+        w.home.harness_log()
+    );
+    again_changes_nothing(&w, point);
+}
+
+crash_tests!(REOPEN_UNDOING, reopen_while_undoing, {
+    reopen_undoing_before_the_wait => "reopen.session_started.undo:before",
+    reopen_undoing_after_the_wait => "reopen.session_started.undo:after",
+    reopen_undoing_before_the_agent => "reopen.start_agent.undo:before",
+    reopen_undoing_after_the_agent => "reopen.start_agent.undo:after",
+    reopen_undoing_before_copying => "reopen.copy_ignored.undo:before",
+    reopen_undoing_after_copying => "reopen.copy_ignored.undo:after",
+    reopen_undoing_before_the_bookmark => "reopen.create_bookmark.undo:before",
+    reopen_undoing_after_the_bookmark => "reopen.create_bookmark.undo:after",
+    reopen_undoing_before_the_workspace => "reopen.add_workspace.undo:before",
+    reopen_undoing_after_the_workspace => "reopen.add_workspace.undo:after",
+    reopen_undoing_before_the_save => "reopen.undone:before",
+});
+
+crash_tests!(RESTART_UNDOING, restart_while_undoing, {
+    restart_undoing_before_the_wait => "restart.session_started.undo:before",
+    restart_undoing_after_the_wait => "restart.session_started.undo:after",
+    restart_undoing_before_the_agent => "restart.start_agent.undo:before",
+    restart_undoing_after_the_agent => "restart.start_agent.undo:after",
+    restart_undoing_before_ending => "restart.end_old_agent.undo:before",
+    restart_undoing_after_ending => "restart.end_old_agent.undo:after",
+    restart_undoing_before_the_save => "restart.undone:before",
+});
+
+/// A hook catches up for its own thread, so an agent's next hook finishes
+/// its thread's interrupted work even when nobody runs a command.
+#[test]
+fn a_hook_of_the_thread_finishes_its_interrupted_work() {
+    let w = world();
+    let folder = quiet_thread(&w);
+    let point = "cleanup.forget_workspace:before";
+    killed_at(&w, point, &["close", "login"]);
+    assert_eq!(w.thread("login")["lifecycle"], "closing");
+
+    // A hook of another thread leaves it alone.
+    let run = w.home.hook(
+        &w.repo,
+        "Stop",
+        &json!({}),
+        &[("KIKI_THREAD", "someone-else")],
+    );
+    run.expect_ok();
+    assert_eq!(w.thread("login")["lifecycle"], "closing");
+
+    let run = w.home.hook(
+        &w.repo,
+        "Stop",
+        &json!({}),
+        &[("KIKI_THREAD", &w.id("login"))],
+    );
+    run.expect_ok();
+    assert!(run.stdout.is_empty() && run.stderr.is_empty(), "{run:?}");
+    assert_closed(&w, &folder, point);
 }

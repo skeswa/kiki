@@ -734,6 +734,14 @@ fn set_state(
             )
             .map_err(db("change an operation's state"))?;
         if changed == 1 && to == "undoing" {
+            // Undoing a step gets its own MAX_TRIES. Without this, a step
+            // that went forward once and then had one undo cut short by a
+            // crash would count 3 tries and make the operation stuck.
+            tx.execute(
+                "UPDATE operation_steps SET tries = 0 WHERE operation_id = ?1",
+                [&op.operation_id],
+            )
+            .map_err(db("start counting undo tries"))?;
             event(
                 tx,
                 op,
