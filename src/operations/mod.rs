@@ -197,6 +197,7 @@ pub trait Step: Sync {
 /// Every kind of operation this build knows.
 pub fn kind(name: &str) -> Option<&'static dyn OperationKind> {
     match name {
+        "arrive" => Some(&crate::arrive::fold::FOLD),
         "cleanup" => Some(&crate::cleanup::CLEANUP),
         "create" => Some(&crate::thread::create::CREATE),
         "trash_restore" => Some(&crate::cleanup::restore::RESTORE),

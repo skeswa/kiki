@@ -226,6 +226,11 @@ pub fn wait(
                     cwd: cwd.to_path_buf(),
                 },
             )?;
+            // The threads waited for move toward arriving: their checks
+            // start, and a ready one folds when its parent is idle
+            // (`docs/reference/book/07-publishing.md#proposed-work`).
+            let owner = !crate::caller::is_agent();
+            let _ = crate::arrive::drive_threads(cx, store, &ids, owner);
             caught_up = Instant::now();
         }
         views = look.views(cx, store.reader(), &ids)?;
@@ -510,7 +515,15 @@ impl Look {
                 self.chains.insert(repo.repo_id.clone(), (op, chains));
             }
             let chain = self.chains[&repo.repo_id].1.get(id).cloned();
-            views.push(view::view(cx, conn, settings, chain, row)?);
+            // The thread's row and its agent are read in one snapshot. A
+            // `Stop` hook saves the agent's turn and its last message
+            // together, and reading them apart could pair a finished turn
+            // with the message before it.
+            let snapshot = conn.unchecked_transaction().map_err(db("start a read"))?;
+            let row = view::row(&snapshot, id)?
+                .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {id}")))?;
+            views.push(view::view(cx, &snapshot, settings, chain, row)?);
+            snapshot.finish().map_err(db("end a read"))?;
         }
         Ok(views)
     }

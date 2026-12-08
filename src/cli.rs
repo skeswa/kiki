@@ -299,6 +299,32 @@ enum Command {
         rest: Vec<String>,
     },
 
+    /// Say yes, or no, to proposed work that waits for your approval.
+    Approve {
+        /// A thread's name or id.
+        thread: String,
+        /// Say no instead. The thread becomes active again.
+        #[arg(long, requires = "message")]
+        reject: bool,
+        /// Your reason, for --reject.
+        #[arg(short = 'm', long = "message")]
+        message: Option<String>,
+    },
+
+    /// Runs one check of proposed work, in the background. Hidden, because
+    /// only kiki starts it; see `docs/reference/book/07-publishing.md#checks`.
+    #[command(hide = true)]
+    RunCheck {
+        /// The arrival's id.
+        arrival: String,
+        /// The exact tip the check judges.
+        tip: String,
+        /// The check's place in the list, from 0.
+        position: i64,
+        /// Which try this is, from 1.
+        attempt: i64,
+    },
+
     /// What Rex runs in a new agent terminal: claims one launch attempt
     /// and becomes the harness. Hidden, because only kiki asks for it; see
     /// `docs/reference/book/13-architecture/terminal-runtime.md#launching-an-agent-once`.
@@ -408,6 +434,17 @@ pub fn run(outside: Outside) -> ExitCode {
     };
     if let Some(Command::Hook { event, .. }) = &cli.command {
         return hook(&outside, event.as_deref());
+    }
+    // A check runner is nobody's agent and must not catch up: the
+    // command that started it already did.
+    if let Some(Command::RunCheck {
+        arrival,
+        tip,
+        position,
+        attempt,
+    }) = &cli.command
+    {
+        return crate::arrive::checks::run(&outside, arrival, tip, *position, *attempt);
     }
     // A mistake in the settings file stops every command with code 2,
     // except `kk config`, which shows the mistake
@@ -548,8 +585,14 @@ pub fn run(outside: Outside) -> ExitCode {
                 unfinished,
                 cancel,
                 with_children,
+                confirmed: false,
             },
         ),
+        Some(Command::Approve {
+            thread,
+            reject,
+            message,
+        }) => lifecycle::approve(&outside, &thread, reject.then_some(message).flatten()),
         Some(Command::Reopen { thread, over_limit }) => {
             lifecycle::reopen(&outside, &thread, over_limit)
         }
@@ -609,6 +652,7 @@ pub fn run(outside: Outside) -> ExitCode {
             Err(crate::thread::launch::launcher(&outside, &thread, attempt))
         }
         Some(Command::Hook { .. }) => unreachable!("hooks return above"),
+        Some(Command::RunCheck { .. }) => unreachable!("check runners return above"),
     };
     match result {
         Ok(output) => {

@@ -1,0 +1,853 @@
+//! Closing finished work: proposing it, its checks and approval, and
+//! folding a helper into its parent. The rows are in the "Closing and
+//! arriving" table of `docs/reference/book/14-testing.md`, and the rules
+//! in `docs/reference/book/07-publishing.md`.
+//!
+//! A family here is a thread `auth` with a helper `helper` that its agent
+//! made, both without a harness, so they are fast. A test that needs an
+//! agent gives one with [`support::Home::live_agent`] and sends its hooks.
+//! Checks run as real detached `kk run-check` processes, so the tests wait
+//! for their results with a time limit; nothing sleeps.
+
+use std::path::PathBuf;
+
+use kiki::arrive::fold::FOLD;
+use kiki::operations::forward_stop_points;
+use serde_json::{Value, json};
+
+use super::support::{Thread, wait_for};
+use super::{SOON, World, read, world};
+
+/// A thread `auth` and its helper `helper`, which `auth`'s agent made.
+/// Both have bookmarks where kiki put them. The helper has one finished
+/// revision, `tip`. `auth` has unfinished work in `wip.txt`.
+struct Family {
+    w: World,
+    auth: Thread,
+    helper: Thread,
+    trunk: String,
+    tip: String,
+}
+
+/// The settings every family uses, plus `more`: no quiet period, so an
+/// idle parent's moment comes at once.
+fn family(more: &str) -> Family {
+    let w = world();
+    w.home
+        .write_config(&format!("[update]\nquiet_period = \"0s\"\n{more}"));
+    let trunk = w.home.commit(&w.repo, "main");
+    let auth = w.home.add_thread(&w.repo, &w.repo_id, "auth");
+    w.home.add_bookmark(&w.repo, &auth);
+    let helper = w
+        .home
+        .add_child(&w.repo, &w.repo_id, "helper", &auth, &trunk);
+    w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET created_by = ?1 WHERE thread_id = ?2",
+            [&auth.id, &helper.id],
+        )
+        .unwrap();
+    });
+    w.home.add_bookmark(&w.repo, &helper);
+    std::fs::write(auth.workspace.join("wip.txt"), "half done\n").unwrap();
+    let tip = w.home.finish(&helper, "helper.txt", "Add the helper");
+    Family {
+        w,
+        auth,
+        helper,
+        trunk,
+        tip,
+    }
+}
+
+impl Family {
+    /// Runs `kk` as `auth`'s agent, in its folder.
+    fn as_auth(&self, args: &[&str]) -> super::Run {
+        self.w.home.kk_env(
+            &self.auth.workspace,
+            args,
+            &[("KIKI_THREAD", &self.auth.id)],
+        )
+    }
+
+    fn row(&self, slug: &str) -> Value {
+        self.w.thread(slug)
+    }
+
+    fn arrival(&self) -> Value {
+        self.w
+            .home
+            .rows(&format!(
+                "SELECT * FROM arrivals WHERE thread_id = '{}' ORDER BY created_at DESC",
+                self.helper.id
+            ))
+            .into_iter()
+            .next()
+            .expect("an arrival")
+    }
+
+    /// Runs `kk status helper` until the arrival is in `state`. Status
+    /// collects check results and starts the helper's checks.
+    fn until_arrival(&self, state: &str) -> Value {
+        wait_for(&format!("the arrival to be {state}"), SOON, || {
+            self.w.kk(&["status", "helper"]).expect_ok();
+            let arrival = self.arrival();
+            (arrival["state"] == state).then_some(arrival)
+        })
+    }
+
+    /// The parent's commit below `@`: its newest finished revision.
+    fn auth_below_at(&self) -> String {
+        self.w.home.commit(&self.auth.workspace, "@-")
+    }
+
+    fn notes(&self, thread: &Thread, kind: &str) -> Vec<Value> {
+        self.w.home.rows(&format!(
+            "SELECT * FROM notes WHERE thread_id = '{}' AND kind = '{kind}' ORDER BY created_at",
+            thread.id
+        ))
+    }
+
+    /// Asserts that the helper folded into `auth` and was cleaned up.
+    fn assert_folded(&self) {
+        let auth = self.row("auth");
+        assert_eq!(auth["tip_commit"], json!(self.tip));
+        assert_eq!(self.auth_below_at(), self.tip);
+        // The parent's unfinished work sits on top, with the same bytes.
+        assert_eq!(read(&self.auth.workspace.join("wip.txt")), "half done\n");
+        let helper = self.row("helper");
+        assert_eq!(helper["lifecycle"], "closed");
+        assert_eq!(helper["arrived_how"], "folded");
+        assert!(!self.helper.workspace.exists());
+        let bookmarks = self.w.bookmarks();
+        assert!(!bookmarks.contains("helper "), "{bookmarks}");
+        assert!(
+            bookmarks.contains(&format!("auth {}", self.tip)),
+            "{bookmarks}"
+        );
+        assert_eq!(self.arrival()["state"], "arrived");
+    }
+}
+
+#[test]
+fn the_parents_agent_folds_its_helper_and_the_output_names_both_old_tips() {
+    let f = family("");
+    let run = f.as_auth(&["close", "helper"]);
+    run.expect_ok();
+    assert!(
+        run.stdout.contains(&format!(
+            "folded    {}, 1 revision(s), into auth",
+            &f.tip[..8]
+        )),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains(&format!(
+            "before    auth was {}, helper was {}",
+            &f.trunk[..8],
+            &f.tip[..8]
+        )),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("trash     "), "{}", run.stdout);
+    f.assert_folded();
+    let record: Value = serde_json::from_str(f.arrival()["fold_record"].as_str().unwrap()).unwrap();
+    assert_eq!(record["parent_old_tip"], json!(f.trunk));
+    assert_eq!(record["child_tip"], json!(f.tip));
+    // The parent's agent is told.
+    let notes = f.notes(&f.auth, "folded");
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0]["text"].as_str().unwrap().contains("helper folded"));
+    assert_eq!(f.w.home.events_of("folded").len(), 1);
+}
+
+#[test]
+fn an_owners_child_with_no_terminal_exits_3_naming_fold_and_keep() {
+    let f = family("");
+    f.w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET created_by = NULL WHERE thread_id = ?1",
+            [&f.helper.id],
+        )
+        .unwrap();
+    });
+    let run = f.w.kk(&["close", "helper", "--json"]);
+    run.expect_code(3);
+    let message = run.json()["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.contains("--fold or --keep"), "{message}");
+    assert_eq!(f.row("helper")["lifecycle"], "active");
+    assert!(f.w.home.rows("SELECT * FROM arrivals").is_empty());
+
+    // At a terminal, no to the fold, then yes to keeping it.
+    let mut terminal = f.w.home.kk_at_terminal(&f.w.repo, &["close", "helper"]);
+    let screen = terminal.wait_for("Fold it into auth?");
+    assert!(screen.contains("fold    into auth"), "{screen}");
+    terminal.type_line("n");
+    terminal.wait_for("Keep its revisions instead");
+    terminal.type_line("y");
+    let run = terminal.finish();
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(f.row("helper")["lifecycle"], "closed");
+    assert!(f.w.commit_exists(&f.tip));
+    assert_eq!(f.row("auth")["tip_commit"], Value::Null);
+}
+
+#[test]
+fn only_the_owner_or_the_parents_agent_may_fold() {
+    let f = family("");
+    let other = f.w.home.add_thread(&f.w.repo, &f.w.repo_id, "other");
+    // `other`'s agent made `helper`, so `helper` is in its reach. But
+    // `helper` folds into `auth`, so only `auth`'s agent or the owner may
+    // fold it.
+    f.w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET created_by = ?1 WHERE thread_id = ?2",
+            [&other.id, &f.helper.id],
+        )
+        .unwrap();
+    });
+    let run = f.w.home.kk_env(
+        &other.workspace,
+        &["close", "helper", "--json"],
+        &[("KIKI_THREAD", &other.id)],
+    );
+    run.expect_code(3);
+    assert_eq!(run.json()["error"]["reason"], "not_parent_agent");
+    assert_eq!(f.row("helper")["lifecycle"], "active");
+}
+
+#[test]
+fn a_check_runs_at_the_exact_tip_in_its_own_workspace_which_then_goes_to_the_trash() {
+    let f = family("[arrive.parent]\nchecks = [\"test -f helper.txt && test ! -f wip.txt\"]\n");
+    let run = f.as_auth(&["close", "helper", "--json"]);
+    run.expect_ok();
+    assert_eq!(run.json()["lifecycle"], "proposed");
+    assert_eq!(f.row("helper")["lifecycle"], "proposed");
+    let arrival = f.until_arrival("ready");
+    assert_eq!(arrival["tip"], json!(f.tip));
+
+    let checks = f.w.home.rows("SELECT * FROM arrival_checks");
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!(checks[0]["state"], "passed");
+    assert_eq!(checks[0]["tip"], json!(f.tip));
+    let folder = PathBuf::from(checks[0]["workspace"].as_str().unwrap());
+    assert!(!folder.exists());
+    let trash = f.w.home.rows("SELECT * FROM trash WHERE kind = 'check'");
+    assert_eq!(trash.len(), 1, "{trash:?}");
+    assert!(PathBuf::from(trash[0]["trash_path"].as_str().unwrap()).exists());
+    assert!(
+        !f.w.workspaces()
+            .iter()
+            .any(|name| name.starts_with("kiki-check-"))
+    );
+
+    // Ready, it waits for the parent; the agent's `kk sync` folds it.
+    let run = f.as_auth(&["sync"]);
+    run.expect_ok();
+    assert!(run.stdout.contains("folded    "), "{}", run.stdout);
+    f.assert_folded();
+}
+
+#[test]
+fn a_failed_check_wakes_the_helper_and_after_two_attempts_it_is_blocked() {
+    let f = family(
+        "[arrive.parent]\nchecks = [\"seq 1 300; echo broken; exit 3\"]\ncheck_attempts = 2\n",
+    );
+    let run = f.as_auth(&["close", "helper", "--json"]);
+    run.expect_ok();
+    assert_eq!(run.json()["lifecycle"], "proposed");
+    let arrival = f.until_arrival("wanted");
+    assert_eq!(arrival["check_tries"], 1);
+    assert_eq!(f.row("helper")["lifecycle"], "active");
+
+    // The helper is woken with the last 200 lines of output.
+    let notes = f.notes(&f.helper, "check_failed");
+    assert_eq!(notes.len(), 1);
+    let text = notes[0]["text"].as_str().unwrap();
+    assert!(text.contains("ended with code 3"), "{text}");
+    assert!(text.contains("broken"), "{text}");
+    assert!(text.contains("\n102\n"), "{text}");
+    assert!(!text.contains("\n101\n"), "{text}");
+    assert!(notes[0]["wake_id"].is_string());
+    // The parent is told too.
+    assert_eq!(f.notes(&f.auth, "child_result").len(), 1);
+    assert!(f.w.home.events_of("gate_failed").is_empty());
+
+    // A new finished tip is proposed again with no new `kk close`.
+    let fix = f.w.home.finish(&f.helper, "fix.txt", "Try a fix");
+    f.w.kk(&["status", "helper"]).expect_ok();
+    assert_eq!(f.row("helper")["lifecycle"], "proposed");
+    assert_eq!(f.arrival()["tip"], json!(fix));
+    let arrival = f.until_arrival("wanted");
+    assert_eq!(arrival["check_tries"], 2);
+
+    // Kiki stops proposing: the helper is blocked, and the owner and the
+    // parent are told.
+    let status = f.w.kk(&["status", "helper", "--json"]);
+    let conditions = status.json()["conditions"].clone();
+    assert!(
+        conditions.as_array().unwrap().contains(&json!("blocked")),
+        "{conditions}"
+    );
+    assert_eq!(f.w.home.events_of("gate_failed").len(), 1);
+    let told = f.notes(&f.auth, "child_result");
+    assert_eq!(told.len(), 2);
+    assert!(
+        told[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Kiki stops proposing")
+    );
+    f.w.home.finish(&f.helper, "more.txt", "Another try");
+    f.w.kk(&["status", "helper"]).expect_ok();
+    assert_eq!(f.row("helper")["lifecycle"], "active");
+    assert_eq!(f.arrival()["state"], "wanted");
+
+    // A new `kk close` resets the count; `--cancel` drops the wish.
+    let run = f.as_auth(&["close", "helper", "--json"]);
+    run.expect_ok();
+    assert_eq!(f.arrival()["check_tries"], 0);
+    assert_eq!(f.row("helper")["lifecycle"], "proposed");
+    let run = f.as_auth(&["close", "helper", "--cancel", "--json"]);
+    run.expect_ok();
+    assert_eq!(f.row("helper")["lifecycle"], "active");
+    let arrival = f.arrival();
+    assert_eq!(arrival["state"], "returned");
+}
+
+#[test]
+fn a_check_that_never_ends_is_stopped_at_its_timeout_with_the_repo_lock_free() {
+    let f = family("[arrive.parent]\nchecks = [\"sleep 600\"]\ncheck_timeout = \"1m\"\n");
+    f.as_auth(&["close", "helper"]).expect_ok();
+    // The runner claims its check, then waits on the test clock.
+    let pid = wait_for("the check to run", SOON, || {
+        f.w.home
+            .rows("SELECT pid FROM arrival_checks WHERE state = 'running'")
+            .first()
+            .and_then(|row| row["pid"].as_i64())
+    });
+    let until = f.w.home.waiting_until(pid as u32, "check");
+    let lock = format!("repo-{}.lock", f.w.repo_id);
+    assert!(f.w.home.try_lock(&lock).is_some());
+    f.w.home.set_clock(until + 1);
+    let arrival = f.until_arrival("wanted");
+    assert_eq!(arrival["check_tries"], 1);
+    let checks = f.w.home.rows("SELECT * FROM arrival_checks");
+    assert_eq!(checks[0]["state"], "timed_out");
+    let text = f.notes(&f.helper, "check_failed")[0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.contains("ran longer than its limit of 60s"), "{text}");
+}
+
+#[test]
+fn a_check_whose_process_is_gone_runs_again_and_after_3_tries_counts_as_a_failure() {
+    let f = family("[arrive.parent]\nchecks = [\"true\"]\n");
+    // Each runner is killed as soon as it claims its check. A stop point
+    // is taken once, so it is set again for the next runner.
+    f.w.home.stop_at("check.claimed");
+    f.as_auth(&["close", "helper"]).expect_ok();
+    for attempt in 1..=3 {
+        wait_for(&format!("runner {attempt} to be killed"), SOON, || {
+            (!f.w.home.layout().stop_at().exists()).then_some(())
+        });
+        if attempt < 3 {
+            f.w.home.stop_at("check.claimed");
+        }
+        wait_for(&format!("try {attempt} to be lost"), SOON, || {
+            f.w.kk(&["status", "helper"]).expect_ok();
+            let rows = f.w.home.rows(&format!(
+                "SELECT state FROM arrival_checks WHERE try = {attempt}"
+            ));
+            (rows.first().is_some_and(|row| row["state"] == "failed")).then_some(())
+        });
+    }
+    let arrival = f.until_arrival("wanted");
+    assert_eq!(arrival["check_tries"], 1);
+    assert_eq!(f.w.home.events_of("check_lost").len(), 3);
+    let text = f.notes(&f.helper, "check_failed")[0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.contains("ended 3 times without a result"), "{text}");
+}
+
+#[test]
+fn a_result_written_after_its_starter_died_is_read_and_not_run_again() {
+    let f = family("[arrive.parent]\nchecks = [\"echo ran >> ../runs.txt\"]\n");
+    // The `kk` that starts the check is killed right after it starts it.
+    f.w.home.stop_at("check.start:after");
+    let run = f.as_auth(&["close", "helper"]);
+    assert_eq!(run.signal, Some(libc::SIGKILL), "{run:?}");
+    std::fs::remove_file(f.w.home.layout().stop_at()).ok();
+    f.until_arrival("ready");
+    let runs = read(&f.w.home.state_dir().join("checks/runs.txt"));
+    assert_eq!(runs, "ran\n");
+    assert_eq!(f.w.home.rows("SELECT * FROM arrival_checks").len(), 1);
+}
+
+#[test]
+fn human_approval_holds_the_fold_until_kk_approve() {
+    let f = family("[arrive.parent]\napproval = \"human\"\n");
+    let run = f.as_auth(&["close", "helper", "--json"]);
+    run.expect_ok();
+    assert_eq!(f.arrival()["state"], "waiting_approval");
+    assert_eq!(f.row("helper")["lifecycle"], "proposed");
+    assert_eq!(f.w.home.events_of("approval_wanted").len(), 1);
+
+    // Only the owner approves.
+    let run = f.as_auth(&["approve", "helper", "--json"]);
+    run.expect_code(3);
+
+    let run = f.w.kk(&["approve", "helper"]);
+    run.expect_ok();
+    assert!(run.stdout.contains(&f.tip[..8]), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("1 revision(s), 1 file(s)"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("approved; folded"), "{}", run.stdout);
+    f.assert_folded();
+    assert_eq!(f.arrival()["approved_tip"], json!(f.tip));
+
+    // Nothing waits any more.
+    let run = f.w.kk(&["approve", "helper", "--json"]);
+    run.expect_code(4);
+}
+
+#[test]
+fn a_fold_waits_while_the_helper_has_an_unsaved_file() {
+    let f = family("[arrive.parent]\napproval = \"human\"\n");
+    f.as_auth(&["close", "helper"]).expect_ok();
+    // A file over jj's size limit appears after the close: jj will not
+    // save it, so folding now could lose it.
+    let big = vec![b'x'; 2 * 1024 * 1024];
+    std::fs::write(f.helper.workspace.join("big.bin"), &big).unwrap();
+    let run = f.w.kk(&["approve", "helper"]);
+    run.expect_ok();
+    assert!(run.stdout.contains("big.bin"), "{}", run.stdout);
+    assert_eq!(f.arrival()["state"], "ready");
+    assert_eq!(f.row("auth")["tip_commit"], Value::Null);
+    assert!(f.helper.workspace.join("big.bin").is_file());
+
+    // Once it is ignored, the fold goes on.
+    std::fs::write(f.helper.workspace.join(".gitignore"), "big.bin\n").unwrap();
+    f.w.kk(&["sync", "auth"]).expect_ok();
+    assert_eq!(f.row("auth")["tip_commit"], json!(f.tip));
+}
+
+#[test]
+fn a_rejection_makes_the_helper_active_with_the_reason_and_no_wake() {
+    let f = family("[arrive.parent]\napproval = \"human\"\n");
+    f.as_auth(&["close", "helper"]).expect_ok();
+    let run = f.w.kk(&["approve", "helper", "--reject", "-m", "no tests"]);
+    run.expect_ok();
+    assert!(run.stdout.contains("rejected"), "{}", run.stdout);
+    assert_eq!(f.row("helper")["lifecycle"], "active");
+    assert_eq!(f.arrival()["state"], "returned");
+    let notes = f.notes(&f.helper, "returned");
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0]["text"].as_str().unwrap().contains("no tests"));
+    assert!(notes[0]["wake_id"].is_null());
+    // `--reject` needs a reason.
+    f.w.kk(&["approve", "helper", "--reject"]).expect_code(2);
+}
+
+#[test]
+fn a_new_tip_after_approval_runs_every_gate_again() {
+    let f = family("[arrive.parent]\napproval = \"human\"\n");
+    // The parent's agent is in a turn, so the approved fold waits.
+    let agent = f.w.home.live_agent(&f.auth, "claude-code");
+    f.w.home
+        .agent_hook(&agent, "UserPromptSubmit", json!({"prompt": "go"}))
+        .expect_ok();
+    f.as_auth(&["close", "helper"]).expect_ok();
+    f.w.kk(&["approve", "helper"]).expect_ok();
+    assert_eq!(f.arrival()["state"], "ready");
+    assert_eq!(f.arrival()["approved_tip"], json!(f.tip));
+
+    let newer = f.w.home.finish(&f.helper, "more.txt", "More work");
+    f.w.kk(&["ls"]).expect_ok();
+    let arrival = f.arrival();
+    assert_eq!(arrival["tip"], json!(newer));
+    assert_eq!(arrival["state"], "waiting_approval");
+    assert_eq!(arrival["approved_tip"], Value::Null);
+    drop(agent);
+}
+
+#[test]
+fn a_clean_rebase_after_approval_keeps_it_and_runs_the_checks_again() {
+    let f = family("[arrive.parent]\napproval = \"human\"\nchecks = [\"true\"]\n");
+    let agent = f.w.home.live_agent(&f.auth, "claude-code");
+    f.w.home
+        .agent_hook(&agent, "UserPromptSubmit", json!({"prompt": "go"}))
+        .expect_ok();
+    f.as_auth(&["close", "helper"]).expect_ok();
+    f.until_arrival("waiting_approval");
+    f.w.kk(&["approve", "helper"]).expect_ok();
+    assert_eq!(f.arrival()["state"], "ready");
+
+    // The parent finishes new work in another file. The helper moves onto
+    // it cleanly when the owner syncs it.
+    std::fs::write(f.auth.workspace.join("auth.txt"), "auth\n").unwrap();
+    f.w.home
+        .jj(&f.auth.workspace, &["commit", "-m", "Add auth", "auth.txt"]);
+    f.w.kk(&["ls"]).expect_ok();
+    f.w.kk(&["sync", "helper"]).expect_ok();
+    let moved = f.w.home.commit(&f.helper.workspace, "@-");
+    assert_ne!(moved, f.tip);
+    f.w.kk(&["status", "helper"]).expect_ok();
+    let arrival = f.arrival();
+    assert_eq!(arrival["tip"], json!(moved));
+    assert_eq!(arrival["approved_tip"], json!(moved));
+    let checked = f.w.home.rows(&format!(
+        "SELECT * FROM arrival_checks WHERE tip = '{moved}'"
+    ));
+    assert_eq!(checked.len(), 1, "the checks ran again at the new tip");
+    f.until_arrival("ready");
+    drop(agent);
+}
+
+#[test]
+fn a_fold_waits_for_the_parents_safe_moment_and_keeps_its_unfinished_bytes() {
+    let f = family("");
+    let agent = f.w.home.live_agent(&f.auth, "claude-code");
+    f.w.home
+        .agent_hook(&agent, "UserPromptSubmit", json!({"prompt": "go"}))
+        .expect_ok();
+    // The owner folds the helper while the parent's agent works.
+    let run = f.w.kk(&["close", "helper", "--fold", "--json"]);
+    run.expect_ok();
+    assert_eq!(run.json()["lifecycle"], "proposed");
+    assert_eq!(f.arrival()["state"], "ready");
+    assert_eq!(f.row("auth")["tip_commit"], Value::Null);
+
+    // At the turn's end, the hook folds it.
+    // At the first `Stop`, kiki asks the agent to finish `wip.txt`, so the
+    // turn goes on. At the next, the turn ends.
+    for again in [false, true] {
+        f.w.home
+            .agent_hook(
+                &agent,
+                "Stop",
+                json!({
+                    "stop_hook_active": again,
+                    "last_assistant_message": "done",
+                    "background_tasks": [],
+                }),
+            )
+            .expect_ok();
+    }
+    assert_eq!(f.arrival()["state"], "arrived");
+    assert_eq!(f.row("auth")["tip_commit"], json!(f.tip));
+    assert_eq!(f.auth_below_at(), f.tip);
+    assert_eq!(read(&f.auth.workspace.join("wip.txt")), "half done\n");
+    // The hook leaves the cleanup to a command or the watcher.
+    assert_eq!(f.row("helper")["lifecycle"], "arrived");
+    f.w.kk(&["close", "helper"]).expect_ok();
+    f.assert_folded();
+    drop(agent);
+}
+
+#[test]
+fn two_helpers_fold_one_at_a_time_and_the_second_is_updated_first() {
+    let f = family("");
+    let second =
+        f.w.home
+            .add_child(&f.w.repo, &f.w.repo_id, "second", &f.auth, &f.trunk);
+    f.w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET created_by = ?1 WHERE thread_id = ?2",
+            [&f.auth.id, &second.id],
+        )
+        .unwrap();
+    });
+    let other = f.w.home.finish(&second, "second.txt", "Add the second");
+    f.as_auth(&["close", "helper"]).expect_ok();
+    assert_eq!(f.row("auth")["tip_commit"], json!(f.tip));
+
+    // The second sits on the old tip, so it is updated before it folds.
+    let run = f.as_auth(&["close", "second", "--json"]);
+    run.expect_ok();
+    assert_eq!(run.json()["how"], "folded", "{}", run.stdout);
+    let tip = f.row("auth")["tip_commit"].as_str().unwrap().to_string();
+    assert_ne!(tip, other);
+    let parents = f.w.home.jj(
+        &f.w.repo,
+        &[
+            "log",
+            "--no-graph",
+            "-r",
+            &format!("{tip}-"),
+            "-T",
+            "commit_id",
+        ],
+    );
+    assert_eq!(parents.trim(), f.tip);
+    assert_eq!(
+        read(&f.auth.workspace.join("second.txt")),
+        "Add the second\n"
+    );
+    assert_eq!(
+        read(&f.auth.workspace.join("helper.txt")),
+        "Add the helper\n"
+    );
+    // Each fold had its own operation, one after the other.
+    let folds =
+        f.w.home
+            .rows("SELECT state FROM operations WHERE kind = 'arrive'");
+    assert_eq!(folds.len(), 2);
+}
+
+#[test]
+fn a_helper_proposed_into_a_thread_that_closes_is_active_again_with_the_reason() {
+    let f = family("[arrive.parent]\napproval = \"human\"\n");
+    f.as_auth(&["close", "helper"]).expect_ok();
+    // The owner closes `auth` first, keeping its work, via the database
+    // stand-in for a landing.
+    f.w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET lifecycle = 'closed' WHERE thread_id = ?1",
+            [&f.auth.id],
+        )
+        .unwrap();
+    });
+    f.w.kk(&["ls"]).expect_ok();
+    assert_eq!(f.row("helper")["lifecycle"], "active");
+    let arrival = f.arrival();
+    assert_eq!(arrival["state"], "returned");
+    assert!(
+        arrival["reason"]
+            .as_str()
+            .unwrap()
+            .contains("auth is closed"),
+        "{arrival}"
+    );
+    assert_eq!(f.notes(&f.helper, "returned").len(), 1);
+}
+
+#[test]
+fn a_behind_helper_is_updated_first_and_a_conflict_stops_the_close() {
+    let f = family("");
+    // The parent finishes a change to the same file the helper changed.
+    std::fs::write(f.auth.workspace.join("helper.txt"), "from auth\n").unwrap();
+    f.w.home.jj(
+        &f.auth.workspace,
+        &["commit", "-m", "Change the helper file", "helper.txt"],
+    );
+    f.w.kk(&["ls"]).expect_ok();
+    let run = f.as_auth(&["close", "helper", "--json"]);
+    run.expect_code(4);
+    assert_eq!(run.json()["error"]["reason"], "conflicted");
+    assert_eq!(f.row("helper")["lifecycle"], "active");
+    assert!(f.w.home.rows("SELECT * FROM arrivals").is_empty());
+}
+
+#[test]
+fn trunk_gates_keep_a_root_thread_proposed_until_they_pass_then_keep_it() {
+    let w = world();
+    w.home
+        .write_config("[update]\nquiet_period = \"0s\"\n[arrive.trunk]\nchecks = [\"true\"]\n");
+    let login = w.home.add_thread(&w.repo, &w.repo_id, "login");
+    w.home.add_bookmark(&w.repo, &login);
+    let tip = w.home.finish(&login, "login.txt", "Add a login page");
+
+    let mut terminal = w.home.kk_at_terminal(&w.repo, &["close", "login"]);
+    let screen = terminal.wait_for("Close it?");
+    assert!(screen.contains("  check   true"), "{screen}");
+    terminal.type_line("y");
+    let run = terminal.finish();
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stdout.contains("proposed"), "{}", run.stdout);
+    assert_eq!(w.thread("login")["lifecycle"], "proposed");
+
+    wait_for("the gates to pass", SOON, || {
+        w.kk(&["close", "login"]).expect_ok();
+        (w.thread("login")["lifecycle"] == "closed").then_some(())
+    });
+    assert!(w.commit_exists(&tip));
+    assert!(
+        w.bookmarks().contains(&format!("login {tip}")),
+        "{}",
+        w.bookmarks()
+    );
+    let arrival = &w.home.rows("SELECT * FROM arrivals")[0];
+    assert_eq!(arrival["state"], "returned");
+    assert_eq!(arrival["reason"], "kept");
+}
+
+#[test]
+fn with_children_closes_the_deepest_first_after_asking() {
+    let w = world();
+    let trunk = w.home.commit(&w.repo, "main");
+    let tests = w.home.add_thread(&w.repo, &w.repo_id, "tests");
+    let docs = w
+        .home
+        .add_child(&w.repo, &w.repo_id, "docs", &tests, &trunk);
+    let agent = w.home.live_agent(&docs, "claude-code");
+
+    let run = w.kk(&["close", "tests", "--json"]);
+    run.expect_code(4);
+    assert_eq!(run.json()["error"]["reason"], "child_running");
+    assert!(
+        run.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("docs"),
+        "{}",
+        run.stdout
+    );
+    drop(agent);
+
+    // No terminal: exit 3.
+    w.kk(&["close", "tests", "--with-children"]).expect_code(3);
+    let mut terminal = w
+        .home
+        .kk_at_terminal(&w.repo, &["close", "tests", "--with-children"]);
+    let screen = terminal.wait_for("Close them all?");
+    assert!(screen.contains("  close   docs"), "{screen}");
+    terminal.type_line("y");
+    let run = terminal.finish();
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let closed: Vec<String> = w
+        .home
+        .events_of("thread_closed")
+        .iter()
+        .map(|event| event["thread_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(closed, [docs.id.clone(), tests.id.clone()]);
+}
+
+#[test]
+fn keeping_a_thread_with_children_that_must_move_is_refused_for_now() {
+    let w = world();
+    let trunk = w.home.commit(&w.repo, "main");
+    let tests = w.home.add_thread(&w.repo, &w.repo_id, "tests");
+    w.home.finish(&tests, "tests.txt", "Add tests");
+    w.home
+        .add_child(&w.repo, &w.repo_id, "docs", &tests, &trunk);
+    let run = w.kk(&["close", "tests", "--keep", "--json"]);
+    run.expect_code(4);
+    assert_eq!(run.json()["error"]["reason"], "not_built");
+    assert!(
+        run.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("children")
+    );
+    assert_eq!(w.thread("tests")["lifecycle"], "active");
+}
+
+// Crash tests: `kk close` is killed at each stop point of a fold. Then a
+// plain `kk ls` finishes or undoes it, `kk close helper` ends the job,
+// and a second `kk ls` changes nothing.
+
+fn fold_crash(point: &str) {
+    let f = family("");
+    f.w.home.stop_at(point);
+    let run = f.w.kk(&["close", "helper", "--fold"]);
+    assert_eq!(run.signal, Some(libc::SIGKILL), "{point}: {run:?}");
+    std::fs::remove_file(f.w.home.layout().stop_at()).ok();
+
+    f.w.kk(&["ls"]).expect_ok();
+    assert!(
+        f.w.home
+            .rows("SELECT 1 FROM operations WHERE state IN ('running','undoing','stuck')")
+            .is_empty(),
+        "{point}: an operation did not settle"
+    );
+    // Before files began to move, the fold was undone, and the helper
+    // still waits to arrive. From then on, it went forward.
+    let state = f.arrival()["state"].clone();
+    let undone = matches!(point, "arrive.save:before" | "arrive.save:after");
+    assert_eq!(state, if undone { "ready" } else { "arrived" }, "{point}");
+    assert_eq!(
+        read(&f.auth.workspace.join("wip.txt")),
+        "half done\n",
+        "{point}"
+    );
+    f.w.kk(&["close", "helper"]).expect_ok();
+    f.assert_folded();
+    assert_eq!(f.notes(&f.auth, "folded").len(), 1, "{point}");
+
+    let before = crash_snapshot(&f);
+    f.w.kk(&["ls"]).expect_ok();
+    assert_eq!(
+        crash_snapshot(&f),
+        before,
+        "{point}: a second catch-up changed something"
+    );
+}
+
+fn crash_snapshot(f: &Family) -> Value {
+    json!({
+        "threads": f.w.home.rows(
+            "SELECT thread_id, lifecycle, tip_commit, bookmark_commit FROM threads ORDER BY thread_id"
+        ),
+        "arrivals": f.w.home.rows("SELECT arrival_id, state FROM arrivals"),
+        "operations": f.w.home.rows("SELECT operation_id, state FROM operations ORDER BY operation_id"),
+        "events": f.w.home.events().iter().map(|event| event["kind"].clone()).collect::<Vec<_>>(),
+        "workspaces": f.w.workspaces(),
+        "bookmarks": f.w.bookmarks(),
+    })
+}
+
+const FOLD_POINTS: &[&str] = &[
+    "arrive.save:before",
+    "arrive.save:after",
+    "arrive.prepare:before",
+    "arrive.prepare:after",
+    "arrive.restore:before",
+    "arrive.restore:after",
+    "arrive.rebase:before",
+    "arrive.rebase:after",
+    "arrive.swap:before",
+    "arrive.swap:after",
+    "arrive.prove:before",
+    "arrive.prove:after",
+    "arrive.drop_copy:before",
+    "arrive.drop_copy:after",
+    "arrive.bookmark:before",
+    "arrive.bookmark:after",
+    "arrive.finish:before",
+];
+
+#[test]
+fn the_crash_tests_name_every_stop_point_of_a_fold() {
+    assert_eq!(forward_stop_points(&FOLD), FOLD_POINTS);
+}
+
+macro_rules! fold_crash_tests {
+    ($($name:ident => $point:literal,)*) => {
+        $(
+            #[test]
+            fn $name() {
+                fold_crash($point);
+            }
+        )*
+    };
+}
+
+fold_crash_tests! {
+    a_fold_killed_before_save => "arrive.save:before",
+    a_fold_killed_after_save => "arrive.save:after",
+    a_fold_killed_before_prepare => "arrive.prepare:before",
+    a_fold_killed_after_prepare => "arrive.prepare:after",
+    a_fold_killed_before_restore => "arrive.restore:before",
+    a_fold_killed_after_restore => "arrive.restore:after",
+    a_fold_killed_before_rebase => "arrive.rebase:before",
+    a_fold_killed_after_rebase => "arrive.rebase:after",
+    a_fold_killed_before_swap => "arrive.swap:before",
+    a_fold_killed_after_swap => "arrive.swap:after",
+    a_fold_killed_before_prove => "arrive.prove:before",
+    a_fold_killed_after_prove => "arrive.prove:after",
+    a_fold_killed_before_drop_copy => "arrive.drop_copy:before",
+    a_fold_killed_after_drop_copy => "arrive.drop_copy:after",
+    a_fold_killed_before_bookmark => "arrive.bookmark:before",
+    a_fold_killed_after_bookmark => "arrive.bookmark:after",
+    a_fold_killed_before_finish => "arrive.finish:before",
+}

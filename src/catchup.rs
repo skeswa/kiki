@@ -173,6 +173,16 @@ pub fn catch_up_only(
         ));
     }
 
+    // Arrivals: collect check results and follow what changed. The
+    // watcher also starts checks, folds, and cleans up; a hook starts its
+    // own thread's checks (`crate::arrive`).
+    report.warnings.extend(crate::arrive::look(
+        cx,
+        store,
+        &within,
+        matches!(scope, Scope::Watcher),
+    ));
+
     // Only the watcher starts base updates for every thread: a command or
     // hook that notices one leaves it to the watcher, and a hook runs its
     // own thread's at a safe moment (`05-cascade.md#idle-agents`).

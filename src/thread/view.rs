@@ -340,7 +340,20 @@ pub fn view(
     {
         conditions.push("recovery");
     }
-    if agent.display == "blocked" {
+    // A thread whose checks failed `check_attempts` times is blocked too:
+    // kiki stopped proposing it (`07-publishing.md#checks`).
+    let gave_up: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM arrivals WHERE thread_id = ?1 AND state = 'wanted'
+               AND check_tries > 0 AND EXISTS (SELECT 1 FROM events e
+                 WHERE e.thread_id = ?1 AND e.kind = 'gate_failed'
+                   AND json_extract(e.detail, '$.arrival_id') = arrivals.arrival_id
+                   AND json_extract(e.detail, '$.attempts') = arrivals.check_tries))",
+            [&row.thread_id],
+            |found| found.get(0),
+        )
+        .map_err(db("read a thread's arrival"))?;
+    if agent.display == "blocked" || gave_up {
         conditions.push("blocked");
     }
     // Stale: unlanded and untouched for `[cleanup] stale_after`. A hook

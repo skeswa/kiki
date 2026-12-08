@@ -294,12 +294,40 @@ fn details(cx: &Context<'_>, view: &View) -> Vec<String> {
 }
 
 /// `kk status`: one thread, or the repo when no thread is meant.
+/// The `gates` line of `kk status`: where the newest arrival stands.
+fn gates_line(arrival: &Value) -> String {
+    let Some(state) = arrival["state"].as_str() else {
+        return "  gates     none".to_string();
+    };
+    let target = arrival["target"].as_str().unwrap_or("trunk");
+    let tip = short(arrival["tip"].as_str().unwrap_or_default());
+    let checks: Vec<String> = arrival["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|check| {
+            format!(
+                "{} {}",
+                check["command"].as_str().unwrap_or_default(),
+                check["state"].as_str().unwrap_or_default()
+            )
+        })
+        .collect();
+    let mut line = format!("  gates     {state} at {tip}, into {target}");
+    if !checks.is_empty() {
+        line.push_str(&format!("; {}", checks.join(", ")));
+    }
+    if let Some(reason) = arrival["reason"].as_str() {
+        line.push_str(&format!("; {reason}"));
+    }
+    line
+}
+
 pub(crate) fn status(
     outside: &crate::outside::Outside,
     thread: Option<&str>,
 ) -> Result<Output, Failure> {
-    let Started { cx, store, cwd } = begin(outside)?;
-    let conn = store.reader();
+    let Started { cx, mut store, cwd } = begin(outside)?;
     let thread_id = match which::resolve(&store, thread, &cwd)? {
         Meant::Thread(id) => id,
         Meant::Repo(repo) => return repo_status(&cx, &store, &repo),
@@ -312,6 +340,12 @@ pub(crate) fn status(
             .with_next("kk ls"));
         }
     };
+    // A command starts the checks of the thread it was asked about
+    // (`docs/reference/book/07-publishing.md#checks`). Status only looks,
+    // so it folds nothing.
+    let warnings = crate::arrive::start_checks(&cx, &mut store, &thread_id);
+    super::warn(&warnings);
+    let conn = store.reader();
     let (repo, view) = one_view(&cx, conn, &thread_id)?;
     let row = &view.row;
 
@@ -372,7 +406,8 @@ pub(crate) fn status(
     shape["notes_waiting"] = json!(notes_waiting);
     shape["messages_waiting"] = json!(messages_waiting);
     shape["last_message"] = json!(last_message);
-    shape["arrival"] = Value::Null;
+    let arrival = crate::thread::close::proposal(&cx, &store, &row.thread_id)?;
+    shape["arrival"] = arrival.clone();
     let bookmark = view.chain.as_ref().map(|chain| &chain.bookmark);
     shape["bookmark_state"] = match bookmark {
         Some(Bookmark::Ours { at }) => json!({ "state": "kiki", "at": [at] }),
@@ -461,7 +496,7 @@ pub(crate) fn status(
             plural(notes_waiting as usize, "note", "notes")
         ));
     }
-    lines.push("  gates     none".to_string());
+    lines.push(gates_line(&arrival));
     for event in &events {
         lines.push(format!(
             "  event     {} at {}",

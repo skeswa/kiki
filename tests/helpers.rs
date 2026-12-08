@@ -573,7 +573,7 @@ fn an_agent_waits_for_its_proposed_helper_to_be_ready_but_never_for_its_fold() {
         "UPDATE threads SET created_by = '{auth}', lifecycle = 'proposed' WHERE thread_id = '{helper}';
          INSERT INTO arrivals (arrival_id, thread_id, target_id, tip, base, state, approval,
              created_at)
-           VALUES ('a-1', '{helper}', '{auth}', '{trunk}', '{trunk}', 'checking', 'none', 0);",
+           VALUES ('a-1', '{helper}', '{auth}', '{trunk}', '{trunk}', 'waiting_approval', 'human', 0);",
         auth = auth.id,
         helper = helper.id
     ));
