@@ -322,6 +322,17 @@ impl Home {
         self.commit(&thread.workspace, "@-")
     }
 
+    /// Moves trunk, as a fetch would: writes `file` in the repo's main
+    /// folder, commits it, and pushes `main` to the test's own `origin`, so
+    /// `main@origin` moves. Returns the new trunk commit.
+    pub fn move_trunk(&self, repo: &Path, file: &str) -> String {
+        std::fs::write(repo.join(file), "from trunk\n").unwrap();
+        self.jj(repo, &["commit", "-m", &format!("add {file}")]);
+        self.jj(repo, &["bookmark", "set", "main", "-r", "@-"]);
+        self.jj(repo, &["git", "push", "--bookmark", "main"]);
+        self.commit(repo, "main@origin")
+    }
+
     /// The thread's rows in `base_updates`, oldest first, with only the
     /// columns that say where it goes and how far it got.
     pub fn base_updates(&self, thread_id: &str) -> Vec<Value> {

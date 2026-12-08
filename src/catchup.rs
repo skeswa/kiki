@@ -490,8 +490,9 @@ fn save(
             if !crate::chain::record(tx, &repo.repo_id, now, chains)? {
                 return Ok(false);
             }
-            // A child whose parent's finished tip moved is now `behind`.
-            behind::record(tx, &repo.repo_id, now, chains)?;
+            // A child whose parent's finished tip moved is now `behind`,
+            // and so is a root thread when trunk moved.
+            behind::record(tx, &repo.repo_id, now, chains, trunk)?;
         }
         let changed = if before.exists {
             tx.execute(

@@ -105,6 +105,9 @@ pub struct Chain {
     pub diverged: Option<String>,
     /// The commit that the lowest revision sits on.
     pub sits_on: Option<String>,
+    /// Whether `sits_on` is trunk or below it. A root thread then follows
+    /// trunk (`docs/reference/book/05-cascade.md#trunk`).
+    pub sits_on_trunk: bool,
     pub bookmark: Bookmark,
     /// The row's remembered tip and bookmark when this was read, so a
     /// save can tell if the row changed since.
@@ -483,6 +486,12 @@ fn one_chain(thread: &Known, graph: &Graph, at: &str, set: &HashSet<String>) -> 
 
     let diverged = shape_problem(thread, graph, set);
     let sits_on = lowest(graph, set).and_then(|low| graph.nodes[&low].parents.first().cloned());
+    // The graph leaves out what is below trunk, apart from a few commits
+    // kiki names. A parent of the chain that the graph lacks is below
+    // trunk, since every other ancestor of a working revision is in it.
+    let sits_on_trunk = sits_on
+        .as_ref()
+        .is_some_and(|commit| graph.nodes.get(commit).is_none_or(|node| node.in_trunk));
 
     // Walk up from the base. An empty revision blocks nothing; the first
     // one that is neither finished nor empty ends the finished part.
@@ -538,6 +547,7 @@ fn one_chain(thread: &Known, graph: &Graph, at: &str, set: &HashSet<String>) -> 
         conflicted,
         diverged,
         sits_on,
+        sits_on_trunk,
         bookmark,
         revisions,
         seen: (

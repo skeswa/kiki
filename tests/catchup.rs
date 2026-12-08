@@ -18,14 +18,6 @@ fn trunk(home: &Home, repo: &Path) -> String {
     )
 }
 
-/// Makes a new commit on trunk and pushes it, so `main@origin` moves.
-fn move_trunk(home: &Home, repo: &Path, file: &str) {
-    std::fs::write(repo.join(file), "new\n").unwrap();
-    home.jj(repo, &["commit", "-m", &format!("add {file}")]);
-    home.jj(repo, &["bookmark", "set", "main", "-r", "@-"]);
-    home.jj(repo, &["git", "push", "--bookmark", "main"]);
-}
-
 fn seen(home: &Home) -> Value {
     home.rows("SELECT counter, op_heads, trunk, problem FROM jj_seen")
         .pop()
@@ -91,7 +83,7 @@ fn a_trunk_move_is_one_event_even_when_callers_race() {
 
     // A second `kk ls` runs in the middle of the first: after the first
     // noted the counter, while it reads jj. The second saves first.
-    move_trunk(&home, &repo, "t1.txt");
+    home.move_trunk(&repo, "t1.txt");
     let t1 = trunk(&home, &repo);
     home.jj_fault(
         "race",
@@ -106,7 +98,7 @@ fn a_trunk_move_is_one_event_even_when_callers_race() {
     assert_eq!(seen(&home)["trunk"], json!(t1));
 
     // Eight callers at once still make one event.
-    move_trunk(&home, &repo, "t2.txt");
+    home.move_trunk(&repo, "t2.txt");
     let t2 = trunk(&home, &repo);
     let children: Vec<_> = (0..8)
         .map(|_| {

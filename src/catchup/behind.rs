@@ -15,10 +15,20 @@
 //! (`05-cascade.md#waiting-updates-merge`). Once an update has started,
 //! its target is fixed, and a later change makes a second, waiting row.
 //!
-//! Only updates that come from a parent thread are written here. Trunk
-//! updates for root threads wait for landing detection, which must run
-//! first (`05-cascade.md#what-starts-an-update`); issue #38 leaves them to
-//! that work.
+//! Trunk is a parent too (`05-cascade.md#trunk`). When a fetch moves
+//! trunk, each root thread that is not pinned gets a waiting update onto
+//! trunk's newest commit. Only root threads follow trunk directly: the
+//! threads above one are rebuilt by jj when it moves, and then wait for
+//! the Rewritten shape.
+//!
+//! Known gap: the book says landing detection runs before any trunk update
+//! (`05-cascade.md#what-starts-an-update`), so that a thread whose work
+//! trunk already holds is not moved onto it. Landing detection comes in
+//! Stage 4 (`15-build-sequencing.md#stage-4-landing-and-cleanup`). Until
+//! then, work that trunk took in by a merge drops out of the thread's
+//! chain by itself, as the chain stops at trunk. But work that trunk took
+//! in as a squash is moved onto that squash, and its revisions become
+//! empty. No edit is lost.
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
@@ -44,7 +54,9 @@ pub(crate) fn record(
     repo_id: &str,
     now: i64,
     chains: &Chains,
+    trunk: Option<&str>,
 ) -> Result<(), Failure> {
+    follow_trunk(tx, repo_id, now, chains, trunk)?;
     let children: Vec<(String, String, String)> = {
         let mut statement = tx
             .prepare(
@@ -111,6 +123,62 @@ pub(crate) fn record(
             })
         } else {
             None
+        };
+        settle(tx, repo_id, &thread_id, &synced_base, due, now)?;
+    }
+    Ok(())
+}
+
+/// Writes, changes, or drops the waiting trunk update of each root thread.
+fn follow_trunk(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    now: i64,
+    chains: &Chains,
+    trunk: Option<&str>,
+) -> Result<(), Failure> {
+    let roots: Vec<(String, String, bool)> = {
+        let mut statement = tx
+            .prepare(
+                "SELECT thread_id, synced_base, pinned FROM threads
+                 WHERE repo_id = ?1 AND parent_id IS NULL
+                   AND lifecycle IN ('active','proposed')
+                 ORDER BY created_at, thread_id",
+            )
+            .map_err(db("list the root threads"))?;
+        statement
+            .query_map([repo_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(db("list the root threads"))?
+            .collect::<Result<_, _>>()
+            .map_err(db("list the root threads"))?
+    };
+    for (thread_id, synced_base, pinned) in roots {
+        let Some(chain) = chains.get(&thread_id) else {
+            continue;
+        };
+        if chain.diverged.is_some() {
+            continue;
+        }
+        let Some(on) = &chain.sits_on else {
+            continue;
+        };
+        // A thread that sits on an older trunk commit moves up to the
+        // newest. One that sits somewhere trunk does not reach, as after
+        // a fetch that rewound trunk, stays where it is: kiki never
+        // guesses (`02-invariants.md#kiki-never-guesses`).
+        let moves = trunk.filter(|trunk| *trunk != on && chain.sits_on_trunk && !pinned);
+        let due = match moves {
+            Some(trunk) => Some(Due {
+                shape: "move",
+                to: trunk.to_string(),
+            }),
+            // jj rebuilt the thread somewhere else, as after a `jj rebase`
+            // by hand, so its folder is stale.
+            None if *on != synced_base => Some(Due {
+                shape: "rewritten",
+                to: on.clone(),
+            }),
+            None => None,
         };
         settle(tx, repo_id, &thread_id, &synced_base, due, now)?;
     }
