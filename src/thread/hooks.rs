@@ -895,10 +895,12 @@ fn save(
             set("turn = 'blocked', stop_error = ?2", &[error])?;
             ask::close(tx, &live.thread_id)?;
             stopped_by_error(tx, live, error.as_deref(), &limit, now)?;
-            // An error ended the turn, so the parent hears of it, once. A
-            // handoff to another account goes on with the turn instead.
+            // An error ended the turn, so its outcome is `blocked`, and the
+            // parent hears of it, once (D-0036). A handoff to another
+            // account goes on with the turn instead.
             if live.turn.as_deref() != Some("blocked") && limit.handoff.is_none() {
-                note::children::turn_ended(tx, &live.thread_id, session, "blocked", now)?;
+                let outcome = ask::failed(tx, &live.thread_id, session, error.as_deref(), now)?;
+                note::children::turn_ended(tx, &live.thread_id, session, outcome, now)?;
             }
             if error.as_deref() == Some("rate_limit") {
                 // The hook gives no reset time, so the mark lasts

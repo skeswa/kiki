@@ -27,9 +27,17 @@
 //!
 //! A turn that ends stores an outcome in `threads.result`
 //! (`docs/reference/book/13-architecture/harness-adapter.md#results-from-children`):
-//! `conflicted` if the chain has a conflict, `blocked` if kiki asked and
-//! the work is still unfinished, and `done` otherwise. `blocked` means the
-//! agent gave up, so it shows as `blocked` until its next turn.
+//! `conflicted` if the chain has a conflict, and otherwise `blocked` or
+//! `done`. `blocked` means the agent could not go on, so it shows as
+//! `blocked` until its next turn. It comes in two cases (D-0036):
+//!
+//! 1. Kiki asked the agent to finish at an earlier `Stop`, and it stopped
+//!    again with unfinished work. Why: its last message ([`ended`]).
+//! 2. The turn ended in a harness error (`StopFailure`), or at a usage
+//!    limit that kiki did not hand to another account. Why: the error
+//!    ([`failed`]).
+//!
+//! The reason is stored as `why`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -187,11 +195,16 @@ pub fn ended(
         } else {
             "done"
         };
+        // A `blocked` agent's last message says why it gave up.
+        let why = match outcome {
+            "blocked" => result.get("last_message").cloned().unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
         tx.execute(
             "UPDATE threads SET result = json_set(COALESCE(result, '{}'),
-               '$.outcome', ?2, '$.asked_at', NULL)
+               '$.outcome', ?2, '$.asked_at', NULL, '$.why', json(?3))
              WHERE thread_id = ?1",
-            params![turn.thread_id, outcome],
+            params![turn.thread_id, outcome, why.to_string()],
         )
         .map_err(db("store the outcome"))?;
         // A turn that a note goes on with has not ended yet: its result
@@ -242,6 +255,52 @@ pub fn ended(
         )?;
         Ok(())
     })
+}
+
+/// Records how a turn ended when a harness error ended it (`StopFailure`),
+/// and returns the outcome: `conflicted` if the thread has a conflict, and
+/// otherwise `blocked`, with the error as the reason. Runs in the hook's
+/// own transaction. Do not call it when kiki hands the thread to another
+/// account: then the turn goes on there.
+///
+/// The failed turn left no last message, so an older turn's message is
+/// cleared rather than passed on as this one's.
+pub fn failed(
+    tx: &rusqlite::Transaction<'_>,
+    thread_id: &str,
+    session_id: &str,
+    error: Option<&str>,
+    now: i64,
+) -> Result<&'static str, Failure> {
+    let conflicted: bool = tx
+        .query_row(
+            "SELECT conflicted = 1 FROM threads WHERE thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .map_err(db("read the thread"))?;
+    let (outcome, why) = match conflicted {
+        true => ("conflicted", None),
+        false => (
+            "blocked",
+            Some(match error {
+                Some("rate_limit") => "the turn ended at a usage limit".to_string(),
+                error => format!(
+                    "the turn ended with an error: {}",
+                    error.unwrap_or("unknown")
+                ),
+            }),
+        ),
+    };
+    tx.execute(
+        "UPDATE threads SET result = json_set(COALESCE(result, '{}'),
+           '$.outcome', ?2, '$.why', ?3, '$.last_message', NULL,
+           '$.session_id', ?4, '$.at', ?5, '$.asked_at', NULL)
+         WHERE thread_id = ?1",
+        params![thread_id, outcome, why, session_id, now],
+    )
+    .map_err(db("store the outcome"))?;
+    Ok(outcome)
 }
 
 /// At a prompt of the main agent: gives the prompt a new key, unless an

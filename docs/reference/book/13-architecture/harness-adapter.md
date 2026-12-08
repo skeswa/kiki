@@ -323,6 +323,13 @@ A message counts as delivered when the [session](../appendix-a-glossary.md#ext-s
 
 When a child's turn ends, kiki stores its `last_assistant_message`, its [finished revisions](../appendix-a-glossary.md#finished-revision), and an outcome: `done`, `blocked`, or `conflicted`. The parent gets them as a note at its next chance. Both [harnesses](../appendix-a-glossary.md#harness) document that field at `Stop`, and say it can be empty.
 
+The outcome is `conflicted` when the child's chain has a [conflict](../appendix-a-glossary.md#ext-conflict). Otherwise it is `blocked` in two cases, and `done` in all others:
+
+1. At an earlier `Stop`, kiki asked the [agent](../appendix-a-glossary.md#ext-agent) to [finish its work](../03-threads.md#finishing-work), and it stopped again with [unfinished](../appendix-a-glossary.md#unfinished) files. Why: its last message.
+2. The turn ended in a harness error (`StopFailure`), or at a [usage limit](#at-a-usage-limit) that kiki did not hand to another account. Why: the error. That turn left no last message.
+
+Kiki stores the why with the outcome, and the parent's note carries it. There is no command for an agent to say that it gives up.
+
 ## Blocked agents
 
 Kiki shows an [agent](../appendix-a-glossary.md#ext-agent) as `blocked` in these cases only:
