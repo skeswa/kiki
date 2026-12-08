@@ -26,9 +26,11 @@
 //! squash. A root thread that waits for its landing test gets no trunk
 //! update yet. A thread that sits on a revision that landed, as one with
 //! newer work, or a child whose parent landed, sits in effect on the trunk
-//! commit that holds it. So it moves onto trunk from there: onto that
-//! commit if it is pinned, or else onto trunk's newest commit, which the
-//! book allows as one move (`07-publishing.md#a-worked-example`).
+//! commit that holds it. So does a child that sits on an older revision
+//! of a parent that landed before the child moved up. Such a thread moves
+//! onto trunk from there: onto that commit if it is pinned, or else onto
+//! trunk's newest commit, which the book allows as one move
+//! (`07-publishing.md#a-worked-example`).
 //! See [`crate::arrive::landing`].
 
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -219,7 +221,9 @@ fn follow_trunk(
         if untested.contains(&thread_id) {
             continue;
         }
-        if let Some(holds) = landed.get(on) {
+        // It sits on a landed revision, or on work below one, as a child
+        // that had not yet moved up when its parent landed.
+        if let Some(holds) = landed.get(on).or(chain.landed_in.as_ref()) {
             let to = match trunk {
                 Some(trunk) if !pinned => trunk,
                 _ => holds.as_str(),

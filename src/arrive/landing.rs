@@ -1119,6 +1119,7 @@ fn record(tx: &Transaction<'_>, landing: &Landing<'_>, now: i64) -> Result<bool,
             [landing.thread_id],
         )
         .map_err(db("drop the waiting update"))?;
+        tell_children(tx, landing, &repo_id, now)?;
         tx.execute(
             "UPDATE threads SET parent_id = ?1 WHERE parent_id = ?2",
             params![parent_id, landing.thread_id],
@@ -1144,6 +1145,60 @@ fn record(tx: &Transaction<'_>, landing: &Landing<'_>, now: i64) -> Result<bool,
         },
     )?;
     Ok(true)
+}
+
+/// Records, for each child of the landed thread, that its parent landed
+/// and where the child sat then. The child's row loses its parent in the
+/// same transaction, so this event is what links the child's coming move
+/// onto trunk to the landing. The move's note reads it to say why the base
+/// moved ([`crate::update`]), and `kk events` shows it.
+fn tell_children(
+    tx: &Transaction<'_>,
+    landing: &Landing<'_>,
+    repo_id: &str,
+    now: i64,
+) -> Result<(), Failure> {
+    let parent: String = tx
+        .query_row(
+            "SELECT slug FROM threads WHERE thread_id = ?1",
+            [landing.thread_id],
+            |row| row.get(0),
+        )
+        .map_err(db("read the landed thread"))?;
+    let children: Vec<(String, String)> = {
+        let mut statement = tx
+            .prepare(
+                "SELECT thread_id, synced_base FROM threads WHERE parent_id = ?1
+                 ORDER BY created_at, thread_id",
+            )
+            .map_err(db("list the children"))?;
+        statement
+            .query_map([landing.thread_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(db("list the children"))?
+            .collect::<Result<_, _>>()
+            .map_err(db("list the children"))?
+    };
+    for (child, sat_on) in children {
+        record_event(
+            tx,
+            &Event {
+                at: now,
+                repo_id: Some(repo_id),
+                thread_id: Some(&child),
+                actor: landing.actor,
+                kind: "parent_landed",
+                level: "silent",
+                detail: json!({
+                    "parent_id": landing.thread_id,
+                    "parent": parent,
+                    "revision": landing.revision,
+                    "commit": landing.commit,
+                    "sat_on": sat_on,
+                }),
+            },
+        )?;
+    }
+    Ok(())
 }
 
 /// A landed thread with new work in its chain is `active` again

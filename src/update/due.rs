@@ -256,7 +256,10 @@ fn held_back(
         // A pinned thread gets no trunk updates. Trunk changes rarely
         // concern the work, so a busy agent is not disturbed for them
         // between batches unless the owner asks (`05-cascade.md#trunk`).
-        if thread.pinned {
+        // One move still reaches a pinned thread: off work that landed and
+        // onto the trunk commit that holds it
+        // (`07-publishing.md#landing-on-trunk`).
+        if thread.pinned && !leaves_landed_work(store, &thread.thread_id)? {
             return Ok(Some(format!("{} is pinned", thread.slug)));
         }
         if let Some(why) = batch_too_soon(thread, at) {
@@ -264,6 +267,23 @@ fn held_back(
         }
     }
     Ok(None)
+}
+
+/// Whether the thread's waiting move goes to a trunk commit that holds
+/// landed work. Catch-up writes such a move for a pinned thread only when
+/// it sits on that work ([`crate::catchup::behind`]). So the move takes it
+/// off a landed parent, or off its own landed revisions, and no further.
+fn leaves_landed_work(store: &Store, thread_id: &str) -> Result<bool, Failure> {
+    store
+        .reader()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM base_updates u JOIN arrivals a
+               ON a.landed_commit = u.to_commit AND a.state = 'arrived'
+             WHERE u.thread_id = ?1 AND u.state = 'waiting' AND u.shape = 'move')",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .map_err(db("look for a move off landed work"))
 }
 
 /// With `[update] trunk = "idle"`, a trunk update waits for the end of

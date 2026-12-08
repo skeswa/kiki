@@ -462,9 +462,11 @@ fn store_note(
         .optional()
         .map_err(db("read the thread's parent"))?;
     let note_id = new_id();
+    let landed = landed_from(tx, &op.thread_id, &plan.from_commit)?;
     let text = note_text(
         &note_id,
         base.as_deref().unwrap_or("trunk"),
+        landed.as_ref(),
         plan,
         &changed,
         &conflicts,
@@ -478,6 +480,60 @@ fn store_note(
     let (kind, cause) = note_reason(plan, !conflicts.is_empty());
     crate::note::store_with_id(tx, &note_id, &op.thread_id, kind, cause, &text, now)?;
     Ok(())
+}
+
+/// Work that landed on trunk, which an update moves a thread off.
+struct LandedFrom {
+    /// The thread whose work it was.
+    slug: String,
+    /// The trunk commit that holds it.
+    commit: String,
+}
+
+/// The landing that the thread's old base `from` belongs to, if any. The
+/// base is landed work when it is the thread's own landed revision, under
+/// newer work, or where the thread sat when its parent landed. The note
+/// then names the landed thread, not trunk, as the old base, and says
+/// that it landed (`docs/reference/book/07-publishing.md#landing-on-trunk`).
+fn landed_from(
+    tx: &Transaction<'_>,
+    thread_id: &str,
+    from: &str,
+) -> Result<Option<LandedFrom>, Failure> {
+    let own = tx
+        .query_row(
+            "SELECT t.slug, a.landed_commit FROM arrivals a JOIN threads t USING (thread_id)
+             WHERE a.thread_id = ?1 AND a.tip = ?2 AND a.state = 'arrived'
+               AND a.landed_commit IS NOT NULL
+             ORDER BY a.created_at DESC LIMIT 1",
+            params![thread_id, from],
+            |row| {
+                Ok(LandedFrom {
+                    slug: row.get(0)?,
+                    commit: row.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(db("read the thread's landing"))?;
+    if own.is_some() {
+        return Ok(own);
+    }
+    tx.query_row(
+        "SELECT json_extract(detail, '$.parent'), json_extract(detail, '$.commit')
+         FROM events WHERE thread_id = ?1 AND kind = 'parent_landed'
+           AND json_extract(detail, '$.sat_on') = ?2
+         ORDER BY seq DESC LIMIT 1",
+        params![thread_id, from],
+        |row| {
+            Ok(LandedFrom {
+                slug: row.get(0)?,
+                commit: row.get(1)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(db("read the parent's landing"))
 }
 
 /// The kind and reason of an update's note.
@@ -496,9 +552,11 @@ const NOTE_FILES: usize = 20;
 /// A note's text. It states facts instead of giving orders, because a
 /// model may distrust text phrased as outside commands
 /// (`05-cascade.md#notes`).
+#[allow(clippy::too_many_arguments)]
 fn note_text(
     note_id: &str,
     base: &str,
+    landed: Option<&LandedFrom>,
     plan: &Plan,
     changed: &[String],
     conflicts: &[String],
@@ -527,13 +585,21 @@ fn note_text(
             chain::short(&plan.to_commit)
         )
     } else {
+        let from = landed.map_or(base, |landed| landed.slug.as_str());
         format!(
-            "[kiki note {id}] The base of this thread moved from {base} {} to {base} {}.",
+            "[kiki note {id}] The base of this thread moved from {from} {} to {base} {}.",
             chain::short(&plan.from_commit),
             chain::short(&plan.to_commit)
         )
     };
     let mut lines = vec![first];
+    if let Some(landed) = landed {
+        lines.push(format!(
+            "{} landed on trunk as {}.",
+            landed.slug,
+            chain::short(&landed.commit)
+        ));
+    }
     if !changed.is_empty() {
         lines.push(format!("These files changed on disk: {}.", names(changed)));
         lines.push("Copies of them read earlier are out of date.".to_string());

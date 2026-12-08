@@ -108,6 +108,12 @@ pub struct Chain {
     /// Whether `sits_on` is trunk or below it. A root thread then follows
     /// trunk (`docs/reference/book/05-cascade.md#trunk`).
     pub sits_on_trunk: bool,
+    /// The trunk commit that holds the work `sits_on` belongs to, when that
+    /// work landed by a squash or a rebase, so trunk does not reach it. Say
+    /// a parent finished A1 and A2, its child still sits on A1, and the two
+    /// land as one squash S. The child sits, in effect, on S, and moves onto
+    /// trunk from there (`docs/reference/book/07-publishing.md#landing-on-trunk`).
+    pub landed_in: Option<String>,
     pub bookmark: Bookmark,
     /// The thread sits on a rewrite of its own base that is above its
     /// parent's finished tip, as when a conflict appeared beneath it. It
@@ -186,8 +192,70 @@ pub fn read_repo(
     if threads.is_empty() {
         return Ok(Chains::new());
     }
-    let graph = read_graph(cx, root, op, &threads)?;
-    Ok(work_out(&threads, &graph))
+    let landings = landings(conn, repo_id)?;
+    let graph = read_graph(cx, root, op, &threads, &landings)?;
+    let mut chains = work_out(&threads, &graph);
+    if !landings.is_empty() {
+        let trunk = graph.trunk();
+        // What each landing holds above trunk: the landed revision and
+        // the work below it.
+        let held: Vec<(HashSet<String>, &Landing)> = landings
+            .iter()
+            .filter(|landing| graph.nodes.contains_key(&landing.revision))
+            .map(|landing| (graph.ancestors(&landing.revision, &trunk), landing))
+            .collect();
+        for chain in chains.values_mut() {
+            chain.landed_in = landed_in(&held, chain);
+        }
+    }
+    Ok(chains)
+}
+
+/// One revision that landed, and the trunk commit that holds it.
+#[derive(Debug, Clone)]
+struct Landing {
+    revision: String,
+    commit: String,
+}
+
+/// The landed revisions of the repo's threads that still have a workspace.
+/// A landed thread keeps its folder until each child has moved off
+/// (`docs/reference/book/03-threads.md#cleanup-and-trash`), so no other
+/// thread can still sit on the work of one that is gone.
+fn landings(conn: &Connection, repo_id: &str) -> Result<Vec<Landing>, Failure> {
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT a.tip, a.landed_commit FROM arrivals a JOIN threads t USING (thread_id)
+             WHERE t.repo_id = ?1 AND t.lifecycle IN ({OPEN})
+               AND a.state = 'arrived' AND a.landed_commit IS NOT NULL
+             ORDER BY a.created_at, a.arrival_id"
+        ))
+        .map_err(db("list the landed revisions"))?;
+    statement
+        .query_map([repo_id], |row| {
+            Ok(Landing {
+                revision: row.get(0)?,
+                commit: row.get(1)?,
+            })
+        })
+        .map_err(db("list the landed revisions"))?
+        .collect::<Result<_, _>>()
+        .map_err(db("list the landed revisions"))
+}
+
+/// The trunk commit that holds what the chain sits on, if that is landed
+/// work that trunk does not reach. Several landings may hold it, as when a
+/// later one built on it; the one nearest to it is the first trunk commit
+/// that held it.
+fn landed_in(held: &[(HashSet<String>, &Landing)], chain: &Chain) -> Option<String> {
+    let on = chain.sits_on.as_ref()?;
+    if chain.sits_on_trunk {
+        return None;
+    }
+    held.iter()
+        .filter(|(below, _)| below.contains(on))
+        .min_by_key(|(below, _)| below.len())
+        .map(|(_, landing)| landing.commit.clone())
 }
 
 /// Reads one thread's chain, as [`read_repo`] does. `None` if jj does not
@@ -410,6 +478,15 @@ impl Graph {
         seen
     }
 
+    /// Trunk and every commit below it that the graph holds.
+    fn trunk(&self) -> HashSet<String> {
+        self.nodes
+            .iter()
+            .filter(|(_, node)| node.in_trunk)
+            .map(|(commit, _)| commit.clone())
+            .collect()
+    }
+
     /// The commit that is the working revision of `workspace`.
     fn working(&self, workspace: &str) -> Option<&str> {
         self.order
@@ -432,9 +509,17 @@ fn read_graph(
     root: &Path,
     op: &str,
     threads: &[Known],
+    landings: &[Landing],
 ) -> Result<Graph, Failure> {
     let mut revset =
         "trunk() | ((::working_copies() | working_copies()::) ~ ::trunk())".to_string();
+    // Each landed revision, and what is below it down to trunk, so a chain
+    // that sits on that work can be traced to the landing.
+    for landing in landings {
+        if is_id(&landing.revision, |c| c.is_ascii_hexdigit()) {
+            revset.push_str(&format!(" | (::present({}) ~ ::trunk())", landing.revision));
+        }
+    }
     for thread in threads {
         let commits = [
             Some(&thread.synced_base),
@@ -534,12 +619,7 @@ fn work_out(threads: &[Known], graph: &Graph) -> Chains {
         .iter()
         .map(|thread| (thread.thread_id.as_str(), thread))
         .collect();
-    let trunk: HashSet<String> = graph
-        .nodes
-        .iter()
-        .filter(|(_, node)| node.in_trunk)
-        .map(|(commit, _)| commit.clone())
-        .collect();
+    let trunk = graph.trunk();
 
     // First, each chain on its own: the revisions below `@` down to the
     // base, which is trunk, the parent thread's work, or `synced_base`.
@@ -705,6 +785,7 @@ fn one_chain(
         diverged,
         sits_on,
         sits_on_trunk,
+        landed_in: None,
         bookmark,
         held_by_parent: false,
         stale: false,
