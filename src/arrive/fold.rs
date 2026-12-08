@@ -925,6 +925,32 @@ pub fn keep_for_trunk(
         folder_missing: false,
         from: "active".to_string(),
     };
+    // Children sit on the kept work: they move off it first, and the
+    // thread is `closing` until they have (`03-threads.md#closing-a-thread`).
+    let children = cleanup::children::left(store.reader(), &thread.thread_id)?;
+    if !children.is_empty() {
+        let now = cx.now();
+        let actor = crate::thread::create::caller_name();
+        store.write(|tx| {
+            tx.execute(
+                "UPDATE arrivals SET state = 'returned', reason = 'kept', ended_at = ?1
+                 WHERE arrival_id = ?2 AND state = 'ready'",
+                params![now, arrival.arrival_id],
+            )
+            .map_err(db("end the arrival"))?;
+            cleanup::children::begin(
+                tx,
+                &thread.thread_id,
+                "proposed",
+                &plan,
+                &arrival.base,
+                &actor,
+                &children,
+                now,
+            )
+        })?;
+        return Ok(None);
+    }
     start_cleanup(
         cx,
         store,

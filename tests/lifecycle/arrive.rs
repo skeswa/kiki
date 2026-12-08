@@ -764,10 +764,9 @@ fn a_helper_proposed_into_a_thread_that_closes_is_active_again_with_the_reason()
 #[test]
 fn a_helper_proposed_into_a_thread_that_folds_is_active_again_with_the_reason() {
     let f = family("[arrive.parent]\napproval = \"human\"\n");
-    let docs = f
-        .w
-        .home
-        .add_child(&f.w.repo, &f.w.repo_id, "docs", &f.helper, &f.tip);
+    let docs =
+        f.w.home
+            .add_child(&f.w.repo, &f.w.repo_id, "docs", &f.helper, &f.tip);
     f.w.home.write_db(|tx| {
         tx.execute(
             "UPDATE threads SET created_by = ?1 WHERE thread_id = ?2",
@@ -910,26 +909,6 @@ fn with_children_closes_the_deepest_first_after_asking() {
         .map(|event| event["thread_id"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(closed, [docs.id.clone(), tests.id.clone()]);
-}
-
-#[test]
-fn keeping_a_thread_with_children_that_must_move_is_refused_for_now() {
-    let w = world();
-    let trunk = w.home.commit(&w.repo, "main");
-    let tests = w.home.add_thread(&w.repo, &w.repo_id, "tests");
-    w.home.finish(&tests, "tests.txt", "Add tests");
-    w.home
-        .add_child(&w.repo, &w.repo_id, "docs", &tests, &trunk);
-    let run = w.kk(&["close", "tests", "--keep", "--json"]);
-    run.expect_code(4);
-    assert_eq!(run.json()["error"]["reason"], "not_built");
-    assert!(
-        run.json()["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("children")
-    );
-    assert_eq!(w.thread("tests")["lifecycle"], "active");
 }
 
 #[test]
@@ -1279,8 +1258,7 @@ fn a_full_story_works_with_no_network_and_never_runs_gh() {
     w.new_thread("auth");
     let auth = w.id("auth");
     let as_agent = |id: &str, slug: &str, args: &[&str]| {
-        w.home
-            .kk_env(&w.folder(slug), args, &[("KIKI_THREAD", id)])
+        w.home.kk_env(&w.folder(slug), args, &[("KIKI_THREAD", id)])
     };
     as_agent(&auth, "auth", &["new", "helper"]).expect_ok();
     let helper = w.id("helper");

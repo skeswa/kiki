@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use super::save::{prepared, save_failed, saved};
 use super::{
-    Entry, Plan, SWAP_HALF, commit_of, commits, diff_paths, fileset, is_ancestor, read_json, tree,
-    write, write_json,
+    Entry, Plan, SWAP_HALF, commit_of, commits, diff_paths, fileset, is_ancestor, moves_down,
+    read_json, tree, write, write_json,
 };
 use crate::failure::Failure;
 use crate::operations::{Context, OperationRow, Step};
@@ -150,7 +150,9 @@ impl Step for Rebase {
         let plan = Plan::of(op)?;
         let root = &op.root_path;
         let at = plan.at();
-        if is_ancestor(cx, root, &plan.to_commit, &at)? {
+        if is_ancestor(cx, root, &plan.to_commit, &at)?
+            && !moves_down(cx, root, &plan.from_commit, &plan.to_commit, &at)?
+        {
             return Ok(json!({ "rebased": false }));
         }
         // The old base, or the commit it became if someone rewrote it.
@@ -190,8 +192,10 @@ impl Step for Rebase {
         _before: &Value,
     ) -> Result<Option<Value>, Failure> {
         let plan = Plan::of(op)?;
-        Ok(is_ancestor(cx, &op.root_path, &plan.to_commit, &plan.at())?
-            .then(|| json!({ "rebased": true })))
+        let (root, at) = (&op.root_path, plan.at());
+        let done = is_ancestor(cx, root, &plan.to_commit, &at)?
+            && !moves_down(cx, root, &plan.from_commit, &plan.to_commit, &at)?;
+        Ok(done.then(|| json!({ "rebased": true })))
     }
 
     fn undo(

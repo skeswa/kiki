@@ -49,6 +49,7 @@ use crate::store::{Event, Store, record_event};
 use crate::thread::{ending, unsaved};
 
 pub mod automatic;
+pub mod children;
 pub mod restore;
 pub mod trash;
 

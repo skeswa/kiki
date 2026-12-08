@@ -86,11 +86,22 @@ pub(crate) fn record(
             .collect::<Result<_, _>>()
             .map_err(db("list the child threads"))?
     };
+    let moving_off: std::collections::HashMap<String, (String, String)> =
+        crate::cleanup::children::moving_children(tx, repo_id)?
+            .into_iter()
+            .collect();
     for (thread_id, parent_id, synced_base, parent_slug) in children {
         let (Some(child), Some(parent)) = (chains.get(&thread_id), chains.get(&parent_id)) else {
             continue;
         };
         set_held(tx, &thread_id, None)?;
+        if let Some((closing_id, base)) = moving_off.get(&thread_id)
+            && *closing_id == parent_id
+        {
+            let ids = (thread_id.as_str(), closing_id.as_str());
+            move_off(tx, repo_id, now, ids, base, &synced_base, child, parent)?;
+            continue;
+        }
         // A diverged chain cannot be read safely, so kiki waits for
         // `kk repair` (`05-cascade.md#what-starts-an-update`). A parent
         // whose remembered tip is above its `@`, as after `jj edit`, keeps
@@ -156,6 +167,55 @@ pub(crate) fn record(
             None
         };
         settle(tx, repo_id, &thread_id, &synced_base, due, now)?;
+    }
+    Ok(())
+}
+
+/// A child of a kept thread that is closing moves onto that thread's own
+/// base, taking only its own revisions ([`crate::cleanup::children`]).
+/// Like any update, it waits as a `waiting` row for a safe moment. Once
+/// the child sits there, it becomes a child of the closing thread's
+/// parent. If its move left a conflict, the close stops.
+#[allow(clippy::too_many_arguments)]
+fn move_off(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    now: i64,
+    (thread_id, closing_id): (&str, &str),
+    base: &str,
+    synced_base: &str,
+    child: &crate::chain::Chain,
+    closing: &crate::chain::Chain,
+) -> Result<(), Failure> {
+    if child.diverged.is_some() || closing.diverged.is_some() {
+        return Ok(());
+    }
+    let Some(on) = &child.sits_on else {
+        return Ok(());
+    };
+    if on != base {
+        let due = Due {
+            shape: "move",
+            to: base.to_string(),
+        };
+        return settle(tx, repo_id, thread_id, synced_base, Some(due), now);
+    }
+    // It sits on the base. Its update may still be at its last steps, or
+    // in recovery: then it is not done moving yet.
+    if crate::cleanup::children::updating(tx, thread_id)? {
+        return Ok(());
+    }
+    settle(tx, repo_id, thread_id, synced_base, None, now)?;
+    crate::cleanup::children::moved_off(tx, repo_id, thread_id, closing_id, now)?;
+    if child.conflicted {
+        let slug: String = tx
+            .query_row(
+                "SELECT slug FROM threads WHERE thread_id = ?1",
+                [thread_id],
+                |row| row.get(0),
+            )
+            .map_err(db("read the child"))?;
+        crate::cleanup::children::stop(tx, repo_id, closing_id, &slug, now)?;
     }
     Ok(())
 }

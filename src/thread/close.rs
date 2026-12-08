@@ -25,9 +25,10 @@
 //! request opens before it returns
 //! ([`crate::arrive::pull_request`]).
 //!
-//! `--keep` with children that must move comes later
-//! (`docs/reference/book/15-build-sequencing.md`); close refuses it with
-//! exit code 4 and says so.
+//! Kept work with children waits for them to move off it first: the
+//! thread is `closing` until each child sits on its base
+//! ([`crate::cleanup::children`]). A trial move comes first, and a child
+//! whose move would conflict stops the close before anything moves.
 //!
 //! Close never asks while it holds a lock. After the owner answers, it
 //! takes the locks again, saves and reads again, and works out the plan
@@ -87,6 +88,10 @@ pub struct Closed {
     pub proposal: Option<Value>,
     /// For `folded`: what the fold did.
     pub folded: Option<Value>,
+    /// For `closing`: the children that move off it first, by name, and
+    /// the commit they move onto.
+    pub moving: Vec<String>,
+    pub moving_onto: Option<String>,
 }
 
 /// The flag named by the question for the owner's own child, which may
@@ -151,6 +156,9 @@ pub fn close(
         }
         return still_proposed(cx, store, &row);
     }
+    if row.lifecycle == "closing" && cleanup::children::waits(store.reader(), &row.thread_id)? {
+        return closing_with_children(cx, store, &row);
+    }
     check_state(store, &row, request)?;
     if row.workspace.symlink_metadata().is_err() {
         return Err(Failure::new(
@@ -186,7 +194,15 @@ pub fn close(
         let again = decide(cx, store, &mut held, &repo, &row, &question.then, &settings)?;
         if question.compare {
             let ending = ending_text(cx, store, &row)?;
-            let shown_again = plan_text(&row, &again.plan, &settings, cx.now(), ending.as_deref());
+            let moving = moving_line(&again.children, again.base.as_deref());
+            let shown_again = plan_text(
+                &row,
+                &again.plan,
+                &settings,
+                cx.now(),
+                ending.as_deref(),
+                &moving,
+            );
             if shown_again != question.plan {
                 return Err(Failure::new(
                     4,
@@ -206,11 +222,19 @@ pub fn close(
             return fold(cx, store, &row, &decided.plan, &actor);
         }
         "trunk" | "pr" => {
+            if decided.plan.how == "trunk" && !decided.children.is_empty() {
+                let base = decided.base.as_deref().unwrap_or_default();
+                try_moves(cx, store, &mut held, &repo, &row, base)?;
+            }
             drop(held);
             let pr = decided.plan.how == "pr";
             return propose_to_trunk(cx, store, &row, &decided.plan, &settings, &actor, pr);
         }
         _ => {}
+    }
+
+    if decided.plan.how == "kept" && !decided.children.is_empty() {
+        return keep_with_children(cx, store, &mut held, &repo, &row, &decided, &actor);
     }
 
     let now = cx.now();
@@ -310,6 +334,8 @@ pub fn close(
         warnings,
         proposal: None,
         folded: None,
+        moving: Vec::new(),
+        moving_onto: None,
     })
 }
 
@@ -327,6 +353,8 @@ fn closed_as(row: &view::Row, how: &str) -> Closed {
         warnings: Vec::new(),
         proposal: None,
         folded: None,
+        moving: Vec::new(),
+        moving_onto: None,
     }
 }
 
@@ -809,6 +837,10 @@ fn children_plan(store: &Store, row: &view::Row) -> Result<String, Failure> {
 struct Decided {
     plan: Plan,
     question: Option<Question>,
+    /// The commit the thread sits on: where kept work's children move.
+    base: Option<String>,
+    /// Open children that must move off kept work first, by name.
+    children: Vec<String>,
 }
 
 /// A question close asks before it acts.
@@ -955,6 +987,8 @@ fn pick(
         );
     }
     let covered_head = chain.revisions.first().map(|rev| rev.commit.clone());
+    let base = chain.sits_on.clone();
+    let children = moving_children(store, &row.thread_id)?;
     let tip_at = chain
         .tip
         .as_ref()
@@ -1004,6 +1038,8 @@ fn pick(
         plan.how = "arrived".to_string();
         plan.delete_bookmark = true;
         return Ok(Decided {
+            base: base.clone(),
+            children: children.clone(),
             plan,
             question: None,
         });
@@ -1016,6 +1052,8 @@ fn pick(
             plan.how = "unfinished_only".to_string();
         }
         return Ok(Decided {
+            base: base.clone(),
+            children: children.clone(),
             plan,
             question: None,
         });
@@ -1023,27 +1061,15 @@ fn pick(
 
     // Finished work. `--keep` keeps it as it is.
     plan.how = "kept".to_string();
-    let wants_fold = row.parent_id.is_some()
-        && !request.keep
-        && (request.fold || request.confirmed || row.created_by.is_some());
     // `approval = "pr"` has no effect unless `[github] prs = true`
     // (`11-configuration.md#gates`).
     let wants_pr = row.parent_id.is_none()
         && !request.keep
         && (request.pr || (settings.arrive_trunk.approval == Approval::Pr && settings.github.prs));
-    // A thread with a pull request stays open until it lands, so its
-    // children stay where they are.
-    if !wants_fold && !wants_pr && !moving_children(store, &row.thread_id)?.is_empty() {
-        // A kept thread's children must move to its base first
-        // (`03-threads.md#closing-a-thread`). That move is not built yet.
-        return Err(not_built(&format!(
-            "{} has children, and moving them off kept work is not built yet; \
-             close or fold them first, or use --with-children",
-            row.slug
-        )));
-    }
     if request.keep {
         return Ok(Decided {
+            base: base.clone(),
+            children: children.clone(),
             plan,
             question: None,
         });
@@ -1054,13 +1080,22 @@ fn pick(
         if request.fold || request.confirmed || row.created_by.is_some() {
             plan.how = "fold".to_string();
             return Ok(Decided {
+                base: base.clone(),
+                children: children.clone(),
                 plan,
                 question: None,
             });
         }
         let parent = parent.unwrap_or("its parent");
         let fold_plan = fold_text(row, &plan, parent, &settings.arrive_parent);
-        let keep_plan = plan_text(row, &plan, settings, now, ending);
+        let keep_plan = plan_text(
+            row,
+            &plan,
+            settings,
+            now,
+            ending,
+            &moving_line(&children, base.as_deref()),
+        );
         let question = Question {
             plan: fold_plan,
             ask: format!("Fold it into {parent}?"),
@@ -1085,6 +1120,8 @@ fn pick(
             })),
         };
         return Ok(Decided {
+            base: base.clone(),
+            children: children.clone(),
             plan,
             question: Some(question),
         });
@@ -1092,6 +1129,8 @@ fn pick(
     if wants_pr {
         plan.how = "pr".to_string();
         return Ok(Decided {
+            base: base.clone(),
+            children: children.clone(),
             plan,
             question: None,
         });
@@ -1103,12 +1142,21 @@ fn pick(
             plan.how = "trunk".to_string();
         }
         return Ok(Decided {
+            base: base.clone(),
+            children: children.clone(),
             plan,
             question: None,
         });
     }
     let question = Question {
-        plan: plan_text(row, &plan, settings, now, ending),
+        plan: plan_text(
+            row,
+            &plan,
+            settings,
+            now,
+            ending,
+            &moving_line(&children, base.as_deref()),
+        ),
         ask: "Close it?".to_string(),
         flag: "--keep",
         then: Request {
@@ -1119,6 +1167,8 @@ fn pick(
         otherwise: None,
     };
     Ok(Decided {
+        base: base.clone(),
+        children: children.clone(),
         plan,
         question: Some(question),
     })
@@ -1157,6 +1207,7 @@ fn plan_text(
     settings: &Settings,
     now: i64,
     ending: Option<&str>,
+    moving: &str,
 ) -> String {
     let until = utc_text(now + i64::from(settings.cleanup.trash_days) * trash::DAY_MS);
     let mut lines = vec![format!(
@@ -1189,6 +1240,9 @@ fn plan_text(
             lines.push("  approve by you, with kk approve".to_string());
         }
     }
+    if !moving.is_empty() {
+        lines.push(moving.to_string());
+    }
     if let Some(ending) = ending {
         lines.push(format!("  end     {ending}"));
     }
@@ -1198,6 +1252,19 @@ fn plan_text(
         &until[..10]
     ));
     lines.join("\n")
+}
+
+/// The plan's line for children that move off kept work first, or an
+/// empty string when there are none.
+fn moving_line(children: &[String], base: Option<&str>) -> String {
+    if children.is_empty() {
+        return String::new();
+    }
+    format!(
+        "  move    {} onto {} first, each at its safe moment",
+        children.join(", "),
+        base.map(short).unwrap_or("its base")
+    )
 }
 
 /// Who may close: the owner, or an autonomous agent for threads in its
@@ -1461,6 +1528,214 @@ fn live_children(store: &Store, thread_id: &str) -> Result<Vec<String>, Failure>
         .map_err(db("list running children"))
 }
 
+/// Keeps finished work that has children: tries each child's move first,
+/// then makes the thread `closing` until they have all moved
+/// ([`crate::cleanup::children`]). The caller holds the thread's lock.
+fn keep_with_children(
+    cx: &Context<'_>,
+    store: &mut Store,
+    held: &mut Held,
+    repo: &Repo,
+    row: &view::Row,
+    decided: &Decided,
+    actor: &str,
+) -> Result<Closed, Failure> {
+    let base = decided.base.clone().ok_or_else(|| {
+        Failure::new(
+            4,
+            "no_base",
+            format!("kiki cannot tell what {} sits on", row.slug),
+        )
+    })?;
+    try_moves(cx, store, held, repo, row, &base)?;
+    let now = cx.now();
+    let began = store.write(|tx| {
+        cleanup::children::begin(
+            tx,
+            &row.thread_id,
+            &row.lifecycle,
+            &decided.plan,
+            &base,
+            actor,
+            &decided.children,
+            now,
+        )
+    })?;
+    if !began {
+        return Err(Failure::new(
+            4,
+            "thread_changed",
+            format!("{} changed while kiki looked at it; try again", row.slug),
+        ));
+    }
+    Ok(Closed {
+        how: "closing".to_string(),
+        kept: decided.plan.kept.clone(),
+        unfinished: decided.plan.unfinished.clone(),
+        moving: decided.children.clone(),
+        moving_onto: Some(base),
+        ..closed_as(row, "closing")
+    })
+}
+
+/// `kk close` of a thread that is already `closing` while its children
+/// move off it: begins the cleanup once they all have, or says who is
+/// left.
+fn closing_with_children(
+    cx: &Context<'_>,
+    store: &mut Store,
+    row: &view::Row,
+) -> Result<Closed, Failure> {
+    use cleanup::children::{Finished, finish};
+    match finish(cx, store, &row.thread_id)? {
+        Finished::Waits(children) => Ok(Closed {
+            how: "closing".to_string(),
+            moving: children,
+            ..closed_as(row, "closing")
+        }),
+        Finished::Nothing => Err(Failure::new(
+            4,
+            "thread_changed",
+            format!("{} changed while kiki looked at it; try again", row.slug),
+        )),
+        Finished::Cleaned(operation_id, outcome) => {
+            let (plan, error, _) = finished_op(store, &operation_id)?;
+            match outcome {
+                Outcome::Done => Ok(Closed {
+                    how: plan["how"].as_str().unwrap_or("kept").to_string(),
+                    kept: plan["kept"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|commit| commit.as_str().map(str::to_string))
+                        .collect(),
+                    trash_path: plan["trash_path"].as_str().map(PathBuf::from),
+                    ..closed_as(row, "kept")
+                }),
+                _ => Err(Failure::failed(
+                    "cleanup_failed",
+                    format!(
+                        "{} was not closed: {}",
+                        row.slug,
+                        error.unwrap_or_else(|| "an unknown error".to_string())
+                    ),
+                )
+                .with_next(format!("kk status {}", row.slug))),
+            }
+        }
+    }
+}
+
+/// Makes a trial copy of each child's own revisions on `base`, then
+/// abandons the copies. If any copy has a conflict, it refuses and names
+/// that child, and nothing has moved
+/// (`docs/reference/book/03-threads.md#closing-a-thread`).
+///
+/// Each child's folder is saved first (a jj snapshot), so the trial
+/// covers its newest edits. The copies are made with `jj duplicate` under
+/// the repo lock, and found again as the commits that jj did not have at
+/// the operation before.
+fn try_moves(
+    cx: &Context<'_>,
+    store: &mut Store,
+    held: &mut Held,
+    repo: &Repo,
+    row: &view::Row,
+    base: &str,
+) -> Result<(), Failure> {
+    let children: Vec<(String, String, String)> = {
+        let mut statement = store
+            .reader()
+            .prepare(
+                "SELECT thread_id, slug, workspace_name FROM threads
+                 WHERE parent_id = ?1 AND lifecycle NOT IN ('closed','failed','arrived')
+                 ORDER BY created_at, thread_id",
+            )
+            .map_err(db("list children"))?;
+        statement
+            .query_map([&row.thread_id], |found| {
+                Ok((found.get(0)?, found.get(1)?, found.get(2)?))
+            })
+            .map_err(db("list children"))?
+            .collect::<Result<_, _>>()
+            .map_err(db("list children"))?
+    };
+    match held.repo(&repo.repo_id, COMMAND_WAIT) {
+        Ok(()) => {}
+        Err(Taken::Busy) => return Err(busy()),
+        Err(Taken::Failed(failure)) => return Err(failure),
+    }
+    let tried = (|| {
+        let root = &repo.root_path;
+        let fds = held.fds();
+        let jj_write = |args: &[&str]| -> Result<String, Failure> {
+            let mut all = vec!["--ignore-working-copy"];
+            all.extend_from_slice(args);
+            cx.outside
+                .jj
+                .run(root, &all, &fds)
+                .map(|out| out.stdout_text())
+                .map_err(|error| error.into_failure("jj_failed"))
+        };
+        for (child_id, slug, workspace_name) in &children {
+            unsaved::guard(cx, store, child_id, unsaved::Action::Close, &fds).map_err(
+                |failure| Failure {
+                    message: format!("{slug} must move off {}: {}", row.slug, failure.message),
+                    ..failure
+                },
+            )?;
+            let own = format!(
+                "::{}@ ~ ::{}@",
+                chain::quote(workspace_name),
+                chain::quote(&row.workspace_name)
+            );
+            let op = jj_write(&["op", "log", "-n", "1", "--no-graph", "-T", "id"])?;
+            let op = op.trim();
+            jj_write(&["duplicate", "-r", &own, "--onto", base])?;
+            let copies = format!("({base}:: ~ ::at_operation({op}, visible_heads()))");
+            let conflicts = crate::update::commits(cx, root, &format!("conflicts() & {copies}"))?;
+            let paths = if conflicts.is_empty() {
+                String::new()
+            } else {
+                crate::update::read(
+                    cx,
+                    root,
+                    &[
+                        "log",
+                        "--no-graph",
+                        "-r",
+                        &format!("conflicts() & {copies}"),
+                        "-T",
+                        r#"conflicted_files.map(|f| f.path()).join(", ") ++ "\n""#,
+                    ],
+                )
+                .unwrap_or_default()
+            };
+            jj_write(&["abandon", &copies])?;
+            if !conflicts.is_empty() {
+                return Err(Failure::new(
+                    4,
+                    "child_conflict",
+                    format!(
+                        "moving {slug} off {} onto {} would conflict{}; nothing moved",
+                        row.slug,
+                        short(base),
+                        match paths.trim() {
+                            "" => String::new(),
+                            files => format!(" in {}", files.replace('\n', ", ")),
+                        }
+                    ),
+                )
+                .with_next(format!("kk close {slug}"))
+                .with_next(format!("kk close {} --with-children", row.slug)));
+            }
+        }
+        Ok(())
+    })();
+    held.release_repo();
+    tried
+}
+
 /// The names of open children that would have to move off this thread:
 /// all but those whose work already arrived.
 fn moving_children(store: &Store, thread_id: &str) -> Result<Vec<String>, Failure> {
@@ -1532,10 +1807,6 @@ pub(crate) fn repo_of(store: &Store, repo_id: &str) -> Result<Repo, Failure> {
         .into_iter()
         .find(|repo| repo.repo_id == repo_id)
         .ok_or_else(|| Failure::new(2, "no_repo", "the thread's repo is not registered"))
-}
-
-fn not_built(message: &str) -> Failure {
-    Failure::new(4, "not_built", message.to_string())
 }
 
 pub(crate) fn short(commit: &str) -> &str {

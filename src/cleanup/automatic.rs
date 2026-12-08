@@ -15,6 +15,9 @@
 //!   is a thread that an agent made. When its parent landed, the landing
 //!   gave it no parent, so its maker (`created_by`) tells instead.
 //!
+//! It also finishes a `kk close --keep` that waited for the kept
+//! thread's children to move off it ([`super::children`]).
+//!
 //! Nothing else is cleaned up by itself. An unlanded thread that nobody
 //! touched for `[cleanup] stale_after` is only listed as `stale`
 //! ([`crate::thread::view`]), and a thread the owner made with nothing to
@@ -120,6 +123,9 @@ pub fn run_all(cx: &Context<'_>, store: &mut Store) -> Result<Vec<String>, Failu
     }
     forget_old_waits(store, &waiting)?;
     forget_old_marks(store, &landed_ids)?;
+    // A kept thread whose children have all moved off it now finishes
+    // the close that `kk close --keep` began (`super::children`).
+    warnings.extend(super::children::finish_all(cx, store)?);
     Ok(warnings)
 }
 

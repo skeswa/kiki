@@ -29,6 +29,7 @@ pub(crate) fn close(
     super::warn(&closed.warnings);
     match closed.how.as_str() {
         "proposed" | "folded" | "cancelled" => return Ok(arriving(&closed)),
+        "closing" => return Ok(closing(&closed)),
         _ => {}
     }
     let mut lines = vec![match closed.how.as_str() {
@@ -74,6 +75,46 @@ pub(crate) fn close(
         }),
         text: lines.join("\n"),
     })
+}
+
+/// What `kk close` prints when kept work waits for its children to move
+/// off it (`docs/reference/book/03-threads.md#closing-a-thread`).
+fn closing(closed: &close::Closed) -> Output {
+    let onto = closed
+        .moving_onto
+        .as_deref()
+        .map(|base| format!(" onto {}", close::short(base)))
+        .unwrap_or_default();
+    let mut lines = vec![format!(
+        "closing   {} waits for {} to move off it{onto}",
+        closed.name,
+        closed.moving.join(", ")
+    )];
+    if !closed.kept.is_empty() {
+        lines.push(format!(
+            "keeps     {} finished revision(s){}",
+            closed.kept.len(),
+            closed
+                .bookmark
+                .as_ref()
+                .map_or_else(String::new, |b| format!(" and bookmark {b}"))
+        ));
+    }
+    lines.push("then      its folder goes to the trash".to_string());
+    Output {
+        json: json!({
+            "thread_id": closed.thread_id,
+            "name": closed.name,
+            "lifecycle": "closing",
+            "how": "kept",
+            "kept": closed.kept,
+            "unfinished": closed.unfinished,
+            "bookmark": closed.bookmark,
+            "moving": closed.moving,
+            "moving_onto": closed.moving_onto,
+        }),
+        text: lines.join("\n"),
+    }
 }
 
 /// What `kk close` prints when the thread was proposed, folded, or its

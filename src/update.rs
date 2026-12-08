@@ -848,6 +848,21 @@ pub(crate) fn is_ancestor(
     Ok(!commits(cx, root, &format!("present({ancestor}) & ::{descendant}"))?.is_empty())
 }
 
+/// Whether an update takes the thread down onto `to`, a commit below its
+/// old base `from`, as when a kept thread's child moves off it onto that
+/// thread's own base (`docs/reference/book/03-threads.md#closing-a-thread`).
+/// `to` is then below `@` already, yet the thread's own revisions still
+/// sit on `from`, so the move is not done.
+pub(crate) fn moves_down(
+    cx: &Context<'_>,
+    root: &Path,
+    from: &str,
+    to: &str,
+    at: &str,
+) -> Result<bool, Failure> {
+    Ok(from != to && is_ancestor(cx, root, to, from)? && is_ancestor(cx, root, from, at)?)
+}
+
 /// Every path that differs between two commits. A renamed file gives both
 /// of its paths.
 pub(crate) fn diff_paths(
@@ -1054,7 +1069,9 @@ pub fn run_checked(
             ));
         }
         let at = format!("{}@", chain::quote(&thread.workspace_name));
-        let shape = if is_ancestor(cx, &thread.root, &to_commit, &at)? {
+        let shape = if is_ancestor(cx, &thread.root, &to_commit, &at)?
+            && !moves_down(cx, &thread.root, &thread.synced_base, &to_commit, &at)?
+        {
             "rewritten"
         } else {
             "move"

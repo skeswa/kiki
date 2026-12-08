@@ -15,6 +15,7 @@ mod arrive;
 mod autoclean;
 mod close;
 mod crash;
+mod keep;
 mod pull_request;
 mod reopen;
 mod repair;
