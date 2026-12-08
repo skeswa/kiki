@@ -113,7 +113,7 @@ impl Home {
     pub fn env(&self) -> Vec<(String, OsString)> {
         let mut path = OsString::from(self.layout.bin());
         path.push(":");
-        path.push(SYSTEM_PATH);
+        path.push(system_programs());
         vec![
             ("HOME".to_string(), self.path().into()),
             ("PATH".to_string(), path),
@@ -131,6 +131,12 @@ impl Home {
             ("JJ_OP_HOSTNAME".to_string(), "kiki-test".into()),
             ("JJ_OP_USERNAME".to_string(), "kiki-test".into()),
             ("JJ_RANDOMNESS_SEED".to_string(), "1".into()),
+            // jj starts one worker thread per core, and idle workers spin
+            // while they wait. With 16 tests at once, that kept hundreds of
+            // threads busy for nothing. One worker is plenty for a test
+            // repository.
+            // rayon: https://docs.rs/rayon/latest/rayon/struct.ThreadPoolBuilder.html#method.num_threads
+            ("RAYON_NUM_THREADS".to_string(), "1".into()),
         ]
         .into_iter()
         .chain(no_flush().map(|library| {
@@ -1892,6 +1898,66 @@ fn real_jj() -> &'static Path {
                     .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
             })
             .expect("jj is on PATH; run the tests with `mise run test`")
+    })
+}
+
+/// A folder of links to the programs in [`SYSTEM_PATH`], except `tput`,
+/// built once and shared by every test. Tests find system programs here.
+///
+/// Without a terminal, `jj log` runs `tput cols` and `tput lines` to learn
+/// the window size, through the crossterm library. That doubled the
+/// programs a test started. With no `tput` to find, the start fails at once
+/// and jj uses its default width, which no test depends on.
+///
+/// `git` links to the real program, not to `/usr/bin/git`. That one is a
+/// stub that asks `xcrun` where Xcode keeps git, and `xcrun` runs
+/// `xcodebuild -license check` unless it remembers the answer. It keeps the
+/// answer under `TMPDIR`, which is new in each test, so every
+/// `jj workspace add` paid for the check again.
+/// xcrun: https://keith.github.io/xcode-man-pages/xcrun.1.html
+fn system_programs() -> &'static Path {
+    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let parent = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        let done = parent.join("kiki-system-programs-2");
+        if done.is_dir() {
+            return done;
+        }
+        let building = tempfile::Builder::new()
+            .prefix(".kiki-system-programs-")
+            .tempdir_in(&parent)
+            .expect("create a folder for the links to system programs");
+        if let Ok(found) = Command::new("/usr/bin/xcrun")
+            .args(["--find", "git"])
+            .output()
+            && found.status.success()
+        {
+            let git = String::from_utf8_lossy(&found.stdout).trim().to_string();
+            if Path::new(&git).is_file() {
+                std::os::unix::fs::symlink(git, building.path().join("git")).unwrap();
+            }
+        }
+        // The first folder that holds a name wins, as in a search of PATH.
+        for folder in SYSTEM_PATH.split(':') {
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let link = building.path().join(&name);
+                if name == "tput" || link.symlink_metadata().is_ok() {
+                    continue;
+                }
+                std::os::unix::fs::symlink(entry.path(), link).unwrap();
+            }
+        }
+        // Several test programs may build it at once. Renaming is all or
+        // nothing, and the first rename wins, so each finds a whole folder.
+        let built = building.keep();
+        if std::fs::rename(&built, &done).is_err() {
+            let _ = std::fs::remove_dir_all(&built);
+        }
+        done
     })
 }
 
