@@ -67,7 +67,7 @@ pub fn approve(
     .len();
     let (added, removed) = line_counts(cx, &thread.root, &arrival.base, &arrival.tip);
     if reject.is_none() {
-        crate::arrive::drive_threads(cx, store, std::slice::from_ref(&thread_id), true)?;
+        crate::arrive::drive_threads(cx, store, std::slice::from_ref(&thread_id))?;
     }
     let lifecycle: String = store
         .reader()

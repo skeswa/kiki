@@ -31,8 +31,9 @@
 //! | a command that names it  | yes              | yes             | if the parent is idle   | yes       |
 //! | the watcher              | yes              | yes             | if the parent is idle   | yes       |
 //!
-//! Landing on trunk, pull requests, and in-place checks are not built in
-//! this module yet.
+//! Landing on trunk and pull requests are not built in this module yet.
+//! In-place checks are not built either; the settings refuse
+//! `in_place = true` until they are.
 
 use std::path::{Path, PathBuf};
 
@@ -399,20 +400,20 @@ pub fn look(cx: &Context<'_>, store: &mut Store, within: &Within, watcher: bool)
 }
 
 /// A command's part, for the threads it was asked about: moves their
-/// arrivals as far as they go, with everything allowed. `owner` says the
-/// owner asked, which makes the parent's idle moment count at once, as
-/// the owner's `kk sync` does. Returns what the last fold did, if one ran.
+/// arrivals as far as they go, with everything allowed. A fold waits for
+/// the parent's own safe moment, quiet period included, as the watcher's
+/// does: only the owner's `kk sync` may skip the quiet period
+/// (`05-cascade.md#safe-moments`). Returns what the last fold did, if one
+/// ran.
 pub fn drive_threads(
     cx: &Context<'_>,
     store: &mut Store,
     thread_ids: &[String],
-    owner: bool,
 ) -> Result<Option<Value>, Failure> {
-    let moment = owner.then_some(Moment::OwnerSync);
     let mut folded = None;
     for thread_id in thread_ids {
         if let Some(arrival) = open_of(store.reader(), thread_id)?
-            && let Some(done) = advance(cx, store, &arrival.arrival_id, May::all(moment))?
+            && let Some(done) = advance(cx, store, &arrival.arrival_id, May::all(None))?
         {
             folded = Some(done);
         }

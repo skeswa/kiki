@@ -22,8 +22,8 @@
 //!    gone with no result file makes a new try. After 3 such tries, that
 //!    counts as one failed attempt.
 //!
-//! In-place checks (`in_place = true`) are not built yet. Such a gate runs
-//! its checks in a separate workspace, like any other.
+//! In-place checks (`in_place = true`) are not built yet, so the settings
+//! refuse that value (part of issue #48).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -676,11 +676,29 @@ fn put_away(
                 Ok(())
             })?;
         }
-        // A trash on another disk cannot take it in one rename. A check's
-        // folder holds only what jj checked out and what the check made,
-        // so it is deleted instead.
-        Err(_) => {
-            let _ = std::fs::remove_dir_all(folder);
+        // A trash on another disk cannot take it in one rename. Kiki never
+        // deletes a folder outright, so the folder stays where it is, and
+        // an event says where.
+        Err(failure) => {
+            let now = cx.now();
+            store.write(|tx| {
+                record_event(
+                    tx,
+                    &Event {
+                        at: now,
+                        repo_id: Some(&repo_id),
+                        thread_id: Some(&arrival.thread_id),
+                        actor: "kiki",
+                        kind: "check_folder_kept",
+                        level: "silent",
+                        detail: json!({
+                            "folder": folder.to_string_lossy(),
+                            "why": failure.message,
+                        }),
+                    },
+                )?;
+                Ok(())
+            })?;
         }
     }
     Ok(())

@@ -356,6 +356,23 @@ fn show_notes_a_pr_approval_that_has_no_effect() {
 }
 
 #[test]
+fn in_place_checks_are_refused_until_they_are_built() {
+    let home = Home::new();
+    let repo = home.repo("shop");
+    home.write_config("[arrive.parent]\nin_place = true\n");
+    let run = home.kk_in(&repo, &["ls"]);
+    run.expect_code(2);
+    assert!(
+        run.stderr
+            .contains("arrive.parent.in_place in-place checks are not built yet"),
+        "{}",
+        run.stderr
+    );
+    home.write_config("[arrive.trunk]\nin_place = false\n");
+    home.kk_in(&repo, &["ls"]).expect_ok();
+}
+
+#[test]
 fn get_refuses_an_unknown_key_and_config_is_for_the_owner() {
     let home = Home::new();
     let run = home.kk(&["config", "get", "limits.agents"]);

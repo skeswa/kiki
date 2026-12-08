@@ -113,6 +113,20 @@ pub fn close(
     }
     check_flags(store, &row, request, &settings)?;
     if row.lifecycle == "proposed" {
+        // `--keep` means: do not fold, and run no gates. The gates already
+        // run, so kiki does not guess which the owner wants to stop.
+        if request.keep {
+            return Err(Failure::new(
+                4,
+                "proposed",
+                format!(
+                    "{} is proposed and its gates run; drop the wish to arrive first, then keep it",
+                    row.slug
+                ),
+            )
+            .with_next(format!("kk close {} --cancel", row.slug))
+            .with_next(format!("kk close {} --keep", row.slug)));
+        }
         return still_proposed(cx, store, &row);
     }
     check_state(store, &row, request)?;
@@ -387,7 +401,6 @@ fn fold(
             ),
         ));
     }
-    let owner = !crate::caller::is_agent();
     let waiting: bool = store
         .reader()
         .query_row(
@@ -398,9 +411,10 @@ fn fold(
         )
         .map_err(db("read the thread's updates"))?;
     if waiting {
-        let at = owner.then_some(crate::update::moment::Moment::OwnerSync);
+        // The helper's update waits for its own safe moment, quiet period
+        // included; only `kk sync` skips that (`05-cascade.md#safe-moments`).
         if let crate::update::due::Due::Ran(update) =
-            crate::update::due::run(cx, store, &row.thread_id, at)?
+            crate::update::due::run(cx, store, &row.thread_id, None)?
             && update["conflicts"]
                 .as_array()
                 .is_some_and(|conflicts| !conflicts.is_empty())
@@ -504,7 +518,11 @@ fn propose_to_trunk(
             None,
             &tip,
             &thread.synced_base,
-            settings.arrive_trunk.approval,
+            match settings.arrive_trunk.approval {
+                // Without `[github] prs`, `pr` asks for nothing.
+                Approval::Pr => Approval::None,
+                other => other,
+            },
             actor,
             true,
             now,
@@ -522,9 +540,7 @@ fn after_proposing(
     row: &view::Row,
     plan: &Plan,
 ) -> Result<Closed, Failure> {
-    let owner = !crate::caller::is_agent();
-    let folded =
-        crate::arrive::drive_threads(cx, store, std::slice::from_ref(&row.thread_id), owner)?;
+    let folded = crate::arrive::drive_threads(cx, store, std::slice::from_ref(&row.thread_id))?;
     let now_row = view::row(store.reader(), &row.thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {}", row.slug)))?;
     let mut closed = closed_as(&now_row, "proposed");
@@ -996,9 +1012,11 @@ fn pick(
         });
     }
     let gate = &settings.arrive_trunk;
-    if gate.approval == Approval::Pr {
+    // `approval = "pr"` has no effect unless `[github] prs = true`
+    // (`11-configuration.md#gates`).
+    if gate.approval == Approval::Pr && settings.github.prs {
         return Err(not_built(
-            "pull requests to trunk are not built yet (Stage 3); pass --keep to keep the work",
+            "pull requests to trunk are not built yet (Stage 4); pass --keep to keep the work",
         ));
     }
     let gated = !gate.checks.is_empty() || gate.approval == Approval::Human;
@@ -1196,7 +1214,7 @@ fn check_flags(
                 "pull requests are off; set [github] prs = true to use --pr",
             ));
         }
-        return Err(not_built("pull requests are not built yet (Stage 3)"));
+        return Err(not_built("pull requests are not built yet (Stage 4)"));
     }
     let children = live_children(store, &row.thread_id)?;
     if !children.is_empty() && !request.with_children {

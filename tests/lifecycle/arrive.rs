@@ -101,6 +101,28 @@ impl Family {
         self.w.home.commit(&self.auth.workspace, "@-")
     }
 
+    /// Waits until no runner of a started check is alive. A runner is
+    /// known by its process id and start time, as kiki knows it.
+    fn checks_settle(&self) {
+        wait_for("the started checks to end", SOON, || {
+            let alive = self
+                .w
+                .home
+                .rows("SELECT pid, start_time FROM arrival_checks WHERE pid IS NOT NULL")
+                .iter()
+                .any(|row| {
+                    let pid = row["pid"].as_i64().unwrap() as u32;
+                    kiki::outside::fake::start_time_of(pid) == row["start_time"].as_i64()
+                });
+            let waiting = !self
+                .w
+                .home
+                .rows("SELECT 1 FROM arrival_checks WHERE state = 'waiting' AND pid IS NULL")
+                .is_empty();
+            (!alive && !waiting).then_some(())
+        });
+    }
+
     fn notes(&self, thread: &Thread, kind: &str) -> Vec<Value> {
         self.w.home.rows(&format!(
             "SELECT * FROM notes WHERE thread_id = '{}' AND kind = '{kind}' ORDER BY created_at",
@@ -300,6 +322,9 @@ fn a_failed_check_wakes_the_helper_and_after_two_attempts_it_is_blocked() {
             .unwrap()
             .contains("Kiki stops proposing")
     );
+    // `kk wait --for blocked` sees it, though the agent is not blocked.
+    f.w.kk(&["wait", "helper", "--for", "blocked", "--timeout", "0s"])
+        .expect_ok();
     f.w.home.finish(&f.helper, "more.txt", "Another try");
     f.w.kk(&["status", "helper"]).expect_ok();
     assert_eq!(f.row("helper")["lifecycle"], "active");
@@ -315,6 +340,9 @@ fn a_failed_check_wakes_the_helper_and_after_two_attempts_it_is_blocked() {
     assert_eq!(f.row("helper")["lifecycle"], "active");
     let arrival = f.arrival();
     assert_eq!(arrival["state"], "returned");
+    // The check that the last close started runs on by itself. Wait for
+    // it to end, so it never writes into a home the test deletes.
+    f.checks_settle();
 }
 
 #[test]
@@ -714,6 +742,25 @@ fn trunk_gates_keep_a_root_thread_proposed_until_they_pass_then_keep_it() {
 }
 
 #[test]
+fn a_pr_approval_does_nothing_while_pull_requests_are_off() {
+    let w = world();
+    w.home
+        .write_config("[update]\nquiet_period = \"0s\"\n[arrive.trunk]\napproval = \"pr\"\n");
+    let login = w.home.add_thread(&w.repo, &w.repo_id, "login");
+    w.home.add_bookmark(&w.repo, &login);
+    let tip = w.home.finish(&login, "login.txt", "Add a login page");
+
+    let mut terminal = w.home.kk_at_terminal(&w.repo, &["close", "login"]);
+    terminal.wait_for("Close it?");
+    terminal.type_line("y");
+    let run = terminal.finish();
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(w.thread("login")["lifecycle"], "closed");
+    assert!(w.bookmarks().contains(&format!("login {tip}")));
+    assert!(w.home.gh_calls().is_empty());
+}
+
+#[test]
 fn with_children_closes_the_deepest_first_after_asking() {
     let w = world();
     let trunk = w.home.commit(&w.repo, "main");
@@ -773,6 +820,38 @@ fn keeping_a_thread_with_children_that_must_move_is_refused_for_now() {
             .contains("children")
     );
     assert_eq!(w.thread("tests")["lifecycle"], "active");
+}
+
+#[test]
+fn keeping_a_proposed_thread_is_refused_naming_cancel() {
+    let f = family("[arrive.parent]\napproval = \"human\"\n");
+    f.as_auth(&["close", "helper"]).expect_ok();
+    let run = f.w.kk(&["close", "helper", "--keep", "--json"]);
+    run.expect_code(4);
+    assert_eq!(run.json()["error"]["reason"], "proposed");
+    assert_eq!(
+        run.json()["error"]["next"],
+        json!(["kk close helper --cancel", "kk close helper --keep"])
+    );
+    assert_eq!(f.row("helper")["lifecycle"], "proposed");
+}
+
+#[test]
+fn the_owners_approval_folds_only_once_the_parents_folder_is_quiet() {
+    let f = family("");
+    f.w.home.write_config(
+        "[update]\nquiet_period = \"30s\"\n[arrive.parent]\napproval = \"human\"\n",
+    );
+    f.as_auth(&["close", "helper"]).expect_ok();
+    // The owner may have just saved a file in the parent's folder, so the
+    // fold waits for the quiet period, as the watcher's does.
+    let run = f.w.kk(&["approve", "helper", "--json"]);
+    run.expect_ok();
+    assert_eq!(f.arrival()["state"], "ready");
+    assert_eq!(f.row("auth")["tip_commit"], Value::Null);
+    f.w.home.advance_clock(std::time::Duration::from_secs(30));
+    f.w.kk(&["approve", "helper"]).expect_ok();
+    f.assert_folded();
 }
 
 #[test]

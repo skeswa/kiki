@@ -227,10 +227,24 @@ pub fn wait(
                 },
             )?;
             // The threads waited for move toward arriving: their checks
-            // start, and a ready one folds when its parent is idle
-            // (`docs/reference/book/07-publishing.md#proposed-work`).
-            let owner = !crate::caller::is_agent();
-            let _ = crate::arrive::drive_threads(cx, store, &ids, owner);
+            // start, and for the owner a ready one folds when its parent is
+            // idle (`docs/reference/book/07-publishing.md#proposed-work`).
+            // An agent may wait for any thread, but only the owner or the
+            // parent's agent may fold one, so an agent's wait only starts
+            // the checks of threads in its reach. Folds and cleanups are
+            // left to the watcher and the parent's hooks.
+            match crate::caller::current().agent_thread().map(str::to_string) {
+                None => {
+                    let _ = crate::arrive::drive_threads(cx, store, &ids);
+                }
+                Some(agent) => {
+                    for id in &ids {
+                        if crate::caller::in_reach(store.reader(), &agent, id).unwrap_or(false) {
+                            let _ = crate::arrive::start_checks(cx, store, id);
+                        }
+                    }
+                }
+            }
             caught_up = Instant::now();
         }
         views = look.views(cx, store.reader(), &ids)?;
@@ -372,6 +386,9 @@ fn reach_one(conn: &Connection, view: &View, word: Word) -> Result<Reach, Failur
         Word::Agent("finished") => {
             view.agent.display == "finished" && !crate::note::message_waiting(conn, &row.thread_id)?
         }
+        // A thread whose checks failed `check_attempts` times is blocked
+        // too, while its agent may show `finished` (`07-publishing.md#checks`).
+        Word::Agent("blocked") => view.agent.display == "blocked" || view.has("blocked"),
         Word::Agent(word) => view.agent.display == word,
         Word::Lifecycle(word) => row.lifecycle == word,
         Word::Condition(word) => view.has(word),
