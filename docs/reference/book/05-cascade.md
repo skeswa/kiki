@@ -14,7 +14,7 @@ flowchart LR
     E -- no --> G[Stop: recovery]
 ```
 
-Nothing here is built. What this page says about [harnesses](appendix-a-glossary.md#harness) comes from reading their documentation. [What is not proven yet](#what-is-not-proven-yet) lists those claims. [D-0021](https://github.com/skeswa/kiki/blob/main/journal/decisions/0021-follow-finished-revisions.md) and [D-0022](https://github.com/skeswa/kiki/blob/main/journal/decisions/0022-deliver-repeatable-notes.md) record the choices.
+Nothing here is built. What this page says about [harnesses](appendix-a-glossary.md#harness) comes from reading their documentation. [What is not proven yet](#what-is-not-proven-yet) lists those claims. [D-0021](https://github.com/skeswa/kiki/blob/main/journal/decisions/0021-follow-finished-revisions.md), [D-0022](https://github.com/skeswa/kiki/blob/main/journal/decisions/0022-deliver-repeatable-notes.md), and [D-0031](https://github.com/skeswa/kiki/blob/main/journal/decisions/0031-move-files-by-swapping-a-clone.md) record the choices.
 
 ## What starts an update
 
@@ -147,6 +147,8 @@ An update holds the [thread lock](appendix-a-glossary.md#thread-lock) of the [th
 
 Kiki first takes the [locks](appendix-a-glossary.md#ext-lock) and [catches up](appendix-a-glossary.md#catch-up). Then it saves every edit that a move could hide. The save depends on whether [jj](appendix-a-glossary.md#ext-jj) can read the [workspace](appendix-a-glossary.md#workspace).
 
+On a Mac disk, the save is also an [APFS clone](appendix-a-glossary.md#ext-apfs-clone) of the whole folder, ignored files included. The clone is made in one call and shares disk space with the folder until a file changes. Kiki never changes it, so it holds every byte as it was at the save. The copying below matters most on a disk that [cannot clone](#when-the-disk-cannot-clone).
+
 **Fresh workspace.** jj takes a [snapshot](appendix-a-glossary.md#ext-snapshot), and kiki records the [commit](appendix-a-glossary.md#ext-commit)'s id. A snapshot that exits with 0 may still have left files out. So kiki reads jj's "Refused to snapshot" and "Untracked paths" output, and [copies those files](#files-that-jj-does-not-save).
 
 **Stale workspace.** jj refuses to take a snapshot there. Kiki copies files itself, before any command that changes jj:
@@ -173,7 +175,19 @@ An editor's unsaved buffer is not on disk, so kiki cannot save it. Your editor s
 
 ## Moving
 
-**Fresh [workspace](appendix-a-glossary.md#workspace).** Kiki runs this from the child's folder:
+Kiki never lets [jj](appendix-a-glossary.md#ext-jj) write in the live folder. It moves by swapping, as [D-0031](https://github.com/skeswa/kiki/blob/main/journal/decisions/0031-move-files-by-swapping-a-clone.md) decided. It is like a stage crew that builds the next scene behind the curtain and then swaps it in, piece by piece:
+
+1. Kiki makes a second [APFS clone](appendix-a-glossary.md#ext-apfs-clone) of the [workspace](appendix-a-glossary.md#workspace), from the [save](#saving-before-moving).
+2. jj moves the files in that clone, as described below.
+3. Each file that jj changed trades places with the live one, in one step for each file (`renamex_np` with `RENAME_SWAP`). Then jj's record of the folder's files is swapped too.
+
+Nothing is written over. If another program writes a file during the move, its bytes end up in the file that was swapped out, where the [proof](#proving-nothing-was-lost) finds them. A crash in step 3 is safe: before the first swap, kiki writes down what jj wrote at each path, and a second run skips the paths that already match.
+
+The update's event records how long the clone took, in milliseconds, as `clone_ms`. The clone holds ignored folders, such as `target/`, too. [Copy-on-write](appendix-a-glossary.md#ext-copy-on-write) that suits jj better is on the [roadmap](16-roadmap.md#next).
+
+The jj step depends on whether the workspace is fresh or [stale](appendix-a-glossary.md#ext-stale-workspace).
+
+**Fresh workspace.** Kiki runs this in the clone:
 
 ```sh
 jj rebase -s <first own revision> -d <new base>
@@ -189,6 +203,17 @@ jj rebase -s <first own revision> -d <new base>
 Measured on jj 0.46.0: this kept every file 20 times out of 20, with edited, new, deleted, renamed, binary, ignored, and too-large files. Making the other copy the working revision did not: `jj edit` wrote over a too-large file whose name the new base had added ([results](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-11-30-cascade-probe.md)).
 
 If jj shows more than one copy that could hold the edits, kiki does not choose. The [thread](appendix-a-glossary.md#thread) goes to [recovery](appendix-a-glossary.md#recovery).
+
+### When the disk cannot clone
+
+Some disks cannot make an [APFS clone](appendix-a-glossary.md#ext-apfs-clone), such as an [exFAT](appendix-a-glossary.md#ext-exfat) drive or a network drive. There kiki moves in place: [jj](appendix-a-glossary.md#ext-jj) writes the live folder. The save then copies only what jj does not save in a fresh [workspace](appendix-a-glossary.md#workspace), and every file in a [stale](appendix-a-glossary.md#ext-stale-workspace) one. Before kiki brings a stale folder's edits back, it looks for edits made after the save, so that it does not write an older version over a newer one.
+
+This is less safe. A write during the move can be lost, as [the gap that remains](#the-gap-that-remains) says. So kiki makes it loud:
+
+- The first time an update moves files in place for a repo, kiki records the loud event [`updates_in_place`](12-observability.md#attention-events).
+- [`kk repo ls`](09-commands.md#kk-repo) marks that repo, in text and in `--json`.
+
+Kiki does not refuse to update on such a disk.
 
 ## Proving nothing was lost
 
@@ -206,7 +231,9 @@ Sometimes the alarm is false. Suppose a program changed a saved file right after
 
 ### The gap that remains
 
-[jj](appendix-a-glossary.md#ext-jj) reads a folder and then writes it. Suppose another program writes a file in the tiny time between, and the new base changes that same file. jj can then overwrite bytes that nobody recorded, and no later check can see it.
+This gap is open only when kiki [moves in place](#when-the-disk-cannot-clone). The swap closes it, because jj never writes the live folder.
+
+In place, [jj](appendix-a-glossary.md#ext-jj) reads a folder and then writes it. Suppose another program writes a file in the tiny time between, and the new base changes that same file. jj can then overwrite bytes that nobody recorded, and no later check can see it.
 
 This is why kiki waits for moments with no known running work. These can still reach the gap:
 
@@ -217,9 +244,9 @@ This is why kiki waits for moments with no known running work. These can still r
 | Background work that kiki does not know of, such as `npm test -- --update-snapshots &`                 | Any moment                                                                                                                                                                                   |
 | Your own [hook](appendix-a-glossary.md#ext-hook) at `PostToolBatch` or `Stop`, for example a formatter | Moments 1 and 2. [Claude Code](appendix-a-glossary.md#claude-code) [runs matching hooks in parallel](https://code.claude.com/docs/en/hooks#hook-handler-fields) (documented, not yet tested) |
 
-What happens depends on the instant. A write before jj's [snapshot](appendix-a-glossary.md#ext-snapshot) is saved. A write after the move is kept, and may raise the false alarm above. A write in between may be lost, if the base changed the same file.
+What happens depends on the instant. A write before jj's [snapshot](appendix-a-glossary.md#ext-snapshot) is saved. A write after the move is kept, and may raise the false alarm above. A write in between may be lost, if the base changed the same file. With the swap, a write in between ends up in the swapped-out file instead, and the proof finds it.
 
-[Observation 5](15-build-sequencing.md#observations) covers all of these and decides whether moment 1 stays. Until it passes, do not rely on the promise against them.
+[Observation 5](15-build-sequencing.md#observations) covers all of these and decides whether moment 1 stays. Until it passes, do not rely on the promise against them on a disk that moves in place.
 
 ## Conflicts
 
@@ -361,6 +388,7 @@ Each step is written to the [operations journal](appendix-a-glossary.md#operatio
 | Save                                                                                                    | Copies or a [snapshot](appendix-a-glossary.md#ext-snapshot), and no move                                                         | Starts over. It saves again, because edits may be newer, and keeps the first save |
 | [jj](appendix-a-glossary.md#ext-jj) changed [commits](appendix-a-glossary.md#ext-commit), not all files | A [stale](appendix-a-glossary.md#ext-stale-workspace) [workspace](appendix-a-glossary.md#workspace), perhaps with some new files | Saves the folder as it is, then continues in the Rewritten shape                  |
 | Move complete                                                                                           | New commits and new files                                                                                                        | Runs the proof against the recorded save                                          |
+| Some files swapped                                                                                      | Some live files match what jj wrote in the clone                                                                                 | Swaps the rest, and skips those that already match                                |
 | Edits brought over                                                                                      | The clean [working revision](appendix-a-glossary.md#working-revision) holds them, and the other copy is still there              | Runs the proof, then removes the other copy                                       |
 | Proof                                                                                                   | Nothing recorded yet                                                                                                             | Runs the proof again                                                              |
 | Result recorded                                                                                         | A note that was not given                                                                                                        | Gives it at the next chance                                                       |
@@ -398,11 +426,11 @@ Claude starts a [subagent](appendix-a-glossary.md#ext-subagent) to search the co
 
 ### Your formatter hook
 
-Your own `PostToolBatch` [hook](appendix-a-glossary.md#ext-hook) runs `prettier --write src/login.tsx` during an update. If it wrote before [jj](appendix-a-glossary.md#ext-jj)'s [snapshot](appendix-a-glossary.md#ext-snapshot), the formatted file was saved. If it wrote after the move, the proof may see other bytes and stop with `recovery`. In between, if the base also changed `src/login.tsx`, the formatting may be [lost unseen](#the-gap-that-remains).
+Your own `PostToolBatch` [hook](appendix-a-glossary.md#ext-hook) runs `prettier --write src/login.tsx` during an update. If it wrote before [jj](appendix-a-glossary.md#ext-jj)'s [snapshot](appendix-a-glossary.md#ext-snapshot), the formatted file was saved. If it wrote after the move, the proof may see other bytes and stop with `recovery`. In between, the swap puts the formatted file in the swapped-out copy, and the proof stops with `recovery` and keeps it. Only on a disk that [moves in place](#when-the-disk-cannot-clone), if the base also changed `src/login.tsx`, may the formatting be [lost unseen](#the-gap-that-remains).
 
 ## What is not proven yet
 
-Measured on [jj](appendix-a-glossary.md#ext-jj) 0.46.0: when [workspaces](appendix-a-glossary.md#workspace) go [stale](appendix-a-glossary.md#ext-stale-workspace), that `update-stale` hides edits, recovery of every edit 20 times out of 20, and that a move keeps files that jj does not save. **An in-place move can lose a write**: when the base changed a file that another program was writing, 56 of 60 runs lost lines. The [probe](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-11-30-cascade-probe.md) proposes a move that swaps files in instead, and the [owner](appendix-a-glossary.md#owner) has not decided. [Observations](15-build-sequencing.md#observations) has the pass marks.
+Measured on [jj](appendix-a-glossary.md#ext-jj) 0.46.0: when [workspaces](appendix-a-glossary.md#workspace) go [stale](appendix-a-glossary.md#ext-stale-workspace), that `update-stale` hides edits, recovery of every edit 20 times out of 20, and that a move keeps files that jj does not save. **An in-place move can lose a write**: when the base changed a file that another program was writing, 56 of 60 runs lost lines. The swap lost none in the same runs, and the [owner](appendix-a-glossary.md#owner) chose it in [D-0031](https://github.com/skeswa/kiki/blob/main/journal/decisions/0031-move-files-by-swapping-a-clone.md). The swap was tested only on clean moves, in one small repository ([probe](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-11-30-cascade-probe.md)). [Observations](15-build-sequencing.md#observations) has the pass marks.
 
 | Claim                                                                                                        | [Observation](15-build-sequencing.md#observations) | 2026-11-30                                                                                                                                                                       |
 | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -412,7 +440,7 @@ Measured on [jj](appendix-a-glossary.md#ext-jj) 0.46.0: when [workspaces](append
 | No [prompt](appendix-a-glossary.md#ext-prompt) enters a half-moved folder                                    | 3                                                  | Not tested                                                                                                                                                                       |
 | An edit to a file that kiki changed is refused, or both changes survive                                      | 4                                                  | Passed for edit tools. A [shell](appendix-a-glossary.md#ext-shell) command that rewrites the whole file undid the base's change 20 of 20 times with no note, and 0 of 10 with it |
 | Background commands the agent starts are noticed                                                             | 5                                                  | Passed                                                                                                                                                                           |
-| Writes by your editor, your [hooks](appendix-a-glossary.md#ext-hook), or `kk sync`'s own batch lose no bytes | 5                                                  | **Failed** for an in-place move                                                                                                                                                  |
+| Writes by your editor, your [hooks](appendix-a-glossary.md#ext-hook), or `kk sync`'s own batch lose no bytes | 5                                                  | **Failed** for an in-place move. The swap lost nothing in 60 runs                                                                                                                |
 | A turn that another `Stop` hook continues is not taken for idle                                              | 5                                                  | Not tested                                                                                                                                                                       |
 | [Subagent](appendix-a-glossary.md#ext-subagent) batches can be told apart                                    | 6                                                  | Passed                                                                                                                                                                           |
 | You prefer this to [rebasing](appendix-a-glossary.md#ext-rebase) by hand                                     | 7                                                  | Not tested                                                                                                                                                                       |

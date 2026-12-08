@@ -163,6 +163,15 @@ Next: kk new -m "what to do"
 
 **Who:** [owner](appendix-a-glossary.md#owner).
 
+`kk repo ls` marks a repo whose disk cannot make an [APFS clone](appendix-a-glossary.md#ext-apfs-clone). There, [base updates](appendix-a-glossary.md#base-update) [move files in place](05-cascade.md#when-the-disk-cannot-clone), which is less safe. With `--json`, each repo has `updates_in_place`: `true` once an update has moved files in place there, else `false`.
+
+```text
+$ kk repo ls
+shop   ~/code/shop        trunk 4f1c2a90  3 open threads
+notes  /Volumes/usb/notes trunk 91d0e2b7  1 open thread
+       updates move files in place: this disk cannot clone, so they are less safe
+```
+
 `unregister` refuses (code 4) while any [thread](appendix-a-glossary.md#thread) is not closed. It then [asks](#confirmation). It forgets the repo and its threads. [Revisions](appendix-a-glossary.md#ext-revision) and [bookmarks](appendix-a-glossary.md#bookmark) stay in [jj](appendix-a-glossary.md#ext-jj). Folders in the [trash](appendix-a-glossary.md#trash) stay for their usual time.
 
 ## `kk new`

@@ -37,7 +37,7 @@ Kiki cannot stop another program from writing during an update. A write in the i
 
 When an update starts from an idle or stopped [agent](appendix-a-glossary.md#ext-agent)'s folder, kiki first waits for a [quiet period](11-configuration.md#finishing-and-updating) with no file changes. It cannot do so between steps, when a turn ends, or in `kk sync`, because files have just changed.
 
-**A byte can be lost here.** Measured on jj 0.46.0: when the base changed a file that another program was writing, moving in place lost lines in 56 of 60 runs. The program wrote every 2 ms, far faster than a person types. The [probe](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-11-30-cascade-probe.md) found a way to move that lost none, and the [owner](appendix-a-glossary.md#owner) has not yet chosen it. Until then the promise does not hold in these cases.
+**A byte can be lost here.** Measured on jj 0.46.0: when the base changed a file that another program was writing, moving in place lost lines in 56 of 60 runs. The program wrote every 2 ms, far faster than a person types. The [probe](https://github.com/skeswa/kiki/blob/main/journal/investigations/2026/2026-11-30-cascade-probe.md) found a way to move that lost none: a [swap move](appendix-a-glossary.md#swap-move). The [owner](appendix-a-glossary.md#owner) chose it in [D-0031](https://github.com/skeswa/kiki/blob/main/journal/decisions/0031-move-files-by-swapping-a-clone.md). It was tested only on clean moves, in one small repository. On a disk that cannot clone, kiki still [moves in place](05-cascade.md#when-the-disk-cannot-clone), says so loudly, and the promise does not hold in these cases there.
 
 ### What the promise is about
 

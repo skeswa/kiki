@@ -198,6 +198,7 @@ If `rex` is not on [`PATH`](appendix-a-glossary.md#ext-environment-variable), ki
 | `operation_stuck`                                 | level        | `"loud"`  | An interrupted action can be neither finished nor undone                                                                       |
 | `rex_server_bad`                                  | level        | `"loud"`  | The [dedicated Rex server](appendix-a-glossary.md#dedicated-rex-server) is not usable                                          |
 | `rex_restarted`                                   | level        | `"loud"`  | The [Rex](appendix-a-glossary.md#rex) server restarted, so its agents stopped                                                  |
+| `updates_in_place`                                | level        | `"loud"`  | A repo's updates [move files in place](05-cascade.md#when-the-disk-cannot-clone), because its disk cannot clone                |
 | `usage_limit`                                     | level        | `"loud"`  | An [account](appendix-a-glossary.md#account) reached its usage limit, and kiki did not move the thread                         |
 | [`landed`](appendix-a-glossary.md#land)           | level        | `"soft"`  | Work landed and was cleaned up                                                                                                 |
 | `children_stopped`                                | level        | `"soft"`  | No [helper](appendix-a-glossary.md#helper) of a [parent](appendix-a-glossary.md#parent-thread) is running or proposed any more |
@@ -322,6 +323,7 @@ trash_late_edit  = "loud"
 operation_stuck  = "loud"
 rex_server_bad   = "loud"
 rex_restarted    = "loud"
+updates_in_place = "loud"
 usage_limit      = "loud"
 landed           = "soft"
 children_stopped = "soft"

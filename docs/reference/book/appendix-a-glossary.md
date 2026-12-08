@@ -43,6 +43,7 @@ Older records in the project journal use terms that are no longer here. Their li
 - <a id="conflicted"></a>**Conflicted**: the thread's revisions hold jj [conflicts](#ext-conflict) that its agent must fix. See [Conflicts](05-cascade.md#conflicts).
 - <a id="recovery"></a>**Recovery**: an update could not prove that every edit was kept, so the thread waits for a choice. See [Proving nothing was lost](05-cascade.md#proving-nothing-was-lost).
 - <a id="recovery-copy"></a>**Recovery copy**: the copy of edited files that kiki saves before a risky update. See [Saving before moving](05-cascade.md#saving-before-moving).
+- <a id="swap-move"></a>**Swap move**: how kiki moves a thread's files. jj works on an [APFS clone](#ext-apfs-clone) of the folder, and then each changed file trades places with the live one. See [Moving](05-cascade.md#moving).
 - <a id="note"></a>**Note**: a short message from kiki to an agent about something that changed. It may be repeated safely. See [Notes](05-cascade.md#notes).
 - <a id="wake"></a>**Wake**: starting a turn in an agent that is not working. See [Starting a turn](13-architecture/harness-adapter.md#starting-a-turn).
 
@@ -206,6 +207,9 @@ These terms come from the wider industry, not from kiki. Each entry gives a shor
 - <a id="ext-hangup"></a>**Hangup (`SIGHUP`)**: the [signal](#ext-signal) a process gets when its terminal closes. [SIGHUP](https://en.wikipedia.org/wiki/SIGHUP)
 - <a id="ext-container"></a>**Container (software)**: a closed-off space where a program runs with its own view of the machine. A terminal container in this book is a different thing: a [Rex session](#rex-session). [Containerization](<https://en.wikipedia.org/wiki/Containerization_(computing)>)
 - <a id="ext-gui"></a>**GUI (graphical user interface)**: a program you use through windows, buttons, and icons. [Graphical user interface](https://en.wikipedia.org/wiki/Graphical_user_interface)
+- <a id="ext-apfs-clone"></a>**APFS clone**: a copy of a file or folder on Apple's file system (APFS) that shares the original's disk space until one side changes. Making one is fast, like a photocopy that only prints the pages you later edit. macOS makes one with `clonefile`. [Apple File System: Clones](https://en.wikipedia.org/wiki/Apple_File_System#Clones)
+- <a id="ext-copy-on-write"></a>**Copy-on-write**: sharing one copy of data until somebody changes it, and only then making a private copy of the changed part. An [APFS clone](#ext-apfs-clone) works this way. [Copy-on-write](https://en.wikipedia.org/wiki/Copy-on-write)
+- <a id="ext-exfat"></a>**exFAT**: a simple file system that many USB drives and memory cards use. It cannot make an [APFS clone](#ext-apfs-clone). [exFAT](https://en.wikipedia.org/wiki/ExFAT)
 
 ### Software building blocks
 
