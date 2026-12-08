@@ -26,6 +26,7 @@
 //! | `Notifier`  | macOS, or your command       | a macOS fake that records; your command as is      |
 //! | `Starter`   | [`StartWatcher`]             | the same, but only in tests that ask for a watcher |
 //! | `Screen`    | [`TerminalScreen`]           | a screen in memory that types a test's keys        |
+//! | `Files`     | [`MacFiles`]                 | `MacFiles`, with cloning turned off on demand      |
 //!
 //! So a fast test drives the real adapters, and only the far end is fake.
 //!
@@ -42,6 +43,7 @@ use std::time::Duration;
 use crate::failure::Failure;
 
 pub mod clock;
+pub mod files;
 pub mod github;
 pub mod harness;
 pub mod hints;
@@ -57,6 +59,7 @@ pub mod watcher;
 pub mod fake;
 
 pub use clock::{Clock, SystemClock};
+pub use files::{Files, MacFiles};
 pub use github::{GhCli, GitHub, PullRequest};
 pub use harness::{ClaudeCode, Codex, Harness, HarnessKind};
 pub use jj::{Jj, JjCli};
@@ -85,6 +88,8 @@ pub struct Outside {
     pub stops: Box<dyn StopPoints>,
     /// The terminal the TUI draws on.
     pub screen: Box<dyn Screen>,
+    /// Folder clones and one-step swaps, for moving a thread's files.
+    pub files: Box<dyn Files>,
 }
 
 impl Outside {
@@ -106,6 +111,7 @@ impl Outside {
             watcher: Box::new(StartWatcher),
             stops: Box::new(NoStops),
             screen: Box::new(TerminalScreen),
+            files: Box::new(MacFiles),
         }
     }
 
