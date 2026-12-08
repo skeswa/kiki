@@ -110,8 +110,16 @@ pub fn catch_up_only(
         Scope::Watcher => (repos(store)?, Within::Everywhere),
     };
 
+    // A hook looks at jj for its own thread only, and never blocks
+    // (`13-architecture/op-log-watcher.md`). Landing tests write jj
+    // operations for every thread of the repo, and the GitHub lookup goes
+    // over the network, so commands and the watcher run them, not hooks.
+    let landing = match scope {
+        Scope::Hook { .. } => Landing::Skip,
+        Scope::Command { .. } | Scope::Watcher => Landing::Test,
+    };
     for repo in &repos {
-        let mut look = look_at_repo(cx, store, repo, &mut report.warnings)?;
+        let mut look = look_at_repo(cx, store, repo, landing, &mut report.warnings)?;
         if let Look::Saved(due) = &look
             && !due.is_empty()
         {
@@ -134,7 +142,7 @@ pub fn catch_up_only(
                 }
             }
             if moved {
-                look = look_at_repo(cx, store, repo, &mut report.warnings)?;
+                look = look_at_repo(cx, store, repo, landing, &mut report.warnings)?;
             }
         }
         match look {
@@ -239,7 +247,10 @@ pub fn catch_up_only(
 ///
 /// An update calls it once it holds the thread lock, so it reads its
 /// target again there (`05-cascade.md#waiting-updates-merge`). When jj's
-/// heads have not moved, it costs one folder listing and runs no jj.
+/// heads have not moved, it costs one folder listing and runs no jj. It
+/// runs no landing test: an update may run inside a hook, and a thread
+/// that waits for its test keeps waiting until the next command or the
+/// watcher tests it ([`crate::arrive::landing::waiting_for_test`]).
 pub fn look_again(cx: &Context<'_>, store: &mut Store, repo_id: &str) -> Result<(), Failure> {
     let Some(repo) = repos(store)?
         .into_iter()
@@ -249,7 +260,7 @@ pub fn look_again(cx: &Context<'_>, store: &mut Store, repo_id: &str) -> Result<
     };
     // Its warnings concern other threads; the caller's own work goes on.
     let mut warnings = Vec::new();
-    match look_at_repo(cx, store, &repo, &mut warnings)? {
+    match look_at_repo(cx, store, &repo, Landing::Skip, &mut warnings)? {
         Look::Unchanged | Look::Saved(_) => Ok(()),
         Look::Busy => Err(Failure::new(
             4,
@@ -385,6 +396,17 @@ enum Look {
     GaveUp,
 }
 
+/// Whether a look at a repo runs landing detection's tests
+/// ([`crate::arrive::landing::look`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Landing {
+    /// Test every thread that waits for it. Commands and the watcher.
+    Test,
+    /// Run no test, and do not read jj again only because a thread waits
+    /// for one. Hooks and quick rereads.
+    Skip,
+}
+
 /// How many times a reader starts again when another caller saved first.
 const READ_TRIES: usize = 3;
 
@@ -407,6 +429,7 @@ fn look_at_repo(
     cx: &Context<'_>,
     store: &mut Store,
     repo: &Repo,
+    landing: Landing,
     warnings: &mut Vec<String>,
 ) -> Result<Look, Failure> {
     // After landing detection saved something, the chains are saved again
@@ -429,11 +452,12 @@ fn look_at_repo(
         if heads == before.op_heads
             && before.problem.is_none()
             && !force
-            && !crate::arrive::landing::pending_any(
-                store.reader(),
-                &repo.repo_id,
-                before.trunk.as_deref(),
-            )?
+            && (landing == Landing::Skip
+                || !crate::arrive::landing::pending_any(
+                    store.reader(),
+                    &repo.repo_id,
+                    before.trunk.as_deref(),
+                )?)
         {
             return Ok(Look::Unchanged);
         }
@@ -474,6 +498,7 @@ fn look_at_repo(
             &heads[0],
             trunk.as_deref(),
             &chains,
+            landing == Landing::Test,
             warnings,
         )?;
         if looked.read_again {

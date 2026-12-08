@@ -245,12 +245,23 @@ fn description(op: &OperationRow) -> String {
 }
 
 /// The visible commits that this operation made: at most one, unless jj
-/// was interrupted and run again.
+/// was interrupted and run again. Only children of both the trunk commit
+/// and the revision are read, so jj never searches all of history.
 fn test_commits(cx: &Context<'_>, op: &OperationRow) -> Result<Vec<String>, Failure> {
+    let (commit, revision) = (text(&op.plan, "commit")?, text(&op.plan, "revision")?);
+    if !is_id(&commit) || !is_id(&revision) {
+        return Err(Failure::failed(
+            "bad_plan",
+            "the landing test's plan names no commit ids",
+        ));
+    }
     crate::update::commits(
         cx,
         &op.root_path,
-        &format!("description(substring:{})", quote(&description(op))),
+        &format!(
+            "present({commit})+ & present({revision})+ & description(substring:{})",
+            quote(&description(op))
+        ),
     )
 }
 
@@ -329,13 +340,32 @@ fn candidates(conn: &Connection, repo_id: &str, trunk: &str) -> Result<Vec<Candi
 /// Whether some thread of the repo still waits for its landing test
 /// against `trunk`, by its row alone. Catch-up then reads jj even if its
 /// heads did not move, as after a test that another `kk` was in the way of.
+///
+/// A thread whose landing test is stuck does not count. Its test waits
+/// for `kk repair`, so reading jj again on every catch-up until then would
+/// find nothing new. Its trunk update still waits for the test
+/// ([`waiting_for_test`]).
 pub fn pending_any(conn: &Connection, repo_id: &str, trunk: Option<&str>) -> Result<bool, Failure> {
     let Some(trunk) = trunk else {
         return Ok(false);
     };
-    Ok(candidates(conn, repo_id, trunk)?
-        .iter()
-        .any(|found| found.tip_commit.is_some()))
+    for found in candidates(conn, repo_id, trunk)? {
+        if found.tip_commit.is_none() || !is_id(&found.synced_base) {
+            continue;
+        }
+        let stuck: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM operations WHERE thread_id = ?1
+                   AND kind = 'check' AND state = 'stuck')",
+                [&found.thread_id],
+                |row| row.get(0),
+            )
+            .map_err(db("look for a stuck landing test"))?;
+        if !stuck {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The root threads whose trunk update must wait for their landing test:
@@ -434,7 +464,9 @@ pub(crate) struct Looked {
 /// `trunk` were read at.
 ///
 /// It also brings a landed thread back to `active` when new work appears
-/// in it (`03-threads.md#lifecycle`).
+/// in it (`03-threads.md#lifecycle`). With `test` false, as in a hook, it
+/// does only that, and tests nothing.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn look(
     cx: &Context<'_>,
     store: &mut Store,
@@ -442,11 +474,12 @@ pub(crate) fn look(
     head: &str,
     trunk: Option<&str>,
     chains: &Chains,
+    test: bool,
     warnings: &mut Vec<String>,
 ) -> Result<Looked, Failure> {
     let mut looked = Looked::default();
     new_work_after_landing(cx, store, &repo.repo_id, chains)?;
-    let Some(trunk) = trunk else {
+    let Some(trunk) = trunk.filter(|_| test) else {
         return Ok(looked);
     };
     let lookup = lookup_allowed(&repo.root_path);

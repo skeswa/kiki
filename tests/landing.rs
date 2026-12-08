@@ -506,6 +506,97 @@ fn a_kept_and_closed_thread_is_noticed_too() {
     assert_eq!(last["landed_commit"], json!(s1));
 }
 
+/// The jj runs the shim saw whose arguments hold `word`.
+fn jj_runs_with(w: &World, word: &str) -> usize {
+    w.home
+        .jj_calls()
+        .iter()
+        .filter(|call| {
+            call["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|arg| arg == word)
+        })
+        .count()
+}
+
+/// A hook looks at jj for its own thread only, and never blocks
+/// (`13-architecture/op-log-watcher.md`). So the hook of another thread
+/// runs no merge test and asks GitHub nothing. The next command does.
+#[test]
+fn a_hook_runs_no_landing_test_and_the_next_command_does() {
+    let (w, _a1, a2) = with_bookmark(true);
+    let db = w.home.add_thread(&w.repo, &w.repo_id, "db");
+    let agent = w.home.live_agent(&db, "claude-code");
+    w.kk(&["ls"]).expect_ok();
+    let [s1]: [String; 1] = w
+        .land(&[(
+            "Add auth (#12)",
+            &[("a.txt", Some("A1\n")), ("b.txt", Some("A2\n"))],
+        )])
+        .try_into()
+        .unwrap();
+    let merges = jj_runs_with(&w, "new");
+
+    w.home
+        .agent_hook(&agent, "UserPromptSubmit", json!({"prompt": "go"}))
+        .expect_ok();
+    w.home
+        .agent_hook(
+            &agent,
+            "PostToolUse",
+            json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+        )
+        .expect_ok();
+    assert_eq!(jj_runs_with(&w, "new"), merges);
+    assert!(w.landing_tests().is_empty());
+    assert!(w.home.gh_calls().is_empty());
+    assert_eq!(w.row("auth")["lifecycle"], "active");
+    // Its trunk update still waits for the test, so nothing moved it onto
+    // its own squash.
+    assert!(w.home.base_updates(&w.auth.id).is_empty());
+
+    w.kk(&["ls"]).expect_ok();
+    assert_landed(&w, "auth", &a2, &s1, "merge");
+}
+
+/// A landing test that is stuck waits for `kk repair`. Until then,
+/// catch-up does not read jj again on every call only because the thread
+/// waits for its test (`13-architecture/op-log-watcher.md#reading-jj`).
+#[test]
+fn a_stuck_landing_test_does_not_make_every_catch_up_read_jj() {
+    let (w, _a1, _a2) = two_revisions();
+    w.land(&[(
+        "Add auth (#12)",
+        &[("a.txt", Some("A1\n")), ("b.txt", Some("A2\n"))],
+    )]);
+    let now = w.home.now_ms();
+    w.home.write_db(|tx| {
+        tx.execute(
+            "INSERT INTO operations (operation_id, repo_id, thread_id, kind, state, actor,
+               plan, error, created_at)
+             VALUES ('stuck-test', ?1, ?2, 'check', 'stuck', 'kiki',
+               '{\"what\":\"landing_test\"}', 'jj failed', ?3)",
+            rusqlite::params![w.repo_id, w.auth.id, now],
+        )
+        .unwrap();
+    });
+    w.kk(&["ls"]).expect_ok();
+    assert_eq!(w.row("auth")["lifecycle"], "active");
+    // `kk ls` reads the chains to show them, but catch-up does not read
+    // trunk again: jj's heads did not move.
+    let reads = jj_runs_with(&w, "trunk()");
+    w.kk(&["ls"]).expect_ok();
+    assert_eq!(
+        jj_runs_with(&w, "trunk()"),
+        reads,
+        "catch-up read jj with nothing new"
+    );
+    // The thread is still not moved onto trunk while its test is stuck.
+    assert!(w.home.base_updates(&w.auth.id).is_empty());
+}
+
 /// `auth` with a bookmark and two finished revisions, as in
 /// [`two_revisions`], with its bookmark moved to A2 by catch-up. With
 /// `push`, the bookmark is pushed to `origin`, as `jj git push` would.
