@@ -22,8 +22,15 @@
 //!    gone with no result file makes a new try. After 3 such tries, that
 //!    counts as one failed attempt.
 //!
-//! In-place checks (`in_place = true`) are not built yet, so the settings
-//! refuse that value (part of issue #48).
+//! **In place.** With `in_place = true`, the check runs in the thread's
+//! own folder instead of a new workspace. It starts only while the agent
+//! is idle and `@` is an empty revision on the tip, and base updates to
+//! the thread wait while it runs ([`running_in_place`]). The runner asks
+//! jj to save the folder before and after the check. If a tracked file
+//! changed, a turn started, or a hook ran meanwhile, the result does not
+//! count: the try is thrown away and the check runs again. After 3 such
+//! tries, that counts as one failed attempt, like a check that vanished.
+//! The thread's own folder is never put in the trash.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -67,6 +74,9 @@ pub struct Failed {
     pub timed_out: bool,
     /// Its runs ended with no result, [`MAX_TRIES`] times.
     pub vanished: bool,
+    /// Its in-place runs were thrown away, [`MAX_TRIES`] times, because
+    /// the folder changed or a turn started while they ran.
+    pub discarded: bool,
     /// The last [`TAIL_LINES`] lines of its output.
     pub tail: String,
 }
@@ -96,6 +106,8 @@ pub fn step(
     gate: &Gate,
     spawn: bool,
 ) -> Result<Step, Failure> {
+    // An in-place check starts only at a quiet moment in the thread.
+    let spawn = spawn && (!gate.in_place || ready_in_place(store, arrival)?);
     for (position, command) in gate.checks.iter().enumerate() {
         let position = position as i64;
         loop {
@@ -116,6 +128,7 @@ pub fn step(
                         code: row.exit_code.map(|code| code as i32),
                         timed_out: row.state == "timed_out",
                         vanished: false,
+                        discarded: false,
                         tail: row.output_tail.unwrap_or_default(),
                     }));
                 }
@@ -128,13 +141,25 @@ pub fn step(
                         code: None,
                         timed_out: false,
                         vanished: true,
+                        discarded: row.output_tail.as_deref() == Some(DISCARDED),
                         tail: row.output_tail.unwrap_or_default(),
                     }));
                 }
                 _ => {}
             }
-            if collect(cx, store, arrival, &row)? {
-                continue;
+            match collect(cx, store, arrival, &row)? {
+                Collected::Saved => continue,
+                Collected::Discarded => {
+                    if row.attempt >= MAX_TRIES {
+                        continue;
+                    }
+                    add_try(cx, store, arrival, position, row.attempt + 1, command)?;
+                    if spawn {
+                        start(cx, store, arrival, position, row.attempt + 1)?;
+                    }
+                    return Ok(Step::Running);
+                }
+                Collected::Nothing => {}
             }
             let process = match (row.pid, row.start_time) {
                 (Some(pid), Some(start_time)) => Some(ProcessId {
@@ -154,7 +179,7 @@ pub fn step(
                 return Ok(Step::Running);
             }
             // The runner may have written its result just before it ended.
-            if collect(cx, store, arrival, &row)? {
+            if collect(cx, store, arrival, &row)? != Collected::Nothing {
                 continue;
             }
             vanished(cx, store, arrival, &row)?;
@@ -276,17 +301,42 @@ fn start(
     })
 }
 
-/// Reads a try's result file, if there is one, into its row. Returns
-/// whether it did.
+/// The `output_tail` of a try whose in-place result did not count.
+const DISCARDED: &str =
+    "the thread's folder changed, or a turn started, while the check ran in place";
+
+/// What [`collect`] found.
+#[derive(Debug, PartialEq, Eq)]
+enum Collected {
+    /// No result file yet.
+    Nothing,
+    /// A result, now saved in the row.
+    Saved,
+    /// An in-place result that does not count; the row is marked failed
+    /// with no exit code.
+    Discarded,
+}
+
+/// Reads a try's result file, if there is one, into its row.
 fn collect(
     cx: &Context<'_>,
     store: &mut Store,
     arrival: &Arrival,
     row: &Row,
-) -> Result<bool, Failure> {
+) -> Result<Collected, Failure> {
     let Some(result) = crate::update::read_json(&row.result_file) else {
-        return Ok(false);
+        return Ok(Collected::Nothing);
     };
+    if result["discarded"] == json!(true) {
+        discard(
+            cx,
+            store,
+            arrival,
+            row,
+            result["why"].as_str().unwrap_or(""),
+        )?;
+        return Ok(Collected::Discarded);
+    }
     let timed_out = result["timed_out"] == json!(true);
     let code = result["exit_code"].as_i64();
     let state = if timed_out {
@@ -339,7 +389,96 @@ fn collect(
         }
         Ok(())
     })?;
-    Ok(true)
+    Ok(Collected::Saved)
+}
+
+/// Marks an in-place try whose result does not count, with an event.
+fn discard(
+    cx: &Context<'_>,
+    store: &mut Store,
+    arrival: &Arrival,
+    row: &Row,
+    why: &str,
+) -> Result<(), Failure> {
+    let now = cx.now();
+    store.write(|tx| {
+        let changed = tx
+            .execute(
+                "UPDATE arrival_checks SET state = 'failed', output_tail = ?1
+                 WHERE arrival_id = ?2 AND tip = ?3 AND position = ?4 AND try = ?5
+                   AND state IN ('waiting','running')",
+                params![
+                    DISCARDED,
+                    arrival.arrival_id,
+                    arrival.tip,
+                    row.position,
+                    row.attempt
+                ],
+            )
+            .map_err(db("throw away a check's result"))?;
+        if changed > 0 {
+            record_event(
+                tx,
+                &Event {
+                    at: now,
+                    repo_id: None,
+                    thread_id: Some(&arrival.thread_id),
+                    actor: "kiki",
+                    kind: "check_discarded",
+                    level: "silent",
+                    detail: json!({
+                        "arrival_id": arrival.arrival_id,
+                        "command": row.command,
+                        "try": row.attempt,
+                        "why": why,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    })
+}
+
+/// Whether an in-place check may start now: the agent is in no turn,
+/// the thread's `@` is empty on the arrival's tip, and no update moves
+/// its files (`docs/reference/book/07-publishing.md#checks`). The runner
+/// asks jj again before it runs.
+fn ready_in_place(store: &Store, arrival: &Arrival) -> Result<bool, Failure> {
+    if crate::thread::view::in_a_turn(store.reader(), &arrival.thread_id)? {
+        return Ok(false);
+    }
+    store
+        .reader()
+        .query_row(
+            "SELECT t.unfinished = 0 AND t.unsaved = '[]' AND t.tip_commit = ?2
+               AND NOT EXISTS (SELECT 1 FROM base_updates u WHERE u.thread_id = t.thread_id
+                 AND u.state IN ('updating','recovery'))
+             FROM threads t WHERE t.thread_id = ?1",
+            params![arrival.thread_id, arrival.tip],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read the thread"))
+        .map(|ready| ready.unwrap_or(false))
+}
+
+/// Why base updates to the thread wait now, if an in-place check runs in
+/// its folder (`docs/reference/book/07-publishing.md#checks`).
+pub fn running_in_place(store: &Store, thread_id: &str) -> Result<Option<String>, Failure> {
+    let command: Option<String> = store
+        .reader()
+        .query_row(
+            "SELECT c.command FROM arrival_checks c JOIN arrivals a USING (arrival_id)
+             JOIN threads t ON t.thread_id = a.thread_id
+             WHERE a.thread_id = ?1 AND c.state = 'running'
+               AND c.workspace = t.workspace_path
+             LIMIT 1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("look for an in-place check"))?;
+    Ok(command.map(|command| format!("the check `{command}` runs in its folder")))
 }
 
 /// Marks a try whose runner is gone with no result, and puts away the
@@ -352,7 +491,7 @@ fn vanished(
 ) -> Result<(), Failure> {
     if let Some(folder) = &row.workspace {
         let folder = PathBuf::from(folder);
-        if folder.exists() {
+        if folder.exists() && !own_folder(store, arrival, &folder)? {
             let _ = put_away(cx, store, arrival, &folder);
         }
     }
@@ -391,6 +530,21 @@ fn vanished(
     })
 }
 
+/// Whether `folder` is the thread's own folder, as for an in-place check.
+/// That folder is never put in the trash.
+fn own_folder(store: &Store, arrival: &Arrival, folder: &Path) -> Result<bool, Failure> {
+    let own: Option<String> = store
+        .reader()
+        .query_row(
+            "SELECT workspace_path FROM threads WHERE thread_id = ?1",
+            [&arrival.thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read the thread's folder"))?;
+    Ok(own.is_some_and(|own| Path::new(&own) == folder))
+}
+
 /// What the runner needs, read from the rows.
 struct Job {
     thread_id: String,
@@ -400,6 +554,92 @@ struct Job {
     result_file: PathBuf,
     setup: String,
     timeout: Duration,
+    in_place: bool,
+    /// The thread's own folder, where an in-place check runs.
+    workspace: PathBuf,
+}
+
+/// What an in-place runner sees of the thread, before and after the
+/// check. Any difference means the result does not count.
+#[derive(Debug, PartialEq, Eq)]
+struct Look {
+    /// `@`'s commit after jj saved the folder. A changed tracked file
+    /// makes a new one.
+    head: String,
+    /// Whether `@` is empty and sits on the tip.
+    empty_on_tip: bool,
+    /// The newest harness run's attempt, turn, and last hook time.
+    agent: Option<(i64, Option<String>, Option<i64>)>,
+    in_a_turn: bool,
+    /// An update moves the thread's files.
+    updating: bool,
+}
+
+/// Saves the thread's folder with jj, under the repo lock, and reads what
+/// [`Look`] holds.
+fn look(cx: &Context<'_>, store: &Store, job: &Job, tip: &str) -> Result<Look, Failure> {
+    let out = {
+        let mut held = Held::new(&cx.locks);
+        match held.repo(&job.repo_id, COMMAND_WAIT) {
+            Ok(()) => {}
+            Err(Taken::Busy) => {
+                return Err(Failure::new(
+                    6,
+                    "repo_lock_busy",
+                    "the repo lock stayed busy",
+                ));
+            }
+            Err(Taken::Failed(failure)) => return Err(failure),
+        }
+        cx.outside
+            .jj
+            .run(
+                &job.workspace,
+                &[
+                    "log",
+                    "--no-graph",
+                    "-r",
+                    "@",
+                    "-T",
+                    r#"commit_id ++ " " ++ empty ++ " " ++ parents.map(|c| c.commit_id()).join(",")"#,
+                ],
+                &held.fds(),
+            )
+            .map_err(|error| error.into_failure("jj_failed"))?
+            .stdout_text()
+    };
+    let fields: Vec<&str> = out.split_whitespace().collect();
+    let [head, empty, parents] = fields[..] else {
+        return Err(Failure::outside(
+            "jj_unreadable",
+            format!("could not read the thread's working revision: {out:?}"),
+        ));
+    };
+    let conn = store.reader();
+    let agent = conn
+        .query_row(
+            "SELECT attempt, turn, last_hook_at FROM sessions WHERE thread_id = ?1
+             ORDER BY attempt DESC LIMIT 1",
+            [&job.thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(db("read the thread's agent"))?;
+    let updating: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM base_updates WHERE thread_id = ?1
+               AND state IN ('updating','recovery'))",
+            [&job.thread_id],
+            |row| row.get(0),
+        )
+        .map_err(db("read the thread's updates"))?;
+    Ok(Look {
+        head: head.to_string(),
+        empty_on_tip: empty == "true" && parents == tip,
+        agent,
+        in_a_turn: crate::thread::view::in_a_turn(conn, &job.thread_id)?,
+        updating,
+    })
 }
 
 /// `kk run-check <arrival> <tip> <position> <try>`: runs one try of one
@@ -441,7 +681,11 @@ fn run_inner(
         &arrival_id[arrival_id.len().saturating_sub(8)..],
         crate::chain::short(tip)
     );
-    let folder = state_dir.join("checks").join(&name);
+    let folder = if job.in_place {
+        job.workspace.clone()
+    } else {
+        state_dir.join("checks").join(&name)
+    };
     let deadline = cx.now() + job.timeout.as_millis() as i64;
     let claimed = store.write(|tx| {
         tx.execute(
@@ -471,7 +715,19 @@ fn run_inner(
     let arrival = super::load(&store, arrival_id)?
         .ok_or_else(|| Failure::new(2, "no_arrival", "the arrival is gone"))?;
     let result = (|| -> Result<Value, Failure> {
-        add_workspace(&cx, &job, &name, &folder, tip)?;
+        let before = if job.in_place {
+            let before = look(&cx, &store, &job, tip)?;
+            if !before.empty_on_tip || before.in_a_turn || before.updating {
+                return Ok(json!({
+                    "discarded": true,
+                    "why": "the agent was not idle, or @ was not an empty revision on the tip",
+                }));
+            }
+            Some(before)
+        } else {
+            add_workspace(&cx, &job, &name, &folder, tip)?;
+            None
+        };
         let env = vec![("KIKI_THREAD".to_string(), job.thread_id.clone())];
         let every = outside
             .clock
@@ -503,6 +759,17 @@ fn run_inner(
             output: Vec::new(),
             stopped: false,
         });
+        if let Some(before) = before {
+            let after = look(&cx, &store, &job, tip)?;
+            if after != before {
+                let why = if after.head != before.head {
+                    "a file that jj tracks changed while the check ran"
+                } else {
+                    "a turn started, or a hook ran, while the check ran"
+                };
+                return Ok(json!({ "discarded": true, "why": why }));
+            }
+        }
         Ok(json!({
             "exit_code": if last.stopped { None } else { last.code },
             "timed_out": last.stopped,
@@ -517,7 +784,7 @@ fn run_inner(
             "output_tail": format!("kiki could not run the check: {}", failure.message),
         }),
     };
-    if folder.exists() {
+    if !job.in_place && folder.exists() {
         put_away(&cx, &mut store, &arrival, &folder)?;
     }
     cx.stop("check.result:before");
@@ -535,17 +802,19 @@ fn read_job(
     position: i64,
     attempt: i64,
 ) -> Result<Job, Failure> {
-    let (thread_id, repo_id, root, target, command, result_file): (
+    let (thread_id, repo_id, root, target, command, result_file, workspace): (
         String,
         String,
         String,
         Option<String>,
         String,
         String,
+        String,
     ) = store
         .reader()
         .query_row(
-            "SELECT a.thread_id, t.repo_id, r.root_path, a.target_id, c.command, c.result_file
+            "SELECT a.thread_id, t.repo_id, r.root_path, a.target_id, c.command, c.result_file,
+                    t.workspace_path
              FROM arrival_checks c JOIN arrivals a USING (arrival_id)
              JOIN threads t ON t.thread_id = a.thread_id JOIN repos r ON r.repo_id = t.repo_id
              WHERE c.arrival_id = ?1 AND c.tip = ?2 AND c.position = ?3 AND c.try = ?4",
@@ -558,6 +827,7 @@ fn read_job(
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ))
             },
         )
@@ -574,6 +844,8 @@ fn read_job(
         result_file: PathBuf::from(result_file),
         setup: gate.setup,
         timeout: gate.check_timeout,
+        in_place: gate.in_place,
+        workspace: PathBuf::from(workspace),
     })
 }
 

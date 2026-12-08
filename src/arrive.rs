@@ -605,6 +605,18 @@ fn next(
         )?;
         return Ok(Next::Stop);
     }
+    // An in-place check holds the thread's update back, so its result is
+    // read before the rule below, or the two would wait for each other.
+    if arrival.state == "checking" && checks::running_in_place(store, &thread.thread_id)?.is_some()
+    {
+        match checks::step(cx, store, arrival, &gate, false)? {
+            checks::Step::Running | checks::Step::Passed => {}
+            checks::Step::Failed(failed) => {
+                check_failed(store, arrival, thread, &gate, &failed, now)?;
+                return Ok(Next::Stop);
+            }
+        }
+    }
     // Up to date first: a base update that waits or runs comes first.
     let open_update: bool = store
         .reader()
@@ -873,6 +885,12 @@ fn check_failed(
         format!(
             "ran longer than its limit of {}s and was stopped",
             gate.check_timeout.as_secs()
+        )
+    } else if failed.discarded {
+        format!(
+            "ran {} times in place, and each time the thread's folder changed or a turn \
+             started, so no result counted",
+            checks::MAX_TRIES
         )
     } else if failed.vanished {
         format!("ended {} times without a result", checks::MAX_TRIES)

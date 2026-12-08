@@ -1284,3 +1284,104 @@ fn a_full_story_works_with_no_network_and_never_runs_gh() {
 
     assert!(w.home.gh_calls().is_empty(), "{:#?}", w.home.gh_calls());
 }
+
+/// `in_place = true`: the check runs in the helper's own folder while it
+/// is idle, and that folder is never put in the trash.
+#[test]
+fn an_in_place_check_runs_in_the_threads_own_folder_and_leaves_it_there() {
+    let f = family(
+        "[arrive.parent]\nin_place = true\nchecks = [\"mkdir -p target && pwd > target/where && test -f helper.txt\"]\n",
+    );
+    f.as_auth(&["close", "helper"]).expect_ok();
+    f.until_arrival("ready");
+    let checks = f.w.home.rows("SELECT * FROM arrival_checks");
+    assert_eq!(checks.len(), 1, "{checks:#?}");
+    assert_eq!(checks[0]["state"], "passed");
+    assert_eq!(
+        checks[0]["workspace"],
+        json!(f.helper.workspace.to_str().unwrap())
+    );
+    assert_eq!(
+        read(&f.helper.workspace.join("target/where")).trim(),
+        f.helper.workspace.to_str().unwrap()
+    );
+    assert!(f.w.home.rows("SELECT * FROM trash").is_empty());
+    assert!(
+        !f.w.workspaces()
+            .iter()
+            .any(|name| name.starts_with("kiki-check-"))
+    );
+    f.as_auth(&["sync"]).expect_ok();
+    f.assert_folded();
+}
+
+/// The rows "An in-place check, and files keep changing: 3 tries, one
+/// failed attempt" and "`proposed`, then its base moves: updated, unless
+/// an in-place check runs". The check waits for the file `go` beside the
+/// folder, so the test can act while it runs. Each time, the test changes
+/// a tracked file meanwhile, so the result does not count; then it puts
+/// the file back, as an editor might, so the next try may start.
+#[test]
+fn an_in_place_check_whose_files_keep_changing_fails_once_after_3_tries() {
+    let f = family(
+        "[arrive.parent]\nin_place = true\nchecks = [\"while [ ! -f ../go ]; do sleep 0.02; done; rm ../go\"]\n",
+    );
+    f.as_auth(&["close", "helper"]).expect_ok();
+    let file = f.helper.workspace.join("helper.txt");
+    let original = read(&file);
+    let go = f.helper.workspace.parent().unwrap().join("go");
+    for attempt in 1..=3 {
+        wait_for(&format!("try {attempt} to run"), SOON, || {
+            f.w.kk(&["status", "helper"]).expect_ok();
+            let rows = f.w.home.rows(&format!(
+                "SELECT state FROM arrival_checks WHERE try = {attempt}"
+            ));
+            (rows.first().is_some_and(|row| row["state"] == "running")).then_some(())
+        });
+        if attempt == 3 {
+            // The parent finishes more while the last try runs: the
+            // helper's update waits for the check.
+            f.w.home.finish(&f.auth, "more.txt", "More for auth");
+            f.w.kk(&["ls"]).expect_ok();
+            let due = f.w.home.drive(&["due", "helper"]);
+            due.expect_ok();
+            assert_eq!(due.json()["state"], "waits", "{}", due.stdout);
+            assert!(
+                due.json()["why"]
+                    .as_str()
+                    .unwrap()
+                    .contains("runs in its folder"),
+                "{}",
+                due.stdout
+            );
+            assert!(!f.helper.workspace.join("more.txt").exists());
+        }
+        std::fs::write(&file, format!("{original}changed by try {attempt}\n")).unwrap();
+        std::fs::write(&go, "").unwrap();
+        wait_for(&format!("try {attempt} not to count"), SOON, || {
+            f.w.kk(&["status", "helper"]).expect_ok();
+            let rows = f.w.home.rows(&format!(
+                "SELECT state FROM arrival_checks WHERE try = {attempt}"
+            ));
+            (rows.first().is_some_and(|row| row["state"] == "failed")).then_some(())
+        });
+        std::fs::write(&file, &original).unwrap();
+        f.w.home.jj(&f.helper.workspace, &["status"]);
+    }
+    let arrival = f.until_arrival("wanted");
+    assert_eq!(arrival["check_tries"], 1);
+    assert_eq!(f.w.home.events_of("check_discarded").len(), 3);
+    let text = f.notes(&f.helper, "check_failed")[0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.contains("ran 3 times in place"), "{text}");
+    // The folder was never put away.
+    assert!(f.helper.workspace.join("helper.txt").is_file());
+    assert!(f.w.home.rows("SELECT * FROM trash").is_empty());
+    // With no check running, the waiting update goes on.
+    let due = f.w.home.drive(&["due", "helper"]);
+    due.expect_ok();
+    assert_eq!(due.json()["state"], "done", "{}", due.stdout);
+    assert!(f.helper.workspace.join("more.txt").is_file());
+}

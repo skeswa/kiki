@@ -250,6 +250,10 @@ fn held_back(
     if let Some(state) = open {
         return Ok(Some(format!("{} has an update in {state}", thread.slug)));
     }
+    // An in-place check uses the folder as it is (`07-publishing.md#checks`).
+    if let Some(why) = crate::arrive::checks::running_in_place(store, &thread.thread_id)? {
+        return Ok(Some(format!("{}: {why}", thread.slug)));
+    }
     // Only a root thread's move follows trunk. A Rewritten update of a
     // root thread, as after a `jj rebase` by hand, is an ordinary one.
     if thread.on_trunk && shape == "move" {

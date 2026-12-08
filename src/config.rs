@@ -599,9 +599,6 @@ enum Kind {
     /// A time with a unit, such as `"10m"`.
     Time,
     Bool,
-    /// `true` or `false`, where `true` asks for something not built yet,
-    /// so only `false` is allowed. The text says what is missing.
-    FalseUntilBuilt(&'static str),
     /// A list of text.
     TextList,
     /// A path. `~` means the home folder. Empty is allowed when the key's
@@ -688,12 +685,6 @@ const CODEX_MODE_ARGS: &[&str] = &[
     "--yolo",
 ];
 
-/// In-place checks run in the thread's own workspace, only while its agent
-/// is idle, and hold base updates back (`07-publishing.md#checks`). They
-/// are not built yet, so `in_place = true` is refused rather than silently
-/// run in a separate workspace (part of issue #48).
-const IN_PLACE_NOT_BUILT: &str = "in-place checks are not built yet, so only false is allowed; checks run in their own workspace";
-
 /// Every key, in the order of the configuration chapter.
 const KEYS: &[Key] = &[
     key(
@@ -763,11 +754,7 @@ const KEYS: &[Key] = &[
         Default::Text("10m"),
     ),
     key("arrive.parent.setup", Kind::Text, Default::Text("")),
-    key(
-        "arrive.parent.in_place",
-        Kind::FalseUntilBuilt(IN_PLACE_NOT_BUILT),
-        Default::Bool(false),
-    ),
+    key("arrive.parent.in_place", Kind::Bool, Default::Bool(false)),
     key("arrive.trunk.checks", Kind::TextList, Default::List(&[])),
     key(
         "arrive.trunk.approval",
@@ -785,11 +772,7 @@ const KEYS: &[Key] = &[
         Default::Text("10m"),
     ),
     key("arrive.trunk.setup", Kind::Text, Default::Text("")),
-    key(
-        "arrive.trunk.in_place",
-        Kind::FalseUntilBuilt(IN_PLACE_NOT_BUILT),
-        Default::Bool(false),
-    ),
+    key("arrive.trunk.in_place", Kind::Bool, Default::Bool(false)),
     key("cleanup.after_landing", Kind::Time, Default::Text("1h")),
     key("cleanup.stale_after", Kind::Time, Default::Text("21d")),
     key(
@@ -1009,11 +992,6 @@ impl Key {
                 .as_bool()
                 .map(Value::Bool)
                 .ok_or_else(|| format!("must be true or false, not {found}")),
-            Kind::FalseUntilBuilt(why) => match value.as_bool() {
-                Some(false) => Ok(Value::Bool(false)),
-                Some(true) => Err(why.to_string()),
-                None => Err(format!("must be true or false, not {found}")),
-            },
             Kind::TextList => text_list(value).map(Value::List),
             Kind::Path { empty } => {
                 let text = text()?;
