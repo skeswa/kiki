@@ -160,6 +160,7 @@ accounts = ["default", "second"]
 - Listing accounts together says that they are all yours, and that a conversation may move between them.
 - The list says nothing about logins. Sign in on each Mac with [`kk account login`](09-commands.md#kk-account). An account that is not signed in here is skipped.
 - Taking a name off the list makes kiki stop using it. Kiki deletes neither the folder nor the login.
+- Each [Codex](appendix-a-glossary.md#codex) account, `default` included, needs kiki's hooks trusted once on each Mac, with [`kk account trust`](09-commands.md#kk-account). [Hook trust](13-architecture/harness-adapter.md#hook-trust) says why.
 
 | Key                      | Type | Default  | Meaning                                                                                                                                               |
 | ------------------------ | ---- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |

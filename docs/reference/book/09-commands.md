@@ -204,7 +204,8 @@ It refuses with code 4 when:
 
 - an open thread or a bookmark already has the name;
 - the repo is at its agent cap;
-- the parent has [unfinished work](appendix-a-glossary.md#unfinished-work) and nothing finished. The message names [`kk done`](#kk-done).
+- the parent has [unfinished work](appendix-a-glossary.md#unfinished-work) and nothing finished. The message names [`kk done`](#kk-done);
+- the thread uses [Codex](appendix-a-glossary.md#codex), and its account has no [trust](13-architecture/harness-adapter.md#hook-trust) for kiki's current hooks. The message says `try: kk account trust <name> --harness codex`.
 
 It refuses with code 5 if the [harness](appendix-a-glossary.md#harness) or [Rex](appendix-a-glossary.md#rex) is missing, or if no listed account is signed in on this Mac. If the folder's path is taken, the new folder gets a short suffix. If the agent does not report in, the thread becomes `failed`, kiki undoes what it made, and the command exits with 1.
 
@@ -694,11 +695,12 @@ t-12   cart-tests  212 MB  2026-12-07
 
 ## `kk account`
 
-`kk account` shows the [accounts](appendix-a-glossary.md#account) that your [harnesses](appendix-a-glossary.md#harness) may run under, and starts a harness's own sign-in. [Accounts](13-architecture/harness-adapter.md#accounts) has the rules.
+`kk account` shows the [accounts](appendix-a-glossary.md#account) that your [harnesses](appendix-a-glossary.md#harness) may run under, starts a harness's own sign-in, and has you trust kiki's [Codex](appendix-a-glossary.md#codex) hooks. [Accounts](13-architecture/harness-adapter.md#accounts) has the rules.
 
 **Who:** [owner](appendix-a-glossary.md#owner).
 
-- `kk account ls` lists the accounts in the [configuration](11-configuration.md#accounts). For each one it asks the harness whether it is signed in on this Mac, and when that login ends.
+- `kk account ls` lists the accounts in the [configuration](11-configuration.md#accounts). For each one it asks the harness whether it is signed in on this Mac, and when that login ends. For a Codex account it also says whether kiki's [hooks are trusted](13-architecture/harness-adapter.md#hook-trust) there.
+- `kk account trust <name>` has you trust kiki's Codex hooks under one account. `--harness codex` is the only harness that needs it, and the default for this command.
 - `kk account login <name>` signs in to one account. `--harness` names the harness; the default is [`[defaults] harness`](11-configuration.md#defaults-and-limits). Words after `--` go to the harness's own command.
 
 ```text
@@ -708,7 +710,9 @@ claude-code
   second   signed in as ana@work.example   until 2027-01-30  1 live  ~/.local/share/kiki/accounts/claude-code/second
            usage limit seen at 14:02; no new work here until 19:02
 codex
-  default  signed in                                          0 live  ~/.codex
+  default  signed in                                          0 live  ~/.codex  hooks trusted
+  extra    signed in                                          0 live  ~/.local/share/kiki/accounts/codex/extra
+           hooks not trusted: kk account trust extra --harness codex
 ```
 
 `kk account login` does this:
@@ -740,7 +744,8 @@ With `--json`, `kk account ls` prints one object:
           "login_ends": "2027-01-30T17:04:11Z",
           "live_agents": 1,
           "limit_seen": "2026-12-07T14:02:00Z",
-          "limit_until": "2026-12-07T19:02:00Z"
+          "limit_until": "2026-12-07T19:02:00Z",
+          "hooks_trusted": null
         }
       ]
     }
@@ -748,7 +753,18 @@ With `--json`, `kk account ls` prints one object:
 }
 ```
 
-`signed_in_as` and `login_ends` are `null` when the harness does not report them.
+`signed_in_as` and `login_ends` are `null` when the harness does not report them. `hooks_trusted` is `true` or `false` for a Codex account, and `null` for a harness that needs no trust.
+
+`kk account trust` does this:
+
+1. It checks that the name is in Codex's `accounts` list, as `login` does.
+2. It opens Codex under that account in a [Rex](appendix-a-glossary.md#rex) terminal, with kiki's hooks loaded, and shows it to you.
+3. It asks you to run `/hooks` in Codex and trust kiki's hooks. Kiki never answers for you.
+4. When kiki receives a `SessionStart` from its hook, it records the trust for this definition and account, ends that Codex, and prints the result.
+
+- It needs a terminal, so it works over [SSH](appendix-a-glossary.md#ext-ssh). With no terminal it exits with code 3.
+- Trust once on each Mac, for each Codex account. Trust again after a kiki upgrade that changes the hooks: [`kk new`](#kk-new) then refuses until you do.
+- Kiki never uses Codex's flag that skips trust. [Hook trust](13-architecture/harness-adapter.md#hook-trust) explains why.
 
 ## Hidden commands
 
@@ -756,7 +772,7 @@ Kiki runs these itself. They are not shown in help, and their flags may change.
 
 - `kk hook <event>` is what a [harness](appendix-a-glossary.md#harness) runs at its [hooks](appendix-a-glossary.md#ext-hook). It [never blocks](13-architecture/harness-adapter.md#hooks-never-block) a tool. It refuses only a prompt that [arrives](appendix-a-glossary.md#arrive) while kiki is moving files for too long.
 - `kk hook wait` is the background hook that can start a turn in an idle [Claude Code](appendix-a-glossary.md#claude-code) session.
-- `kk launch <thread> <attempt>` runs in the [agent terminal](appendix-a-glossary.md#agent-terminal) and becomes the harness. It also [points the harness at the thread's account](13-architecture/harness-adapter.md#launching-under-an-account). Only the first claim of an attempt starts an [agent](appendix-a-glossary.md#ext-agent); see [Launching an agent once](13-architecture/terminal-runtime.md#launching-an-agent-once).
+- `kk launch <thread> <attempt>` runs in the [agent terminal](appendix-a-glossary.md#agent-terminal) and becomes the harness. It also [points the harness at the thread's account](13-architecture/harness-adapter.md#launching-under-an-account). Only the first claim of an attempt starts an [agent](appendix-a-glossary.md#ext-agent); see [Launching an agent once](13-architecture/terminal-runtime.md#launching-an-agent-once). It refuses with code 4 a Codex thread whose account has no [hook trust](13-architecture/harness-adapter.md#hook-trust).
 
 ## Commands after v1
 

@@ -64,7 +64,7 @@ Hooks also stay silent if `disableAllHooks`, or a rule set by your organization,
 
 ## Codex
 
-[Codex](../appendix-a-glossary.md#codex) reads [hooks](../appendix-a-glossary.md#ext-hook) from its configuration. Kiki gives it hooks for one launch only.
+[Codex](../appendix-a-glossary.md#codex) reads [hooks](../appendix-a-glossary.md#ext-hook) from its configuration. Kiki gives it hooks for one launch only, and you [trust them once](#hook-trust) for each account.
 
 | Event               | What kiki does                                                                                                                                                                                                                                                                            |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -86,12 +86,23 @@ Facts from the [Codex hooks page](https://developers.openai.com/codex/hooks) (do
 
 ### Hook trust
 
-[Codex](../appendix-a-glossary.md#codex) runs a [hook](../appendix-a-glossary.md#ext-hook) only after you have reviewed and trusted that exact definition. How kiki gets its hooks trusted without touching `~/.codex` is an open [probe](../appendix-a-glossary.md#probe). The choices, in order:
+[Codex](../appendix-a-glossary.md#codex) runs a [hook](../appendix-a-glossary.md#ext-hook) only after you have reviewed and trusted that exact definition. Two ways were weighed:
 
-1. Hooks given by launch-only configuration, trusted once by you through `/hooks`.
-2. A generated `CODEX_HOME`, which is the folder where Codex keeps its settings. It holds kiki's hooks and their trust. Its login must be made there, because [a copied login stops working](#the-account-folder). So it would be an [account folder](#accounts): one for each account, not one for each thread. `~/.codex` could then no longer be the account `default`.
+1. Hooks given by launch-only configuration, trusted once by you through Codex's `/hooks`.
+2. A generated `CODEX_HOME`, which is the folder where Codex keeps its settings. It would hold kiki's hooks and their trust. Its login must be made there, because [a copied login stops working](#the-account-folder). So it would be an [account folder](#accounts), and `~/.codex` could no longer be the account `default`.
 
-Kiki does not use `--dangerously-bypass-hook-trust` by default. That flag would also trust hooks that you have never reviewed.
+Kiki uses option 1, as [D-0035](https://github.com/skeswa/kiki/blob/main/journal/decisions/0035-trust-codex-hooks-once-per-account.md) decided. It works like a building pass: you sign for it once at the desk, and it opens the door every day until the badge changes.
+
+- **One definition everywhere.** Kiki's Codex hook definitions are the same bytes in every [thread](../appendix-a-glossary.md#thread): `kk hook <event>`. The hook finds its thread from the [environment](../appendix-a-glossary.md#ext-environment-variable), never from a path in the command. So one trust covers every thread.
+- **Trust belongs to an account.** Codex keeps it in the account's folder. `~/.codex` stays the account `default`, and each [extra account](#the-account-folder) needs the trust once too.
+- **You trust them with [`kk account trust`](../09-commands.md#kk-account).** It opens Codex with kiki's hooks loaded and asks you to run `/hooks`. It finishes when kiki receives a `SessionStart` from that hook. Kiki then stores a [hash](../appendix-a-glossary.md#ext-hash) of the definition and the account, in the [`hook_trust`](schema.md#hook-trust-table) table.
+- **No trust, no launch.** [`kk new`](../09-commands.md#kk-new) and [`kk launch`](../appendix-a-glossary.md#kk-launch) refuse a Codex thread whose account has no trust for the current hash. They exit with [code 4](../09-commands.md#exit-codes) and print `try: kk account trust <name> --harness codex`.
+- **Every launch checks.** If no `SessionStart` arrives within 10 seconds of starting Codex, the thread shows [`blocked`](#blocked-agents) with the same advice. This catches trust that you revoked or that Codex lost.
+- **An upgrade may ask again.** A kiki version that changes the definition changes its hash, so you trust once more. Kiki keeps the definition stable for that reason.
+
+Kiki never uses `--dangerously-bypass-hook-trust`. That flag would also trust hooks that you have never reviewed.
+
+[Probe #11](https://github.com/skeswa/kiki/issues/11) must still show that trust given once lasts across launches and workspaces while the definition stays the same. If it does not, kiki falls back to option 2, and the owner decides again.
 
 ### Finishing work in the sandbox
 
@@ -201,7 +212,7 @@ This has costs:
 - **The folder's path is part of the login.** On a Mac, Claude Code names the login's Keychain item after the folder's path. If you change [`state_dir`](../11-configuration.md#paths), sign in again.
 - **A login file may sit in the folder.** When Claude Code cannot reach the Keychain, as in an [SSH](../appendix-a-glossary.md#ext-ssh) session, it saves the login in `.credentials.json` there.
 
-[Codex](../appendix-a-glossary.md#codex) has one account today, so kiki makes no Codex folder yet. A second account would get a folder with a real `auth.json`, made by signing in there. It must never be a copy. Codex replaces its [refresh token](../appendix-a-glossary.md#ext-refresh-token) at each renewal, so the older copy stops working. Which other files are shared is chosen then.
+For [Codex](../appendix-a-glossary.md#codex), `default` is `~/.codex`, and kiki does not set `CODEX_HOME` for it. An extra Codex account gets a folder with a real `auth.json`, made by signing in there. It must never be a copy. Codex replaces its [refresh token](../appendix-a-glossary.md#ext-refresh-token) at each renewal, so the older copy stops working. Codex keeps [hook trust](#hook-trust) in the folder too, so each extra account needs [`kk account trust`](../09-commands.md#kk-account) once. Which other files are shared is chosen when the folder is built.
 
 ### Launching under an account
 
@@ -332,6 +343,7 @@ Kiki shows an [agent](../appendix-a-glossary.md#ext-agent) as `blocked` in these
 | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The recorded process is gone, nobody asked it to end, and neither Rex nor the Mac restarted   | It crashed. [`kk restart`](../09-commands.md#kk-restart) resumes the conversation                                                                                    |
 | [Claude Code](../appendix-a-glossary.md#claude-code): `Notification` with `permission_prompt` | It waits for you                                                                                                                                                     |
+| [Codex](../appendix-a-glossary.md#codex): no `SessionStart` within 10 seconds of starting     | Its hooks do not run, most likely because their [trust](#hook-trust) is missing. Run `kk account trust <name> --harness codex`                                       |
 | [Codex](../appendix-a-glossary.md#codex): `PermissionRequest`                                 | It may wait for you, or a reviewer may answer                                                                                                                        |
 | Claude Code: `StopFailure`                                                                    | The [model](../appendix-a-glossary.md#ext-model) service gave an error, or a [usage limit](#at-a-usage-limit) was reached. Its `error` field says which (documented) |
 | The turn ended, and the stored outcome is `blocked`                                           | It gave up and said why                                                                                                                                              |
@@ -363,26 +375,27 @@ A parent and its child may use different [harnesses](../appendix-a-glossary.md#h
 
 ## What is not proven yet
 
-| Claim                                                                                                       | Where it is tested                                          |
-| ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `PostToolBatch` runs once, after all parallel calls, and lists `run_in_background`                          | Observation 1                                               |
-| Agents reread, or correctly use, changed files                                                              | Observation 2                                               |
-| A killed hook loses nothing, and no prompt enters a half-moved folder                                       | Observation 3                                               |
-| A [stale](../appendix-a-glossary.md#ext-stale-workspace) edit is refused, or both changes survive           | Observation 4                                               |
-| Background writes are noticed, or lose no bytes. This includes a command you sent to the background by hand | Observation 5                                               |
-| Subagent batches carry `agent_id`                                                                           | Observation 6                                               |
-| A reviewed Codex agent finishes 10 revisions in a row, and can run its other `kk` commands                  | Observation 8                                               |
-| Whether `background_tasks` at `Stop` lists kiki's own waiting hook                                          | Observations 5 and 9                                        |
-| A turn that another `Stop` hook continues is not taken for idle                                             | Observations 5 and 9                                        |
-| `asyncRewake` and `codex queue` wake an idle session                                                        | Observation 9                                               |
-| Hooks from `--settings` run beside yours, in a trusted folder                                               | Stage 1                                                     |
-| Codex hooks can be trusted without touching `~/.codex`                                                      | Open [probe](../appendix-a-glossary.md#probe)               |
-| Codex hooks run outside the [sandbox](../appendix-a-glossary.md#ext-sandbox)                                | Observation 8                                               |
-| Codex runs `SessionStart` before the first [prompt](../appendix-a-glossary.md#ext-prompt)                   | Stage 1                                                     |
-| A Rust hook meets its time budget                                                                           | Probe, on a real repo                                       |
-| A conversation resumes under another [account](#accounts), and one variable skips Claude Code's question    | [Account probe](../15-build-sequencing.md#account-probes) 1 |
-| A new account folder asks for trust once, and hooks from `--settings` run under it                          | Account probes 2 and 3                                      |
-| `StopFailure` runs at a usage limit and names it, and a handoff continues the task                          | Account probes 4 and 5                                      |
-| The links in an account folder stay links, and every start keeps the folder variable                        | Account probes 6 and 7                                      |
+| Claim                                                                                                                | Where it is tested                                          |
+| -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `PostToolBatch` runs once, after all parallel calls, and lists `run_in_background`                                   | Observation 1                                               |
+| Agents reread, or correctly use, changed files                                                                       | Observation 2                                               |
+| A killed hook loses nothing, and no prompt enters a half-moved folder                                                | Observation 3                                               |
+| A [stale](../appendix-a-glossary.md#ext-stale-workspace) edit is refused, or both changes survive                    | Observation 4                                               |
+| Background writes are noticed, or lose no bytes. This includes a command you sent to the background by hand          | Observation 5                                               |
+| Subagent batches carry `agent_id`                                                                                    | Observation 6                                               |
+| A reviewed Codex agent finishes 10 revisions in a row, and can run its other `kk` commands                           | Observation 8                                               |
+| Whether `background_tasks` at `Stop` lists kiki's own waiting hook                                                   | Observations 5 and 9                                        |
+| A turn that another `Stop` hook continues is not taken for idle                                                      | Observations 5 and 9                                        |
+| `asyncRewake` and `codex queue` wake an idle session                                                                 | Observation 9                                               |
+| Hooks from `--settings` run beside yours, in a trusted folder                                                        | Stage 1                                                     |
+| Codex [hook trust](#hook-trust) given once through `/hooks` lasts across launches and workspaces, for one definition | [Probe #11](https://github.com/skeswa/kiki/issues/11)       |
+| Codex runs `SessionStart` in the session where you trusted the hooks, so `kk account trust` can finish               | Probe #11                                                   |
+| Codex hooks run outside the [sandbox](../appendix-a-glossary.md#ext-sandbox)                                         | Observation 8                                               |
+| Codex runs `SessionStart` before the first [prompt](../appendix-a-glossary.md#ext-prompt)                            | Stage 1                                                     |
+| A Rust hook meets its time budget                                                                                    | Probe, on a real repo                                       |
+| A conversation resumes under another [account](#accounts), and one variable skips Claude Code's question             | [Account probe](../15-build-sequencing.md#account-probes) 1 |
+| A new account folder asks for trust once, and hooks from `--settings` run under it                                   | Account probes 2 and 3                                      |
+| `StopFailure` runs at a usage limit and names it, and a handoff continues the task                                   | Account probes 4 and 5                                      |
+| The links in an account folder stay links, and every start keeps the folder variable                                 | Account probes 6 and 7                                      |
 
 [Build sequencing](../15-build-sequencing.md#observations) has the pass marks. Observations 2, 3, and 4 run on both [harnesses](../appendix-a-glossary.md#harness). If 1, 5, or 6 fails, [Claude Code](../appendix-a-glossary.md#claude-code) [threads](../appendix-a-glossary.md#thread) [update only at `Stop`](../05-cascade.md#safe-moments), as Codex threads do.

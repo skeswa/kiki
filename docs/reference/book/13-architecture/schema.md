@@ -460,6 +460,24 @@ CREATE TABLE account_limits (
 
 One row is a [limit mark](harness-adapter.md#at-a-usage-limit): this Mac saw the [account](../appendix-a-glossary.md#account) reach its [usage limit](../appendix-a-glossary.md#ext-usage-limit) at `seen_at`. Kiki keeps new work away from it until `until`. A newer limit replaces the row, and a turn that ends well under the account deletes it. The table holds no login and nothing about one.
 
+<a id="hook-trust-table"></a>
+
+### `hook_trust`
+
+Added by migration 3 ([D-0035](https://github.com/skeswa/kiki/blob/main/journal/decisions/0035-trust-codex-hooks-once-per-account.md)).
+
+```sql
+CREATE TABLE hook_trust (
+  harness         TEXT NOT NULL,
+  account         TEXT NOT NULL,
+  definition_hash TEXT NOT NULL,
+  trusted_at      INTEGER NOT NULL,
+  PRIMARY KEY (harness, account, definition_hash)
+) STRICT;
+```
+
+One row says that you [trusted kiki's hooks](harness-adapter.md#hook-trust) under this [account](../appendix-a-glossary.md#account), for the definition whose [hash](../appendix-a-glossary.md#ext-hash) is `definition_hash`. [`kk account trust`](../09-commands.md#kk-account) writes it when the trusted hook reports in. A launch of a [Codex](../appendix-a-glossary.md#codex) thread needs a row for its account and kiki's current hash. A row for an older hash stays, and counts for nothing. Like `account_limits`, it holds nothing about a login.
+
 ## Rules the database enforces
 
 These hold even if kiki's own code has a bug:
@@ -498,6 +516,14 @@ A [migration](../appendix-a-glossary.md#ext-migration) is a step that changes th
 4. If the database is newer, `kk` changes nothing and ends with code 1, naming both versions.
 
 Two commands may start a migration together. The second one waits for the lock and then finds nothing to do.
+
+A migration that has shipped is never edited. A change adds the next one:
+
+| Number | What it does                               |
+| ------ | ------------------------------------------ |
+| 1      | Makes `meta`, which holds `schema_version` |
+| 2      | Makes the tables of the first build        |
+| 3      | Adds [`hook_trust`](#hook-trust-table)     |
 
 Every write transaction reads the version first, so an old [watcher](../appendix-a-glossary.md#watcher) cannot write to new tables. It ends, and the next caller [starts a new one](op-log-watcher.md#starting-and-stopping-the-watcher). A [hook](../appendix-a-glossary.md#ext-hook) never migrates. If the version is not its own, it exits 0 and lets the [agent](../appendix-a-glossary.md#ext-agent) continue.
 
