@@ -154,24 +154,19 @@ pub fn settle(tx: &Transaction<'_>, parent_id: &str, now: i64) -> Result<bool, F
     Ok(true)
 }
 
-/// Whether a helper of `parent_id` still runs or is `proposed`.
-///
-/// A helper runs while a harness is being started for it, or while its
-/// live agent is in a turn. An agent that is idle, finished, or ended its
-/// turn `blocked` (it gave up, or the turn ended with an error) has
-/// stopped. One that waits on a permission prompt is still in its turn.
+/// Whether a helper of `parent_id` still runs or is `proposed`. A helper
+/// runs while its agent is in a turn
+/// ([`crate::thread::view::IN_A_TURN`]).
 fn helpers_busy(tx: &Transaction<'_>, parent_id: &str) -> Result<bool, Failure> {
     tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM threads h WHERE h.parent_id = ?1
-           AND h.created_by IS NOT NULL
-           AND (h.lifecycle = 'proposed'
-             OR (h.lifecycle = 'active' AND EXISTS (SELECT 1 FROM sessions s
-                  WHERE s.thread_id = h.thread_id
-                    AND (s.state IN ('planned','claimed')
-                      OR (s.state = 'running'
-                          AND NOT (COALESCE(s.turn, 'idle') IN ('idle','finished')
-                               OR (s.turn = 'blocked'
-                                   AND s.last_hook IN ('Stop','StopFailure')))))))))",
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM threads h WHERE h.parent_id = ?1
+               AND h.created_by IS NOT NULL
+               AND (h.lifecycle = 'proposed'
+                 OR (h.lifecycle = 'active' AND EXISTS (SELECT 1 FROM sessions s
+                      WHERE s.thread_id = h.thread_id AND {}))))",
+            crate::thread::view::IN_A_TURN
+        ),
         params![parent_id],
         |row| row.get(0),
     )

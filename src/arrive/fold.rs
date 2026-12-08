@@ -780,17 +780,26 @@ fn clean_up(
     if child.lifecycle != "arrived" {
         return Ok(None);
     }
-    let arrival: Option<(String, Option<String>)> = store
+    // Ending its terminals would cut off a turn: wait until it ends.
+    if crate::thread::view::in_a_turn(store.reader(), thread_id)? {
+        return Ok(None);
+    }
+    let arrival: Option<(String, String, Option<String>)> = store
         .reader()
         .query_row(
-            "SELECT tip, target_id FROM arrivals WHERE thread_id = ?1 AND state = 'arrived'
+            "SELECT arrival_id, tip, target_id FROM arrivals
+             WHERE thread_id = ?1 AND state = 'arrived'
              ORDER BY ended_at DESC LIMIT 1",
             [thread_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(db("read the arrival"))?;
-    let (tip, target) = arrival.unwrap_or((child.tip_commit.clone().unwrap_or_default(), None));
+    let (arrival_id, tip, target) = arrival.unwrap_or((
+        String::new(),
+        child.tip_commit.clone().unwrap_or_default(),
+        None,
+    ));
     if let Some(target) = &target {
         let recovery: bool = store
             .reader()
@@ -814,14 +823,23 @@ fn clean_up(
     {
         return Ok(None);
     }
+    let folder_missing = child.workspace.symlink_metadata().is_err();
+    let covered = match folder_missing {
+        true => Some(Covered::default()),
+        false => covered(cx, store, &child, &tip, &arrival_id)?,
+    };
+    let Some(covered) = covered else {
+        did_not_arrive(cx, store, &child, &tip, None, "arrived")?;
+        return Ok(None);
+    };
     let plan = cleanup::Plan {
         how: "arrived".to_string(),
-        covered_head: child.head_commit.clone(),
+        covered_head: covered.head,
         tip: Some(tip),
         kept: Vec::new(),
-        unfinished: Vec::new(),
+        unfinished: covered.unfinished,
         delete_bookmark: true,
-        folder_missing: child.workspace.symlink_metadata().is_err(),
+        folder_missing,
         from: "active".to_string(),
     };
     start_cleanup(
@@ -846,6 +864,10 @@ pub fn keep_for_trunk(
     arrival: &Arrival,
     thread: &Thread,
 ) -> Result<Option<Value>, Failure> {
+    // Ending its terminals would cut off a turn: wait until it ends.
+    if crate::thread::view::in_a_turn(store.reader(), &thread.thread_id)? {
+        return Ok(None);
+    }
     let settings = crate::config::Config::read()
         .map(|config| config.settings(Some(&thread.root)))
         .map_err(|failure| failure.with_next("kk config show"))?;
@@ -853,6 +875,17 @@ pub fn keep_for_trunk(
     if cleanup::trash::check_same_disk(&thread.workspace, &trash_dir).is_err() {
         return Ok(None);
     }
+    let Some(covered) = covered(cx, store, thread, &arrival.tip, &arrival.arrival_id)? else {
+        did_not_arrive(
+            cx,
+            store,
+            thread,
+            &arrival.tip,
+            Some(&arrival.arrival_id),
+            "proposed",
+        )?;
+        return Ok(None);
+    };
     let kept = update::commits(
         cx,
         &thread.root,
@@ -868,10 +901,10 @@ pub fn keep_for_trunk(
     }
     let plan = cleanup::Plan {
         how: "kept".to_string(),
-        covered_head: thread.head_commit.clone(),
+        covered_head: covered.head,
         tip: Some(arrival.tip.clone()),
         kept,
-        unfinished: Vec::new(),
+        unfinished: covered.unfinished,
         delete_bookmark: false,
         folder_missing: false,
         from: "active".to_string(),
@@ -886,6 +919,133 @@ pub fn keep_for_trunk(
         Some(&arrival.arrival_id),
         &mut held,
     )
+}
+
+/// What a cleanup after an arrival covers: the `@` it expects, and the
+/// unfinished revisions that `kk close --unfinished` kept.
+#[derive(Debug, Default)]
+struct Covered {
+    head: Option<String>,
+    unfinished: Vec<Value>,
+}
+
+/// The `meta` key where a close with `--unfinished` keeps what it kept
+/// for the arrival `arrival_id`, until the cleanup.
+pub fn unfinished_key(arrival_id: &str) -> String {
+    format!("arrive_unfinished.{arrival_id}")
+}
+
+/// Whether the work in the thread's folder is the work that arrived at
+/// `tip`, and what the cleanup should expect if so.
+///
+/// Only the arrived tip, with an empty `@` on it, is covered. Unfinished
+/// work that came after the close never arrives with that tip
+/// (`07-publishing.md#proposed-work`), so it is not covered, and the
+/// thread stays open with it. The one exception is the unfinished work
+/// that `kk close --unfinished` chose to keep: the close recorded it.
+///
+/// Comparing with the head that catch-up last saw instead would take a
+/// late edit, once jj saved it, for work that arrived.
+fn covered(
+    cx: &Context<'_>,
+    store: &Store,
+    thread: &Thread,
+    tip: &str,
+    arrival_id: &str,
+) -> Result<Option<Covered>, Failure> {
+    if let Some(text) = crate::store::meta(store.reader(), &unfinished_key(arrival_id))?
+        && let Ok(kept) = serde_json::from_str::<Value>(&text)
+    {
+        return Ok(Some(Covered {
+            head: kept["covered_head"].as_str().map(str::to_string),
+            unfinished: kept["unfinished"].as_array().cloned().unwrap_or_default(),
+        }));
+    }
+    let head = cleanup::head_of(cx, &thread.workspace, &[])?;
+    let above = update::read(
+        cx,
+        &thread.workspace,
+        &[
+            "log",
+            "--no-graph",
+            "-r",
+            &format!("({tip}..@) ~ empty()"),
+            "-T",
+            r#"commit_id ++ "\n""#,
+        ],
+    )?;
+    Ok(above.trim().is_empty().then_some(Covered {
+        head: Some(head),
+        unfinished: Vec::new(),
+    }))
+}
+
+/// The thread has work above the tip that arrived, so it is not cleaned
+/// up. It is `active` again with that work, the owner hears of it, and
+/// its agent gets a note (`03-threads.md#cleanup-and-trash`). For a trunk
+/// thread, its arrival ends too: what passed the gates stays in jj.
+fn did_not_arrive(
+    cx: &Context<'_>,
+    store: &mut Store,
+    thread: &Thread,
+    tip: &str,
+    arrival_id: Option<&str>,
+    was: &str,
+) -> Result<(), Failure> {
+    let now = cx.now();
+    store.write(|tx| {
+        let changed = tx
+            .execute(
+                "UPDATE threads SET lifecycle = 'active', arrived_how = NULL, touched_at = ?1
+                 WHERE thread_id = ?2 AND lifecycle = ?3",
+                params![now, thread.thread_id, was],
+            )
+            .map_err(db("make the thread active again"))?;
+        if changed == 0 {
+            return Ok(());
+        }
+        if let Some(arrival_id) = arrival_id {
+            tx.execute(
+                "UPDATE arrivals SET state = 'returned', ended_at = ?1,
+                   reason = 'new unfinished work came after its tip'
+                 WHERE arrival_id = ?2 AND state = 'ready'",
+                params![now, arrival_id],
+            )
+            .map_err(db("end the arrival"))?;
+        }
+        let what = format!(
+            "work above {} did not arrive with it, so the thread stays open",
+            crate::chain::short(tip)
+        );
+        record_event(
+            tx,
+            &Event {
+                at: now,
+                repo_id: Some(&thread.repo_id),
+                thread_id: Some(&thread.thread_id),
+                actor: "kiki",
+                kind: "cleanup_late_edit",
+                level: "loud",
+                detail: json!({ "what": what, "tip": tip }),
+            },
+        )?;
+        let note_id = new_id();
+        crate::note::store_with_id(
+            tx,
+            &note_id,
+            &thread.thread_id,
+            "returned",
+            &format!("late:{tip}"),
+            &format!(
+                "[kiki note {note_id}] Your work up to {} arrived, but your newer unfinished \
+                 work did not, so this thread stays open. Finish it with `kk done`, then \
+                 close the thread again.",
+                crate::chain::short(tip)
+            ),
+            now,
+        )?;
+        Ok(())
+    })
 }
 
 /// Moves the thread from `was` to `active` and begins its cleanup in one

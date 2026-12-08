@@ -140,6 +140,30 @@ pub struct Agent {
 /// `working`, because kiki cannot tell. With no live run, the thread is
 /// `blocked` if its last run crashed, and otherwise `stopped`
 /// (`docs/reference/book/13-architecture/schema.md#sessions`).
+/// An SQL test, on a `sessions` row named `s`, for a run whose agent is in
+/// a turn: a harness is being started, or the live agent has not ended its
+/// turn. An agent that is idle, finished, or ended its turn `blocked` (it
+/// gave up, or an error ended the turn) is not. One that waits on a
+/// permission prompt still is.
+pub const IN_A_TURN: &str = "(s.state IN ('planned','claimed')
+    OR (s.state = 'running'
+        AND NOT (COALESCE(s.turn, 'idle') IN ('idle','finished')
+             OR (s.turn = 'blocked' AND s.last_hook IN ('Stop','StopFailure')))))";
+
+/// Whether the thread's agent is in a turn, by [`IN_A_TURN`]. Work that
+/// ends terminals, such as a cleanup, waits until it is not, so kiki never
+/// cuts off a turn (`docs/reference/book/03-threads.md#closing-a-thread`).
+pub fn in_a_turn(conn: &Connection, thread_id: &str) -> Result<bool, Failure> {
+    conn.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM sessions s WHERE s.thread_id = ?1 AND {IN_A_TURN})"
+        ),
+        [thread_id],
+        |row| row.get(0),
+    )
+    .map_err(db("look for a turn"))
+}
+
 pub fn agent(conn: &Connection, thread_id: &str) -> Result<Agent, Failure> {
     /// A run's state, turn, end reason, and last hook time.
     type Run = (

@@ -355,7 +355,7 @@ fn still_proposed(cx: &Context<'_>, store: &mut Store, row: &view::Row) -> Resul
         .map_err(db("reset the failed attempts"))?;
         Ok(())
     })?;
-    after_proposing(cx, store, row)
+    after_proposing(cx, store, row, &Plan::default())
 }
 
 /// Proposes a helper's finished tip to its parent, then moves it as far
@@ -432,7 +432,7 @@ fn fold(
     };
     let now = cx.now();
     store.write(|tx| {
-        crate::arrive::propose(
+        let arrival_id = crate::arrive::propose(
             tx,
             &thread,
             Some(&parent_id),
@@ -442,9 +442,29 @@ fn fold(
             actor,
             true,
             now,
-        )
+        )?;
+        keep_unfinished(tx, &arrival_id, plan)
     })?;
-    after_proposing(cx, store, row)
+    after_proposing(cx, store, row, plan)
+}
+
+/// With `--unfinished`, records the unfinished revisions the close keeps
+/// and the `@` it saw, for the arrival's cleanup: that work stays in jj
+/// and does not arrive (`03-threads.md#closing-a-thread`). The cleanup
+/// records their ids, and close prints them.
+fn keep_unfinished(
+    tx: &rusqlite::Transaction<'_>,
+    arrival_id: &str,
+    plan: &Plan,
+) -> Result<(), Failure> {
+    if plan.unfinished.is_empty() {
+        return Ok(());
+    }
+    crate::store::set_meta(
+        tx,
+        &crate::arrive::fold::unfinished_key(arrival_id),
+        &json!({ "covered_head": plan.covered_head, "unfinished": plan.unfinished }).to_string(),
+    )
 }
 
 fn conflicted(row: &view::Row) -> Failure {
@@ -478,7 +498,7 @@ fn propose_to_trunk(
         .ok_or_else(|| Failure::new(4, "nothing_finished", "there is no finished work"))?;
     let now = cx.now();
     store.write(|tx| {
-        crate::arrive::propose(
+        let arrival_id = crate::arrive::propose(
             tx,
             &thread,
             None,
@@ -488,9 +508,10 @@ fn propose_to_trunk(
             actor,
             true,
             now,
-        )
+        )?;
+        keep_unfinished(tx, &arrival_id, plan)
     })?;
-    after_proposing(cx, store, row)
+    after_proposing(cx, store, row, plan)
 }
 
 /// After a close proposed the thread: moves its arrival as far as it goes
@@ -499,6 +520,7 @@ fn after_proposing(
     cx: &Context<'_>,
     store: &mut Store,
     row: &view::Row,
+    plan: &Plan,
 ) -> Result<Closed, Failure> {
     let owner = !crate::caller::is_agent();
     let folded =
@@ -506,6 +528,7 @@ fn after_proposing(
     let now_row = view::row(store.reader(), &row.thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {}", row.slug)))?;
     let mut closed = closed_as(&now_row, "proposed");
+    closed.unfinished = plan.unfinished.clone();
     closed.proposal = Some(proposal(cx, store, &row.thread_id)?);
     if let Some(folded) = folded {
         closed.how = "folded".to_string();

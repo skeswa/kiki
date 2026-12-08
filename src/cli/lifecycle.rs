@@ -153,12 +153,25 @@ fn arriving(closed: &close::Closed) -> Output {
             "proposed"
         }
     };
+    if !closed.unfinished.is_empty() {
+        let ids: Vec<&str> = closed
+            .unfinished
+            .iter()
+            .filter_map(|rev| rev["commit"].as_str().map(close::short))
+            .collect();
+        lines.push(format!(
+            "kept      {} unfinished revision(s) in jj, not arriving: {}",
+            ids.len(),
+            ids.join(", ")
+        ));
+    }
     Output {
         json: json!({
             "thread_id": closed.thread_id,
             "name": closed.name,
             "lifecycle": lifecycle,
             "how": closed.how,
+            "unfinished": closed.unfinished,
             "arrival": proposal,
             "folded": closed.folded,
             "trash_path": closed.trash_path,

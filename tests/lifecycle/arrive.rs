@@ -775,6 +775,97 @@ fn keeping_a_thread_with_children_that_must_move_is_refused_for_now() {
     assert_eq!(w.thread("tests")["lifecycle"], "active");
 }
 
+#[test]
+fn unfinished_work_that_came_after_the_proposal_keeps_the_helper_open_after_the_fold() {
+    let f = family("[arrive.parent]\napproval = \"human\"\n");
+    f.as_auth(&["close", "helper"]).expect_ok();
+    assert_eq!(f.arrival()["state"], "waiting_approval");
+    // The helper's agent goes on working, and jj saves its new file.
+    std::fs::write(f.helper.workspace.join("late.txt"), "late\n").unwrap();
+    f.w.home.jj(&f.helper.workspace, &["status"]);
+    f.w.kk(&["ls"]).expect_ok();
+
+    f.w.kk(&["approve", "helper"]).expect_ok();
+    // The approved tip folded. The work that came after it did not, so
+    // the helper stays open with it, and nothing went to the trash.
+    assert_eq!(f.row("auth")["tip_commit"], json!(f.tip));
+    let helper = f.row("helper");
+    assert_eq!(helper["lifecycle"], "active");
+    assert_eq!(helper["arrived_how"], Value::Null);
+    assert_eq!(read(&f.helper.workspace.join("late.txt")), "late\n");
+    assert!(f.w.bookmarks().contains("helper "));
+    let late = f.w.home.events_of("cleanup_late_edit");
+    assert_eq!(late.len(), 1);
+    assert_eq!(late[0]["level"], "loud");
+    let notes = f.notes(&f.helper, "returned");
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0]["text"].as_str().unwrap().contains("did not"),
+        "{notes:?}"
+    );
+    assert!(
+        f.w.home
+            .rows("SELECT * FROM trash WHERE kind = 'workspace'")
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_fold_with_unfinished_kept_records_and_prints_the_kept_revisions() {
+    let f = family("");
+    std::fs::write(f.helper.workspace.join("scratch.txt"), "notes\n").unwrap();
+    let run = f.as_auth(&["close", "helper", "--unfinished"]);
+    run.expect_ok();
+    assert!(
+        run.stdout.contains("kept      1 unfinished revision(s) in jj"),
+        "{}",
+        run.stdout
+    );
+    f.assert_folded();
+    let closed = f.w.home.events_of("thread_closed");
+    assert_eq!(closed.len(), 1);
+    let detail: Value = serde_json::from_str(closed[0]["detail"].as_str().unwrap()).unwrap();
+    let kept = detail["unfinished"].as_array().unwrap();
+    assert_eq!(kept.len(), 1, "{detail}");
+    assert!(f.w.commit_exists(kept[0]["commit"].as_str().unwrap()));
+}
+
+#[test]
+fn a_folded_helpers_cleanup_waits_until_its_agent_ends_its_turn() {
+    let f = family("[arrive.parent]\napproval = \"human\"\n");
+    let agent = f.w.home.live_agent(&f.helper, "claude-code");
+    f.as_auth(&["close", "helper"]).expect_ok();
+    // The owner types into the helper's terminal, and a turn starts.
+    f.w.home
+        .agent_hook(&agent, "UserPromptSubmit", json!({"prompt": "one more thing"}))
+        .expect_ok();
+
+    // The fold goes ahead, but the cleanup would cut off the turn.
+    f.w.kk(&["approve", "helper"]).expect_ok();
+    assert_eq!(f.row("auth")["tip_commit"], json!(f.tip));
+    assert_eq!(f.row("helper")["lifecycle"], "arrived");
+    assert!(f.helper.workspace.exists());
+    assert!(
+        kiki::outside::fake::start_time_of(agent.pid()).is_some(),
+        "the helper's harness was ended"
+    );
+
+    // Once the turn ends, the cleanup runs.
+    f.w.home
+        .agent_hook(
+            &agent,
+            "Stop",
+            json!({
+                "stop_hook_active": false,
+                "last_assistant_message": "done",
+                "background_tasks": [],
+            }),
+        )
+        .expect_ok();
+    f.w.kk(&["close", "helper"]).expect_ok();
+    f.assert_folded();
+}
+
 // Crash tests: `kk close` is killed at each stop point of a fold. Then a
 // plain `kk ls` finishes or undoes it, `kk close helper` ends the job,
 // and a second `kk ls` changes nothing.
