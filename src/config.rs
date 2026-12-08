@@ -884,6 +884,11 @@ const KEYS: &[Key] = &[
         Default::Text("loud"),
     ),
     global(
+        "notifications.updates_in_place",
+        Kind::Level,
+        Default::Text("loud"),
+    ),
+    global(
         "notifications.usage_limit",
         Kind::Level,
         Default::Text("loud"),
@@ -901,6 +906,11 @@ const KEYS: &[Key] = &[
     ),
     global(
         "notifications.base_change_undone",
+        Kind::Level,
+        Default::Text("soft"),
+    ),
+    global(
+        "notifications.subagent_assumed_ended",
         Kind::Level,
         Default::Text("soft"),
     ),

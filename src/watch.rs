@@ -786,7 +786,7 @@ fn title(thread: Option<&str>, repo: Option<&str>) -> String {
 /// `docs/reference/book/12-observability.md#attention-events`.
 fn body(kind: &str) -> String {
     let meaning = match kind {
-        "agent_blocked" => "the agent waits on a permission prompt, or gave up",
+        "agent_blocked" => "the agent waits on a permission prompt, or its turn ended blocked",
         "agent_crashed" => "the harness ended by itself",
         "conflicted" => "an update left conflicts",
         "recovery" => "an update could not prove that every edit was kept",
@@ -799,10 +799,14 @@ fn body(kind: &str) -> String {
         "operation_stuck" => "an interrupted action can be neither finished nor undone",
         "rex_server_bad" => "the dedicated Rex server is not usable",
         "rex_restarted" => "the Rex server restarted, so its agents stopped",
+        "updates_in_place" => {
+            "this disk cannot clone, so updates move files in place, which is less safe"
+        }
         "usage_limit" => "an account reached its usage limit",
         "landed" => "work landed and its thread was cleaned up",
         "children_stopped" => "no helper is running or proposed any more",
         "handed_off" => "kiki moved the thread to another account",
+        "base_change_undone" => "finished work undoes part of the last base update, on purpose",
         "subagent_assumed_ended" => {
             "a subagent was silent for 30 minutes, so kiki took it for gone"
         }
