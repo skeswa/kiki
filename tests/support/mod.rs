@@ -1639,6 +1639,22 @@ impl Terminal {
         } else {
             command.stdout(Stdio::piped());
         }
+        // Make the pseudo-terminal the program's controlling terminal, the
+        // one `/dev/tty` opens, as a terminal app does for its shell. The
+        // TUI reads keys and the window size there. Without this, a suite
+        // run from a terminal would hand the program that outer terminal.
+        // controlling terminal: https://www.gnu.org/software/libc/manual/html_node/Controlling-Terminal.html
+        // SAFETY: `setsid` and `ioctl` are safe between fork and exec. Standard
+        // input is already the pseudo-terminal there.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            command.pre_exec(|| {
+                if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         let started = Instant::now();
         let child = command.spawn().expect("start kk at a terminal");
         // Close our copies of the program's end, so reading ours ends when
