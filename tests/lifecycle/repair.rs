@@ -337,7 +337,15 @@ fn a_missing_terminal_is_made_again_and_the_agent_resumes() {
     assert_eq!(problem["kind"], "terminal_missing", "{}", listed.stdout);
     assert_eq!(choice_names(problem), ["restart"]);
 
-    w.kk(&["inbox", "login", "--choose", "restart"]).expect_ok();
+    // The old agent still runs in the session that kiki no longer knows,
+    // so kiki cannot hang up its terminal. It waits for the agent to end,
+    // and then ends it by force. Moving the fake clock skips that wait.
+    let choose = w
+        .home
+        .spawn_kk(&w.repo, &["inbox", "login", "--choose", "restart"]);
+    let until = w.home.waiting_until(choose.id(), "end_wait");
+    w.home.set_clock(until);
+    choose.finish().expect_ok();
     wait_for("the agent to resume", SOON, || {
         (w.home.harness_starts().len() == 2).then_some(())
     });
