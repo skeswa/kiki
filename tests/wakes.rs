@@ -122,17 +122,9 @@ impl World {
         std::fs::write(dir.join(name), "").unwrap();
     }
 
-    /// Kiki never typed into a terminal: no request to the fake Rex server
-    /// writes to one.
+    /// Kiki never typed into a terminal.
     fn nothing_typed(&self) {
-        let requests = self.home.rex_requests();
-        assert!(
-            !requests.iter().any(|request| {
-                let method = request["method"].as_str().unwrap_or_default();
-                method == "block.event" || method.ends_with(".write") || method.contains("input")
-            }),
-            "{requests:?}"
-        );
+        self.home.assert_nothing_typed();
     }
 }
 
@@ -219,6 +211,8 @@ fn codex_is_woken_by_codex_queue_under_its_accounts_folder() {
     let wake = w.wait_for_wake("delivered");
     assert_eq!(wake["route"], "harness");
     assert_eq!(w.details("wake_delivered")[0]["seen_in"], "prompt");
+    // Kiki recorded `working` before it queued the turn.
+    assert_eq!(w.details("wake_queued").len(), 1);
     let queued = w.logged("queue");
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0]["thread"], w.session()["harness_session_id"]);
@@ -505,6 +499,7 @@ fn an_idle_update_with_conflicts_wakes_an_autonomous_agent_once() {
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0]["wake_id"], wakes[0]["wake_id"]);
     assert_eq!(home.events_of("conflicted").len(), 1);
+    home.assert_nothing_typed();
 }
 
 #[test]
@@ -715,4 +710,105 @@ fn a_wake_whose_notes_the_parent_already_read_is_not_sent() {
         .unwrap();
     assert_eq!(wake["state"], "delivered");
     assert!(f.home.harness_starts().is_empty());
+}
+
+#[test]
+fn a_lost_wake_leaves_the_agent_working_while_its_fallback_waits() {
+    let w = world("claude-code");
+    w.start(json!([
+        {"do": "prompt", "text": "Write the page"},
+        {"do": "stop", "message": "Wrote the page"},
+    ]));
+    w.home.hook_done(&w.thread.id, "Stop", 1);
+    w.waiter_runs();
+    w.prompt("Also add a test");
+    // Rex.app shows the terminal, so the fallback waits up to 10 minutes.
+    let block = w.session()["rex_block"].as_str().unwrap().to_string();
+    std::fs::write(
+        w.home.layout().rex().join("shown.json"),
+        json!([block]).to_string(),
+    )
+    .unwrap();
+    w.fault("drop-wake");
+    w.wakes();
+    wait_for("the lost wake", SOON, || {
+        w.logged("wake_hook").into_iter().next()
+    });
+
+    // No hook came for 60 seconds. That does not prove the woken turn
+    // never started, so the agent still counts as working, and no idle
+    // update may take it for idle.
+    w.home.advance_clock(Duration::from_secs(60));
+    w.wakes();
+    let wake = w.wake();
+    assert_eq!(
+        (wake["state"].clone(), wake["route"].clone()),
+        (json!("waiting"), json!("restart"))
+    );
+    assert_eq!(w.session()["turn"], "working");
+    let row = w.home.kk_in(&w.repo, &["ls", "--json"]).json();
+    assert_eq!(row["repos"][0]["threads"][0]["agent"], "working", "{row}");
+
+    // The fallback alone goes on from there once its wait is over.
+    w.home.advance_clock(Duration::from_secs(10 * 60));
+    w.wakes();
+    assert_eq!(w.home.harness_starts().len(), 2);
+    w.wait_for_wake("delivered");
+    w.nothing_typed();
+}
+
+#[test]
+fn a_wake_waits_while_a_fold_moves_the_parents_files() {
+    let w = world("claude-code");
+    let trunk = w.home.commit(&w.repo, "main");
+    let repo_id = w.home.rows("SELECT repo_id FROM repos")[0]["repo_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let helper = w
+        .home
+        .add_child(&w.repo, &repo_id, "helper", &w.thread, &trunk);
+    w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET created_by = ?1 WHERE thread_id = ?2",
+            [&w.thread.id, &helper.id],
+        )
+        .unwrap();
+    });
+    w.home.finish(&helper, "helper.txt", "Add the helper");
+    w.start(json!([
+        {"do": "prompt", "text": "Write the page"},
+        {"do": "stop", "message": "Wrote the page"},
+    ]));
+    w.home.hook_done(&w.thread.id, "Stop", 1);
+    w.waiter_runs();
+    w.prompt("Also add a test");
+
+    // The owner folds the helper, and kk dies with the parent's files
+    // half moved.
+    w.home.stop_at("arrive.swap:before");
+    let run = w.home.kk_in(&w.repo, &["close", "helper"]);
+    assert_ne!(run.code, Some(0), "{}", run.stdout);
+    let running = w
+        .home
+        .rows("SELECT * FROM operations WHERE kind = 'arrive' AND state = 'running'");
+    assert_eq!(running.len(), 1);
+
+    // The wake step finds the parent between turns, but waits.
+    w.wakes();
+    assert_eq!(w.wake()["state"], "waiting");
+    assert!(w.logged("woken").is_empty());
+
+    // Catch-up finishes the fold, and then the wake goes out.
+    w.home.kk_in(&w.repo, &["ls"]).expect_ok();
+    assert!(
+        w.home
+            .rows("SELECT * FROM operations WHERE kind = 'arrive' AND state = 'running'")
+            .is_empty()
+    );
+    w.wakes();
+    wait_for("the woken turn", SOON, || {
+        w.logged("woken").into_iter().next()
+    });
+    w.nothing_typed();
 }

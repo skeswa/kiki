@@ -384,6 +384,12 @@ fn hand_over(
         {
             return Ok(None);
         }
+        // Never start a turn on half-moved files: an update or a fold that
+        // moves this thread's files goes first
+        // (`02-invariants.md`, "Files change only at safe moments").
+        if crate::thread::hooks::moving(tx, thread_id)? {
+            return Ok(None);
+        }
         let text = message(tx, &again)?.text;
         let (turn, last_hook_at): (Option<String>, Option<i64>) = tx
             .query_row(
@@ -397,8 +403,8 @@ fn hand_over(
             [session_id],
         )
         .map_err(db("mark the agent working"))?;
-        // What the turn was before, so a wake that never shows a turn can
-        // give it back ([`after_sending`]).
+        // The hook time it had, so a later try can tell that no hook came
+        // since this hand-over ([`woken_only`]).
         event(
             tx,
             &again,
@@ -448,6 +454,7 @@ struct Live {
     harness_session_id: Option<String>,
     turn: Option<String>,
     last_hook: Option<String>,
+    last_hook_at: Option<i64>,
     stop_error: Option<String>,
     rex_block: Option<String>,
     rex_session: Option<String>,
@@ -457,7 +464,8 @@ struct Live {
 fn live_session(conn: &Connection, thread_id: &str) -> Result<Option<Live>, Failure> {
     conn.query_row(
         "SELECT s.session_id, s.state, t.harness, s.account, s.harness_session_id, s.turn,
-                s.last_hook, s.stop_error, s.rex_block, t.rex_session, r.root_path
+                s.last_hook, s.stop_error, s.rex_block, t.rex_session, r.root_path,
+                s.last_hook_at
          FROM sessions s JOIN threads t USING (thread_id) JOIN repos r ON r.repo_id = t.repo_id
          WHERE s.thread_id = ?1 AND s.state IN ('planned','claimed','running')",
         [thread_id],
@@ -476,6 +484,7 @@ fn live_session(conn: &Connection, thread_id: &str) -> Result<Option<Live>, Fail
                     rex_block: row.get(8)?,
                     rex_session: row.get(9)?,
                     root: std::path::PathBuf::from(row.get::<_, String>(10)?),
+                    last_hook_at: row.get(11)?,
                 },
             ))
         },
@@ -506,6 +515,29 @@ impl Live {
         matches!(self.last_hook.as_deref(), Some("Stop" | "SessionStart"))
             && matches!(self.turn.as_deref(), Some("idle" | "finished"))
     }
+}
+
+/// Whether the agent counts as `working` only because this wake's route
+/// marked it so, and no hook came since. Kiki keeps that mark until a
+/// hook proves otherwise, so no update takes the woken agent for an idle
+/// one, even when the turn shows nothing for a long time
+/// (`05-cascade.md#idle-agents`). Only this wake's own next try, or its
+/// fallback, may go on from there, after `[wake] timeout`.
+fn woken_only(conn: &Connection, wake: &Open, live: &Live) -> Result<bool, Failure> {
+    if live.turn.as_deref() != Some("working")
+        || !matches!(live.last_hook.as_deref(), Some("Stop" | "SessionStart"))
+    {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE kind IN ('wake_handed','wake_queued')
+           AND json_extract(detail, '$.wake_id') = ?1
+           AND json_extract(detail, '$.session_id') = ?2
+           AND json_extract(detail, '$.last_hook_at') IS ?3)",
+        params![wake.wake_id, live.session_id, live.last_hook_at],
+        |row| row.get(0),
+    )
+    .map_err(db("look for a wake that marked the agent working"))
 }
 
 /// The watcher's wake step for every thread with an open wake or a
@@ -651,16 +683,22 @@ fn send(
     settings: Settings,
 ) -> Result<(), Failure> {
     let handoff = wake.account.is_some();
+    let woken = woken_only(store.reader(), &wake, live)?;
     let ready = if handoff {
         live.at_limit() || live.between_turns()
     } else {
-        live.between_turns()
+        live.between_turns() || woken
     };
     if !ready {
         return Ok(());
     }
+    // An update or a fold that moves the thread's files ends first; a turn
+    // must never start on half-moved files.
+    if crate::thread::hooks::moving(store.reader(), &wake.thread_id)? {
+        return Ok(());
+    }
     if handoff || wake.route.as_deref() == Some("restart") {
-        return restart(cx, store, live, wake, settings);
+        return restart(cx, store, live, wake, settings, woken);
     }
     let now = cx.now();
     match live.harness {
@@ -683,6 +721,9 @@ fn send(
             if !claim(store, &wake, "harness", now)? {
                 return Ok(());
             }
+            // Kiki records `working` before it wakes an agent, so no update
+            // takes the queued turn for an idle one (`05-cascade.md#idle-agents`).
+            mark_queued(store, &wake, live, now)?;
             let text = message(store.reader(), &wake)?.text;
             let harness = cx.outside.harness(live.harness);
             let folder = harness.account_folder(&cx.state_dir, &live.account);
@@ -705,6 +746,31 @@ fn send(
     }
 }
 
+/// For `codex queue`: marks the agent `working` and records the hook time
+/// it had, as the waiting hook does for Claude Code ([`hand_over`]).
+fn mark_queued(store: &mut Store, wake: &Open, live: &Live, now: i64) -> Result<(), Failure> {
+    store.write(|tx| {
+        tx.execute(
+            "UPDATE sessions SET turn = 'working' WHERE session_id = ?1",
+            [&live.session_id],
+        )
+        .map_err(db("mark the agent working"))?;
+        event(
+            tx,
+            wake,
+            "wake_queued",
+            "silent",
+            json!({
+                "wake_id": wake.wake_id,
+                "attempt": wake.attempts + 1,
+                "session_id": live.session_id,
+                "last_hook_at": live.last_hook_at,
+            }),
+            now,
+        )
+    })
+}
+
 /// Reads the wake again after a change of route, and sends it.
 fn send_again(
     cx: &Context<'_>,
@@ -714,7 +780,10 @@ fn send_again(
     settings: Settings,
 ) -> Result<(), Failure> {
     match open(store.reader(), thread_id)? {
-        Some(wake) if wake.state == "waiting" => restart(cx, store, live, wake, settings),
+        Some(wake) if wake.state == "waiting" => {
+            let woken = woken_only(store.reader(), &wake, live)?;
+            restart(cx, store, live, wake, settings, woken)
+        }
         _ => Ok(()),
     }
 }
@@ -805,7 +874,7 @@ fn after_sending(
             [&wake.wake_id],
         )
         .map_err(db("take back a wake"))?;
-        give_back_turn(tx, &wake)
+        Ok(())
     })?;
     if last_try {
         fall_back(
@@ -816,7 +885,7 @@ fn after_sending(
             settings,
         )?;
     }
-    // The turn may have changed back, so read the session again.
+    // A hook may have come since, so read the session again.
     let Some(live) = live_session(store.reader(), &wake.thread_id)? else {
         return Ok(());
     };
@@ -824,38 +893,6 @@ fn after_sending(
         Some(again) => send(cx, store, &live, again, settings),
         None => Ok(()),
     }
-}
-
-/// The waiting hook marked the agent `working` before it handed this
-/// wake over. If no hook came since, the harness lost the wake and the
-/// agent is still between turns, so it gets back the turn it had. Without
-/// this, a lost wake would leave the agent looking busy forever.
-fn give_back_turn(tx: &Transaction<'_>, wake: &Open) -> Result<(), Failure> {
-    let handed: Option<String> = tx
-        .query_row(
-            "SELECT detail FROM events WHERE kind = 'wake_handed'
-               AND json_extract(detail, '$.wake_id') = ?1
-               AND json_extract(detail, '$.attempt') = ?2
-             ORDER BY seq DESC LIMIT 1",
-            params![wake.wake_id, wake.attempts],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(db("read a handed-over wake"))?;
-    let Some(handed) = handed.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
-        return Ok(());
-    };
-    tx.execute(
-        "UPDATE sessions SET turn = ?2
-         WHERE session_id = ?1 AND turn = 'working' AND last_hook_at IS ?3",
-        params![
-            handed["session_id"].as_str(),
-            handed["turn_before"].as_str(),
-            handed["last_hook_at"].as_i64()
-        ],
-    )
-    .map_err(db("give back the turn"))?;
-    Ok(())
 }
 
 /// The fallback: end the idle harness and resume the same conversation
@@ -873,6 +910,7 @@ fn restart(
     live: &Live,
     wake: Open,
     settings: Settings,
+    woken: bool,
 ) -> Result<(), Failure> {
     let now = cx.now();
     let restart_ok = match wake.restart_ok {
@@ -894,9 +932,11 @@ fn restart(
         cx.outside.clock.waiting("wake_restart", Some(restart_ok));
         return Ok(());
     }
-    if let Verdict::Wait(_) =
-        moment::wake_check(cx, store, &wake.thread_id, wake.account.is_some())?
-    {
+    let idle = crate::thread::restart::Idle {
+        after_limit: wake.account.is_some(),
+        woken,
+    };
+    if let Verdict::Wait(_) = moment::wake_check(cx, store, &wake.thread_id, idle)? {
         return Ok(());
     }
     if !claim(store, &wake, "restart", cx.now())? {
@@ -915,16 +955,41 @@ fn restart(
         reason,
         wake.account.as_deref(),
         &live.account,
+        idle,
     );
-    if let Err(failure) = restarted {
-        give_up(
-            cx,
-            store,
-            &wake,
-            &format!("the restart failed: {}", failure.message),
-        )?;
+    after_restart(cx, store, &wake, restarted)
+}
+
+/// What a restart for a wake left. A restart that could not begin for a
+/// passing reason, such as a busy lock or an agent that started a turn
+/// meanwhile, ran nothing: the wake waits for the next pass. Any other
+/// failure gives up loudly.
+fn after_restart(
+    cx: &Context<'_>,
+    store: &mut Store,
+    wake: &Open,
+    restarted: Result<crate::thread::restart::Restarted, Failure>,
+) -> Result<(), Failure> {
+    let Err(failure) = restarted else {
+        return Ok(());
+    };
+    if crate::thread::restart::passing(&failure) {
+        return store.write(|tx| {
+            tx.execute(
+                "UPDATE wakes SET state = 'waiting', attempts = MAX(attempts - 1, 0)
+                 WHERE wake_id = ?1 AND state = 'sent'",
+                [&wake.wake_id],
+            )
+            .map_err(db("take back a wake"))?;
+            Ok(())
+        });
     }
-    Ok(())
+    give_up(
+        cx,
+        store,
+        wake,
+        &format!("the restart failed: {}", failure.message),
+    )
 }
 
 /// The restart for a wake ends the old harness before it starts the new
@@ -961,6 +1026,11 @@ fn again_after_crash(cx: &Context<'_>, store: &mut Store, thread_id: &str) -> Re
     } else {
         "wake"
     };
+    // No harness runs, so there is no turn to cut off.
+    let idle = crate::thread::restart::Idle {
+        after_limit: true,
+        woken: true,
+    };
     let restarted = crate::thread::restart::for_wake(
         cx,
         store,
@@ -969,15 +1039,21 @@ fn again_after_crash(cx: &Context<'_>, store: &mut Store, thread_id: &str) -> Re
         reason,
         wake.account.as_deref(),
         &from,
+        idle,
     );
-    if let Err(failure) = restarted {
-        give_up(
-            cx,
-            store,
-            &wake,
-            &format!("the restart failed: {}", failure.message),
-        )?;
-    }
+    after_restart(cx, store, &wake, restarted)
+}
+
+/// Called when a restart for a wake ended before it touched the agent,
+/// because the agent started a turn meanwhile. That is no failure: the
+/// wake waits again, and that try does not count.
+pub fn restart_waits(tx: &Transaction<'_>, wake_id: &str) -> Result<(), Failure> {
+    tx.execute(
+        "UPDATE wakes SET state = 'waiting', attempts = MAX(attempts - 1, 0)
+         WHERE wake_id = ?1 AND state = 'sent'",
+        [wake_id],
+    )
+    .map_err(db("take back a wake"))?;
     Ok(())
 }
 

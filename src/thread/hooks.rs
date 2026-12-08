@@ -540,7 +540,7 @@ fn prompt_may_enter(cx: &Context<'_>, store: &mut Store, live: &Live) -> Result<
         // in. An update that is still saving then gives way before it
         // moves anything (`Update::may_start` in `src/update.rs`).
         if cx.now() >= refuse_at {
-            if moving(store, &live.thread_id)? {
+            if moving(store.reader(), &live.thread_id)? {
                 break Entry::Refused("kiki is moving files, send it again".to_string());
             }
             let now = cx.now();
@@ -591,10 +591,10 @@ fn clear_prompt_mark(store: &mut Store, session_id: &str) -> Result<(), Failure>
 }
 
 /// Whether an update of the thread is past its point: jj has begun to
-/// record the move, so it only goes forward.
-fn moving(store: &Store, thread_id: &str) -> Result<bool, Failure> {
-    store
-        .reader()
+/// record the move, so it only goes forward. A wake waits for it too, so
+/// a turn never starts on half-moved files ([`crate::note::wake`]).
+pub(crate) fn moving(conn: &rusqlite::Connection, thread_id: &str) -> Result<bool, Failure> {
+    conn
         .query_row(
             // A fold moves the parent's files, and its row sits on the
             // child, with the parent in its plan.
@@ -611,7 +611,7 @@ fn moving(store: &Store, thread_id: &str) -> Result<bool, Failure> {
 
 /// Whether a crash cut an update short after files began to move.
 fn cut_short(store: &Store, thread_id: &str) -> Result<bool, Failure> {
-    moving(store, thread_id)
+    moving(store.reader(), thread_id)
 }
 
 fn read_live(store: &Store, thread_id: &str) -> Result<Option<Live>, Failure> {

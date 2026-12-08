@@ -149,6 +149,7 @@ fn a_usage_limit_hands_the_thread_to_another_account_on_the_same_conversation() 
     // Nothing more happens on the next pass.
     w.wakes().expect_ok();
     assert_eq!(w.home.harness_starts().len(), 2);
+    w.home.assert_nothing_typed();
 }
 
 #[test]

@@ -258,14 +258,7 @@ fn two_messages_for_an_idle_agent_join_one_wake_each_with_its_own_id() {
     assert_eq!(third.json()["wake_id"], Value::Null);
 
     // Kiki never typed into a terminal.
-    assert!(
-        !w.home.rex_requests().iter().any(|request| {
-            let method = request["method"].as_str().unwrap_or_default();
-            method == "block.event" || method.ends_with(".write")
-        }),
-        "{:?}",
-        w.home.rex_requests()
-    );
+    w.home.assert_nothing_typed();
 }
 
 #[test]

@@ -19,7 +19,7 @@
 use std::os::fd::RawFd;
 use std::path::Path;
 
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
 use super::create::{self, SessionStarted, StartAgent};
@@ -77,6 +77,7 @@ enum Why<'a> {
         reason: &'static str,
         /// The account the old run used.
         from: &'a str,
+        idle: Idle,
     },
 }
 
@@ -85,6 +86,7 @@ enum Why<'a> {
 /// caller has checked that the agent is idle. A handoff names the new
 /// `account`. Like any restart, the steps are in the journal, so a crash
 /// cannot start two agents.
+#[allow(clippy::too_many_arguments)]
 pub fn for_wake(
     cx: &Context<'_>,
     store: &mut Store,
@@ -93,6 +95,7 @@ pub fn for_wake(
     reason: &'static str,
     account: Option<&str>,
     from: &str,
+    idle: Idle,
 ) -> Result<Restarted, Failure> {
     one(
         cx,
@@ -104,8 +107,33 @@ pub fn for_wake(
             wake_id,
             reason,
             from,
+            idle,
         },
     )
+}
+
+/// What a wake's restart may take for an idle agent, besides an agent
+/// whose turn ended (`13-architecture/harness-adapter.md#the-fallback`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Idle {
+    /// A turn that a usage limit ended, for a handoff.
+    pub after_limit: bool,
+    /// A `working` mark that only the wake's own route set.
+    pub woken: bool,
+}
+
+/// The words a restart for a wake ends with when the agent started a turn
+/// before its harness was ended. [`passing`] looks for them.
+const STARTED_A_TURN: &str = "its agent started a turn, so the restart for a wake waits";
+
+/// Whether a restart for a wake failed only for now: a lock or another
+/// operation was busy, or the agent was not idle when kiki looked again.
+/// Nothing was ended, so the wake may wait and try again.
+pub fn passing(failure: &Failure) -> bool {
+    matches!(
+        failure.reason,
+        "lock_busy" | "repo_lock_busy" | "operation_running" | "not_idle"
+    ) || failure.message.contains(STARTED_A_TURN)
 }
 
 /// What `kk restart --all` did: those restarted, those left at the cap,
@@ -261,6 +289,36 @@ fn one(
     let depth = operations::depth(store, thread_id)?;
     let mut begin_lock = Held::new(&cx.locks);
     super::close::lock_thread(&mut begin_lock, thread_id, depth)?;
+    // A wake checks again, under the lock, that the agent is idle, so the
+    // owner's prompt since the last look is never cut off (step 1 of
+    // `harness-adapter.md#the-fallback`). The hook time it saw goes in the
+    // plan, and the first step checks it once more.
+    // With no harness running, as after a crash that ended it, there is
+    // no turn to cut off.
+    let mut idle_hook_at = None;
+    if let Why::Wake { idle, .. } = why {
+        let running: Option<Option<i64>> = store
+            .reader()
+            .query_row(
+                "SELECT last_hook_at FROM sessions WHERE thread_id = ?1 AND state = 'running'",
+                [thread_id],
+                |found| found.get(0),
+            )
+            .optional()
+            .map_err(db("read the agent's last hook"))?;
+        if let Some(last_hook_at) = running {
+            if let crate::update::moment::Verdict::Wait(reason) =
+                crate::update::moment::wake_check(cx, store, thread_id, idle)?
+            {
+                return Err(Failure::new(
+                    6,
+                    "not_idle",
+                    format!("{} is not idle any more: {reason}", row.slug),
+                ));
+            }
+            idle_hook_at = last_hook_at;
+        }
+    }
     let operation_id = store.write(|tx| {
         let min_attempt: i64 = tx
             .query_row(
@@ -280,11 +338,13 @@ fn one(
             wake_id,
             reason,
             from,
+            ..
         } = why
         {
             plan["reason"] = json!(reason);
             plan["wake_id"] = json!(wake_id);
             plan["from_account"] = json!(from);
+            plan["idle_hook_at"] = json!(idle_hook_at);
         }
         let busy: bool = tx
             .query_row(
@@ -451,7 +511,11 @@ impl OperationKind for Restart {
             },
         )?;
         if let Some(wake_id) = op.plan["wake_id"].as_str() {
-            crate::note::wake::restart_undone(tx, wake_id, now)?;
+            if error.as_deref().is_some_and(|error| error.contains(STARTED_A_TURN)) {
+                crate::note::wake::restart_waits(tx, wake_id)?;
+            } else {
+                crate::note::wake::restart_undone(tx, wake_id, now)?;
+            }
         }
         Ok(())
     }
@@ -472,6 +536,9 @@ impl Step for EndOldAgent {
         _before: &Value,
         _locks: &[RawFd],
     ) -> Result<Value, Failure> {
+        if op.plan["wake_id"].is_string() {
+            still_idle(cx, op)?;
+        }
         let ended = ending::end_terminals(
             cx,
             &op.thread_id,
@@ -502,6 +569,30 @@ impl Step for EndOldAgent {
     ) -> Result<(), Failure> {
         Ok(())
     }
+}
+
+/// For a wake: refuses if a hook came since the restart looked, or a
+/// prompt waits to go in. The lock does not keep the owner from typing in
+/// the terminal, so this last look shrinks that gap to almost nothing.
+fn still_idle(cx: &Context<'_>, op: &OperationRow) -> Result<(), Failure> {
+    let store = Store::open(&cx.state_dir, cx.outside.stops.as_ref())?;
+    let found: Option<(Option<i64>, Option<i64>)> = store
+        .reader()
+        .query_row(
+            "SELECT last_hook_at, prompt_waiting FROM sessions
+             WHERE thread_id = ?1 AND state = 'running'",
+            [&op.thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(db("read the agent's last hook"))?;
+    let Some((last_hook_at, prompt_waiting)) = found else {
+        return Ok(());
+    };
+    if last_hook_at != op.plan["idle_hook_at"].as_i64() || prompt_waiting.is_some() {
+        return Err(Failure::new(6, "not_idle", STARTED_A_TURN));
+    }
+    Ok(())
 }
 
 /// Step 2: [`StartAgent`], except that an undo ends only the new agent's

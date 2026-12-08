@@ -162,15 +162,16 @@ pub fn check(
 
 /// Whether a wake may end `thread_id`'s harness and resume it: its agent
 /// runs and is idle, quiet period included
-/// (`13-architecture/harness-adapter.md#the-fallback`). With
-/// `after_limit`, a turn that a usage limit ended counts as over, for a
-/// handoff.
+/// (`13-architecture/harness-adapter.md#the-fallback`). `idle` says what
+/// else counts as over: a turn that a usage limit ended, for a handoff,
+/// and a `working` mark that only this wake's own route set.
 pub fn wake_check(
     cx: &Context<'_>,
     store: &mut Store,
     thread_id: &str,
-    after_limit: bool,
+    idle: crate::thread::restart::Idle,
 ) -> Result<Verdict, Failure> {
+    let after_limit = idle.after_limit;
     let Some((workspace, root)) = thread_folders(store, thread_id)? else {
         return Ok(Verdict::Wait("the thread is not open".to_string()));
     };
@@ -181,7 +182,13 @@ pub fn wake_check(
     if runs.len() > 1 {
         return Ok(Verdict::Wait("a launch of its agent is under way".into()));
     }
-    if let Some(why) = not_idle(cx, store, run, after_limit)? {
+    // The wake's own route marked the turn `working`, and no hook came
+    // since: for this wake's fallback only, the agent is still idle.
+    let mut run = run.clone();
+    if idle.woken && run.turn.as_deref() == Some("working") {
+        run.turn = Some("finished".to_string());
+    }
+    if let Some(why) = not_idle(cx, store, &run, after_limit)? {
         return Ok(Verdict::Wait(why));
     }
     let period = settings(&root).quiet_period.as_millis() as i64;

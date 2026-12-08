@@ -448,6 +448,43 @@ impl Home {
         read_lines(&self.layout.rex().join("requests.jsonl"))
     }
 
+    /// Asserts that kiki never typed into a terminal
+    /// (`docs/reference/book/02-invariants.md`). Each request to the fake
+    /// Rex server must be one that kiki may make, none of which carries
+    /// text into a terminal. A list of what is allowed catches a typing
+    /// call under any new name, which a list of what is banned would miss.
+    pub fn assert_nothing_typed(&self) {
+        const ALLOWED: &[&str] = &[
+            "server.status",
+            "server.version",
+            "server.stop",
+            "session.create",
+            "session.destroy",
+            "session.list",
+            "session.list_blocks",
+            "session.list_clients",
+            "session.new_window",
+            "session.set_label",
+            "session.bootstrap",
+            "session.attach",
+            "session.attach_all",
+            "session.view",
+            "client.list",
+            "block.close",
+        ];
+        for request in self.rex_requests() {
+            let method = request["method"].as_str().unwrap_or_default();
+            // Showing a thread in Rex.app selects its session, and nothing
+            // more (`kk switch`).
+            let shows = method == "client.perform"
+                && request["payload"]["action"] == "select_session";
+            assert!(
+                ALLOWED.contains(&method) || shows,
+                "kiki sent {method}, which may type into a terminal: {request}"
+            );
+        }
+    }
+
     /// Every call of the fake `gh`.
     pub fn gh_calls(&self) -> Vec<Value> {
         read_lines(&self.layout.gh().join("calls.jsonl"))
