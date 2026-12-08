@@ -757,6 +757,50 @@ fn a_helper_proposed_into_a_thread_that_closes_is_active_again_with_the_reason()
     assert_eq!(f.notes(&f.helper, "returned").len(), 1);
 }
 
+/// The row "`docs` is `proposed` into `tests`; `tests` folds": here the
+/// helper's own helper `docs` waits for approval to fold into `helper`,
+/// and `helper` folds into `auth` first. `docs` has nothing left to fold
+/// into, so it is `active` again with the reason.
+#[test]
+fn a_helper_proposed_into_a_thread_that_folds_is_active_again_with_the_reason() {
+    let f = family("[arrive.parent]\napproval = \"human\"\n");
+    let docs = f
+        .w
+        .home
+        .add_child(&f.w.repo, &f.w.repo_id, "docs", &f.helper, &f.tip);
+    f.w.home.write_db(|tx| {
+        tx.execute(
+            "UPDATE threads SET created_by = ?1 WHERE thread_id = ?2",
+            [&f.helper.id, &docs.id],
+        )
+        .unwrap();
+    });
+    f.w.home.finish(&docs, "docs.txt", "Add the docs");
+    f.w.home
+        .kk_env(
+            &f.helper.workspace,
+            &["close", "docs"],
+            &[("KIKI_THREAD", &f.helper.id)],
+        )
+        .expect_ok();
+    assert_eq!(f.row("docs")["lifecycle"], "proposed");
+
+    f.as_auth(&["close", "helper"]).expect_ok();
+    f.w.kk(&["approve", "helper"]).expect_ok();
+    assert_eq!(f.row("helper")["arrived_how"], "folded");
+
+    f.w.kk(&["ls"]).expect_ok();
+    assert_eq!(f.row("docs")["lifecycle"], "active");
+    let arrival = &f.w.home.rows(&format!(
+        "SELECT * FROM arrivals WHERE thread_id = '{}'",
+        docs.id
+    ))[0];
+    assert_eq!(arrival["state"], "returned");
+    let reason = arrival["reason"].as_str().unwrap();
+    assert!(reason.contains("helper is"), "{reason}");
+    assert_eq!(f.notes(&docs, "returned").len(), 1);
+}
+
 #[test]
 fn a_behind_helper_is_updated_first_and_a_conflict_stops_the_close() {
     let f = family("");
@@ -1217,4 +1261,48 @@ fold_crash_tests! {
     a_fold_killed_before_bookmark => "arrive.bookmark:before",
     a_fold_killed_after_bookmark => "arrive.bookmark:after",
     a_fold_killed_before_finish => "arrive.finish:before",
+}
+
+/// The row "No network allowed: a full story, create, update, fold,
+/// close". The fake `gh` fails every call as if offline. The story still
+/// works, and kiki never runs `gh`, since nothing was pushed and pull
+/// requests are off.
+#[test]
+fn a_full_story_works_with_no_network_and_never_runs_gh() {
+    let w = world();
+    w.home.write_config("[update]\nquiet_period = \"0s\"\n");
+    let gh = w.home.layout().gh();
+    std::fs::create_dir_all(&gh).unwrap();
+    std::fs::write(gh.join("offline"), "").unwrap();
+
+    // Create: the owner makes `auth`, and its agent makes `helper`.
+    w.new_thread("auth");
+    let auth = w.id("auth");
+    let as_agent = |id: &str, slug: &str, args: &[&str]| {
+        w.home
+            .kk_env(&w.folder(slug), args, &[("KIKI_THREAD", id)])
+    };
+    as_agent(&auth, "auth", &["new", "helper"]).expect_ok();
+    let helper = w.id("helper");
+    w.write("helper", "helper.txt", "helper\n");
+    as_agent(&helper, "helper", &["done", "-m", "Add the helper"]).expect_ok();
+
+    // Update: `auth` finishes work, and `helper` moves onto it.
+    w.write("auth", "auth.txt", "auth\n");
+    as_agent(&auth, "auth", &["done", "-m", "Add auth"]).expect_ok();
+    w.kk(&["sync", "helper"]).expect_ok();
+    let updates = w.home.base_updates(&helper);
+    assert_eq!(updates.last().unwrap()["state"], "done", "{updates:#?}");
+    assert!(w.folder("helper").join("auth.txt").is_file());
+
+    // Fold: `auth`'s agent folds its helper.
+    as_agent(&auth, "auth", &["close", "helper"]).expect_ok();
+    assert_eq!(w.thread("helper")["arrived_how"], "folded");
+    assert!(w.folder("auth").join("helper.txt").is_file());
+
+    // Close: the owner keeps `auth`.
+    w.kk(&["close", "auth", "--keep"]).expect_ok();
+    assert_eq!(w.thread("auth")["lifecycle"], "closed");
+
+    assert!(w.home.gh_calls().is_empty(), "{:#?}", w.home.gh_calls());
 }
