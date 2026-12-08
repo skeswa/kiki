@@ -48,11 +48,15 @@ impl Step for Restore {
             return Ok(json!({ "restored": [] }));
         }
         let dir = PathBuf::from(prepared["dir"].as_str().unwrap_or_default());
-        let sets: Vec<String> = paths.iter().map(|path| fileset(path)).collect();
-        let mut args = vec!["restore", "--from", &copy, "--into", "@"];
-        args.extend(sets.iter().map(String::as_str));
-        write(cx, &dir, &args, locks)?;
-        Ok(json!({ "restored": paths }))
+        let late = late_edits(cx, op, &plan, &prepared, &paths, locks)?;
+        let paths: Vec<&String> = paths.iter().filter(|path| !late.contains(*path)).collect();
+        if !paths.is_empty() {
+            let sets: Vec<String> = paths.iter().map(|path| fileset(path)).collect();
+            let mut args = vec!["restore", "--from", &copy, "--into", "@"];
+            args.extend(sets.iter().map(String::as_str));
+            write(cx, &dir, &args, locks)?;
+        }
+        Ok(json!({ "restored": paths, "late": late }))
     }
 
     /// Done if `@` holds what the copy holds at each of its paths.
@@ -86,6 +90,49 @@ impl Step for Restore {
     ) -> Result<(), Failure> {
         Err(forward_only())
     }
+}
+
+/// The paths that both the copy's edits and a later edit in the thread's
+/// folder changed. Only the in-place fallback can have them: it runs jj in
+/// the thread's own folder, so a crash after `prepare` leaves the clean
+/// files on disk, and the agent may go on and write there.
+///
+/// `jj restore` would first save the newer edit and then write the older
+/// one over it, so the folder would lose it, and the proof would still
+/// pass (the crash table in `05-cascade.md#when-something-crashes`). So
+/// kiki saves the folder as it is, and brings over only the paths nobody
+/// touched since. The rest are written to `late.json`, and the proof sends
+/// the update to `recovery` with both versions kept: the newer one in `@`
+/// and the older one in the second copy.
+fn late_edits(
+    cx: &Context<'_>,
+    op: &OperationRow,
+    plan: &Plan,
+    prepared: &Value,
+    paths: &std::collections::BTreeSet<String>,
+    locks: &[RawFd],
+) -> Result<Vec<String>, Failure> {
+    if saved(plan)?["mode"] == "swap" {
+        return Ok(Vec::new());
+    }
+    let Some(at_after) = prepared["at_after"].as_str() else {
+        return Ok(Vec::new());
+    };
+    write(cx, &plan.workspace, &["status"], locks)?;
+    let root = &op.root_path;
+    let (now, _) = commit_of(cx, root, &plan.at())?.ok_or_else(|| {
+        Failure::failed("no_workspace", "jj does not list the thread's workspace")
+    })?;
+    let late: Vec<String> = if now == at_after {
+        Vec::new()
+    } else {
+        diff_paths(cx, root, at_after, &now)?
+            .into_iter()
+            .filter(|path| paths.contains(path))
+            .collect()
+    };
+    write_json(&plan.recovery.join("late.json"), &json!(late))?;
+    Ok(late)
 }
 
 /// Moves the thread's own revisions onto the new base, if they are not on

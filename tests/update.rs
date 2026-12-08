@@ -215,8 +215,19 @@ fn a_move_keeps_every_kind_of_edit_byte_for_byte() {
     );
     assert_folder(&folder(&w.tests.workspace), &want);
 
-    // jj left the folder's own `.env` and `big.bin` alone, and kiki says so.
+    // jj left the folder's own `.env` and `big.bin` alone, and kiki says so
+    // in the note the agent gets.
     assert_eq!(answer["skipped"], json!([".env", "big.bin"]));
+    let notes = w
+        .home
+        .rows("SELECT text FROM notes WHERE kind = 'update'");
+    assert_eq!(notes.len(), 1);
+    let note = notes[0]["text"].as_str().unwrap();
+    assert!(
+        note.contains("jj left these files as this folder had them")
+            && note.contains(": .env, big.bin."),
+        "{note}"
+    );
     assert_eq!(answer["conflicts"], json!([]));
     let changed = answer["changed"].as_array().unwrap();
     assert!(changed.contains(&json!("a2.txt")) && changed.contains(&json!("shared.txt")));
@@ -481,6 +492,18 @@ fn crash_at(w: &World, point: &str, after: &Folder) {
     let run = w.update();
     assert_eq!(run.signal, Some(libc::SIGKILL), "{point}: {run:?}");
     std::fs::remove_file(w.home.layout().stop_at()).ok();
+    // Once the save is done, the recovery copy is there, and it stays at
+    // least until the proof is recorded.
+    let plan: Value = serde_json::from_str(
+        w.home.rows("SELECT plan FROM operations WHERE kind = 'update'")[0]["plan"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let copy = PathBuf::from(plan["recovery"].as_str().unwrap()).join("files");
+    if point != "update.save:before" {
+        assert!(copy.is_dir(), "{point}: the recovery copy is missing");
+    }
 
     // Files move only at a safe moment, even after a crash. `tests` has no
     // harness, so that is once its folder has stayed the same for the
@@ -507,6 +530,15 @@ fn crash_at(w: &World, point: &str, after: &Folder) {
             assert!(w.on_target(), "{point}");
             assert_eq!(w.update_row()["state"], "done", "{point}");
             assert_folder(&folder(&w.tests.workspace), after);
+            // Files moved, so exactly one note tells the agent, and the
+            // copy is kept as trash.
+            let update_id = w.update_row()["update_id"].clone();
+            let notes = w.home.rows(&format!(
+                "SELECT text FROM notes WHERE kind = 'update' AND cause = '{}'",
+                update_id.as_str().unwrap()
+            ));
+            assert_eq!(notes.len(), 1, "{point}: {notes:?}");
+            assert!(copy.is_dir(), "{point}: the recovery copy is gone");
         }
         "undone" => {
             assert!(
@@ -543,6 +575,7 @@ fn settled(w: &World) -> Value {
         "updates": w.home.rows("SELECT * FROM base_updates ORDER BY update_id"),
         "threads": w.home.rows("SELECT thread_id, synced_base, diverged FROM threads ORDER BY thread_id"),
         "events": w.home.events().len(),
+        "notes": w.home.rows("SELECT note_id, kind, cause FROM notes ORDER BY note_id"),
         "op_heads": w.home.op_heads(&w.repo),
         "files": format!("{:?}", folder(&w.tests.workspace)),
     })
@@ -560,6 +593,26 @@ fn crash_moving(point: &str) {
 
 fn crash_stale(point: &str) {
     let w = stale_world();
+    let after = w.expected(&[("a1b.txt", b"added to A1\n")]);
+    crash_at(&w, point, &after);
+}
+
+/// The in-place fallback, when the disk cannot clone a folder: jj runs
+/// in the thread's own folder, so a crash leaves it half moved.
+fn crash_moving_in_place(point: &str) {
+    let w = moving_world();
+    std::fs::write(w.home.layout().no_clone(), "").unwrap();
+    let mut after = w.expected(&[("a2.txt", b"from A2\n")]);
+    after.insert(
+        "shared.txt".into(),
+        file(b"A1x\nl2\nl3\nl4\nl5\nl6\nl7\nB8\n", false),
+    );
+    crash_at(&w, point, &after);
+}
+
+fn crash_stale_in_place(point: &str) {
+    let w = stale_world();
+    std::fs::write(w.home.layout().no_clone(), "").unwrap();
     let after = w.expected(&[("a1b.txt", b"added to A1\n")]);
     crash_at(&w, point, &after);
 }
@@ -625,9 +678,67 @@ crash_tests! {
     stale_drop_copy_before: crash_stale("update.drop_copy:before"),
     stale_drop_copy_after: crash_stale("update.drop_copy:after"),
     stale_finish_before: crash_stale("update.finish:before"),
+    in_place_move_prepare_after: crash_moving_in_place("update.prepare:after"),
+    in_place_move_rebase_after: crash_moving_in_place("update.rebase:after"),
+    in_place_stale_prepare_after: crash_stale_in_place("update.prepare:after"),
+    in_place_stale_restore_after: crash_stale_in_place("update.restore:after"),
+    in_place_stale_prove_before: crash_stale_in_place("update.prove:before"),
     undo_save_before: crash_while_undoing("update.save.undo:before"),
     undo_save_after: crash_while_undoing("update.save.undo:after"),
     undone_before: crash_while_undoing("update.undone:before"),
+}
+
+#[test]
+fn in_place_an_edit_made_after_a_crash_is_kept_and_means_recovery() {
+    let w = stale_world();
+    std::fs::write(w.home.layout().no_clone(), "").unwrap();
+    // The update dies right after `jj workspace update-stale` ran in the
+    // folder. jj put the edits in a second copy of `@`, and kept either the
+    // clean copy or the edited one. Which one changes from run to run
+    // (jj 0.46.0, see the note in `src/update/save.rs`). With the clean
+    // one, the disk has the clean files, and the edits wait to be restored.
+    w.home.stop_at("update.prepare:after");
+    let run = w.update();
+    assert_eq!(run.signal, Some(libc::SIGKILL), "{run:?}");
+    std::fs::remove_file(w.home.layout().stop_at()).ok();
+    let app = w.tests.workspace.join("src/app.txt");
+
+    // The agent goes on and writes the file whose edit vanished.
+    std::fs::write(&app, "written again after the crash\n").unwrap();
+    w.home.kk_in(&w.repo, &["ls"]).expect_ok();
+    w.home.advance_clock(Duration::from_secs(2));
+    wait_for("the update to settle", Duration::from_secs(10), || {
+        w.home.kk_in(&w.repo, &["ls"]).expect_ok();
+        w.home
+            .rows("SELECT 1 FROM operations WHERE state IN ('running','undoing')")
+            .is_empty()
+            .then_some(())
+    });
+
+    // Kiki did not write the older edit over the newer one. It cannot tell
+    // which one is wanted, so it stops and keeps both.
+    assert_eq!(
+        std::fs::read_to_string(&app).unwrap(),
+        "written again after the crash\n"
+    );
+    let row = w.update_row();
+    assert_eq!(row["state"], "recovery", "{row}");
+    let failures = &read_json(&w.recovery().join("proof.json"))["failures"];
+    assert!(
+        failures
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|failure| failure["path"] == "src/app.txt"),
+        "{failures}"
+    );
+    // The older edit is kept in the save, and in jj's copy that held it.
+    let saved = std::fs::read_to_string(w.recovery().join("files/src/app.txt")).unwrap();
+    assert!(saved.contains("edited by tests"), "{saved}");
+    if let Some(copy) = read_json(&w.recovery().join("prepared.json"))["restore_from"].as_str() {
+        let older = w.read(&["file", "show", "-r", copy, "src/app.txt"]);
+        assert!(older.contains("edited by tests"), "{older}");
+    }
 }
 
 #[test]

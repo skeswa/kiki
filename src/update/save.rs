@@ -245,8 +245,12 @@ impl Step for Prepare {
                 ),
             }
         };
+        // `@` as this step left it. In place, a later step compares it with
+        // the folder, to find edits made after a crash.
+        let (at_after, _) = commit_of(cx, root, &plan.at())?.ok_or_else(no_workspace)?;
         let prepared = json!({
             "dir": dir.to_string_lossy(),
+            "at_after": at_after,
             "saved_commit": saved_commit,
             "copies": copies,
             "restore_from": restore_from,

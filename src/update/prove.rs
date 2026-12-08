@@ -154,6 +154,16 @@ impl Step for Prove {
             };
             failures.push(json!({ "path": path, "why": why }));
         }
+        // In place, an edit made after a crash met an edit the copy still
+        // held. Kiki kept both and cannot tell which is wanted.
+        if let Some(late) = super::read_json(&plan.recovery.join("late.json")) {
+            for path in list(&late) {
+                failures.push(json!({
+                    "path": path,
+                    "why": "the file changed after the move began; both versions are kept",
+                }));
+            }
+        }
         if swap {
             let moving = plan.moving();
             for path in &changed {
