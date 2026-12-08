@@ -3,12 +3,10 @@
 //! `docs/reference/book/03-threads.md#cleanup-and-trash`.
 
 use std::path::Path;
-use std::process::Stdio;
-use std::time::Duration;
 
 use serde_json::json;
 
-use super::support::{KK_TEST, finish, process_exists, wait_for};
+use super::support::{process_exists, wait_for};
 use super::{SOON, read, world};
 
 /// A harness that keeps running when its terminal closes. It writes the
@@ -245,23 +243,14 @@ fn a_harness_that_ignores_the_polite_request_is_ended_by_force() {
     });
     let pid = w.live_sessions("login")[0]["pid"].as_i64().unwrap();
 
-    let child = w
-        .home
-        .command(KK_TEST)
-        .args(["close", "login", "--json"])
-        .current_dir(&w.repo)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    wait_for("Rex to be asked to close", SOON, || {
-        (w.rex_calls("session.destroy") == 1).then_some(())
-    });
-    // The hang-up did not end it. Five seconds pass on kiki's clock, then
-    // kiki sends SIGTERM.
+    let close = w.home.spawn_kk(&w.repo, &["close", "login", "--json"]);
+    // The hang-up did not end it. Once kiki waits, five seconds pass on
+    // kiki's clock, then kiki sends SIGTERM.
+    let until = w.home.waiting_until(close.id(), "end_wait");
+    assert_eq!(w.rex_calls("session.destroy"), 1);
     assert!(process_exists(pid));
-    w.home.advance_clock(Duration::from_secs(5));
-    let run = finish(child);
+    w.home.set_clock(until);
+    let run = close.finish();
     run.expect_ok();
     assert!(!process_exists(pid));
     let ended = w.home.events_of("terminals_ended");
@@ -275,11 +264,14 @@ fn a_process_left_in_the_folder_is_reported_and_the_rename_still_works() {
     let w = world();
     w.new_thread("login");
     let folder = w.folder("login");
-    let mut stray = std::process::Command::new("/bin/sleep")
-        .arg("30")
-        .current_dir(&folder)
-        .spawn()
-        .unwrap();
+    let mut stray = super::support::Stray(
+        std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .current_dir(&folder)
+            .spawn()
+            .unwrap(),
+    );
+    let stray = &mut stray.0;
 
     let run = w.kk(&["close", "login"]);
     run.expect_ok();
@@ -292,8 +284,6 @@ fn a_process_left_in_the_folder_is_reported_and_the_rename_still_works() {
     assert!(stray.try_wait().unwrap().is_none());
     assert!(!folder.exists());
     assert_eq!(w.trash()[0]["state"], "held");
-    stray.kill().unwrap();
-    stray.wait().unwrap();
 }
 
 #[test]
@@ -320,22 +310,12 @@ fn an_edit_during_cleanup_stops_it_and_the_thread_is_active_again() {
     wait_for("the harness to ignore hang-ups", SOON, || {
         w.home.path().join("ignoring").exists().then_some(())
     });
-    let child = w
-        .home
-        .command(KK_TEST)
-        .args(["close", "login", "--json"])
-        .current_dir(&w.repo)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    wait_for("Rex to be asked to close", SOON, || {
-        (w.rex_calls("session.destroy") == 1).then_some(())
-    });
+    let close = w.home.spawn_kk(&w.repo, &["close", "login", "--json"]);
     // While kiki waits for the harness to end, a file changes.
+    let until = w.home.waiting_until(close.id(), "end_wait");
     w.write("login", "src/late.txt", "written late\n");
-    w.home.advance_clock(Duration::from_secs(5));
-    let run = finish(child);
+    w.home.set_clock(until);
+    let run = close.finish();
     run.expect_code(4);
     assert_eq!(run.json()["error"]["reason"], "late_edit");
 

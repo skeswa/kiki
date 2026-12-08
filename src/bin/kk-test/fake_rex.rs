@@ -527,6 +527,11 @@ impl Server {
                     .unwrap_or_default(),
             )
             .stdin(Stdio::null())
+            .envs(
+                std::fs::read_to_string(self.layout.no_flush())
+                    .ok()
+                    .map(|library| ("DYLD_INSERT_LIBRARIES", library)),
+            )
             .stdout(
                 log.try_clone()
                     .map_err(|error| ("internal", error.to_string()))?,

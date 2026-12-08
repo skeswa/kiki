@@ -6,7 +6,6 @@
 //! that the lists match kiki's own.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use kiki::cleanup::CLEANUP;
@@ -17,7 +16,7 @@ use kiki::thread::repair::REPAIR;
 use kiki::thread::restart::RESTART;
 use serde_json::json;
 
-use super::support::{KK_TEST, finish, wait_for};
+use super::support::wait_for;
 use super::{SOON, World, read, world};
 
 /// A thread `login` with no agent, a bookmark, and an ignored `.env`.
@@ -385,20 +384,12 @@ fn a_reopen_cut_short_while_undoing_still_ends_closed() {
     w.home
         .harness_script("default", json!({ "session_start": false }));
     w.home.stop_at("reopen.add_workspace.undo:before");
-    let child = w
-        .home
-        .command(KK_TEST)
-        .args(["reopen", "login"])
-        .current_dir(&w.repo)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    wait_for("the harness to start", SOON, || {
+    let mut reopen = w.home.spawn_kk(&w.repo, &["reopen", "login"]);
+    reopen.wait_for("the harness to start", || {
         (w.home.harness_starts().len() == 2).then_some(())
     });
     w.home.advance_clock(Duration::from_secs(61));
-    let run = finish(child);
+    let run = reopen.finish();
     assert_eq!(run.signal, Some(libc::SIGKILL), "{run:?}");
     std::fs::remove_file(w.home.layout().stop_at()).ok();
     w.kk(&["ls"]).expect_ok();

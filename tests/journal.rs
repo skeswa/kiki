@@ -416,8 +416,9 @@ fn catch_up_skips_a_thread_whose_lock_another_kk_holds() {
 
     let run = cut.home.kk(&["ls", "--json"]);
     run.expect_ok();
-    // It prints at once, and leaves that thread's work alone.
-    assert!(run.took < Duration::from_secs(1), "{:?}", run.took);
+    // It ends while the lock is still held, so it did not wait for it,
+    // and it leaves that thread's work alone. Its time is not checked: a
+    // busy machine can make any run slow.
     assert!(run.stderr.contains("skipped thread"), "{}", run.stderr);
     assert_eq!(run.json()["repos"][0]["repo_id"], json!(cut.repo_id));
     assert_eq!(cut.operation()["state"], "running");

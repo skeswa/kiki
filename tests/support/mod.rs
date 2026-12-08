@@ -18,6 +18,10 @@
 //!   `$HOME/fakes/bin`, which fixes jj's random seed and times.
 //! - A scratch repository is copied from a template built once
 //!   ([`Home::repo`]), not rebuilt for each test.
+//! - Programs skip flushes to disk, which made parallel tests wait on each
+//!   other. `no_flush.c` says why that is safe.
+//! - A `kk` started in the background ([`Home::spawn_kk`]) is killed when
+//!   the test ends, and a wait on it fails at once if it exits.
 
 // Each test file uses a different part of the kit.
 #![allow(dead_code)]
@@ -81,6 +85,9 @@ impl Home {
         )
         .unwrap();
         std::fs::write(layout.jj().join("config.toml"), JJ_CONFIG).unwrap();
+        if let Some(library) = no_flush() {
+            std::fs::write(layout.no_flush(), library.as_os_str().as_encoded_bytes()).unwrap();
+        }
         Home { dir, layout }
     }
 
@@ -125,6 +132,14 @@ impl Home {
             ("JJ_OP_USERNAME".to_string(), "kiki-test".into()),
             ("JJ_RANDOMNESS_SEED".to_string(), "1".into()),
         ]
+        .into_iter()
+        .chain(no_flush().map(|library| {
+            (
+                "DYLD_INSERT_LIBRARIES".to_string(),
+                library.as_os_str().to_owned(),
+            )
+        }))
+        .collect()
     }
 
     /// A command for `program` with this home's environment, run from the
@@ -761,6 +776,90 @@ impl Home {
     }
 }
 
+impl Home {
+    /// Starts `kk` from `dir` and returns at once, for a test that must act
+    /// while it runs, such as moving the fake clock. Its input is empty,
+    /// and its output is kept for [`Background::finish`].
+    pub fn spawn_kk(&self, dir: &Path, args: &[&str]) -> Background {
+        let mut command = self.command(KK_TEST);
+        command
+            .args(args)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = command.spawn().expect("start kk");
+        Background {
+            child: Some(child),
+            what: format!("kk {}", args.join(" ")),
+        }
+    }
+}
+
+/// Any program a test started by hand. Dropping it kills the program, so
+/// a failed test leaves nothing running.
+pub struct Stray(pub std::process::Child);
+
+impl Drop for Stray {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A `kk` running in the background. Dropping it kills the program, so a
+/// failed test leaves nothing running.
+pub struct Background {
+    child: Option<std::process::Child>,
+    what: String,
+}
+
+impl Background {
+    /// Like [`wait_for`], but fails at once, with what `kk` printed, if
+    /// `kk` ends before `found` returns `Some`. Then a broken `kk` shows
+    /// its error instead of a time limit.
+    pub fn wait_for<T>(&mut self, what: &str, found: impl FnMut() -> Option<T>) -> T {
+        let mut found = found;
+        wait_for(what, Duration::from_secs(10), || {
+            if let Some(value) = found() {
+                return Some(value);
+            }
+            let child = self.child.as_mut().expect("a running kk");
+            if let Ok(Some(_)) = child.try_wait() {
+                // Look once more: it may have done the thing, then ended.
+                if let Some(value) = found() {
+                    return Some(value);
+                }
+                let run = finish(self.child.take().unwrap());
+                panic!(
+                    "{} ended before {what}: code {:?}, signal {:?}\nstdout:\n{}\nstderr:\n{}",
+                    self.what, run.code, run.signal, run.stdout, run.stderr
+                );
+            }
+            None
+        })
+    }
+
+    /// The process number of `kk`.
+    pub fn id(&self) -> u32 {
+        self.child.as_ref().map_or(0, std::process::Child::id)
+    }
+
+    /// Waits for `kk` to end and returns how it went.
+    pub fn finish(mut self) -> Run {
+        finish(self.child.take().expect("a running kk"))
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 /// A `kk watch` that a test started. Dropping it ends the watcher and
 /// clears its process away.
 pub struct Watching {
@@ -1136,6 +1235,10 @@ impl Screens {
 /// condition takes.
 pub fn wait_for<T>(what: &str, limit: Duration, mut found: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + limit;
+    // Look again soon at first, then less often. Hundreds of tests looking
+    // every 2 ms kept the machine too busy to run the programs they waited
+    // for.
+    let mut pause = Duration::from_millis(1);
     loop {
         if let Some(value) = found() {
             return value;
@@ -1144,7 +1247,8 @@ pub fn wait_for<T>(what: &str, limit: Duration, mut found: impl FnMut() -> Optio
             Instant::now() < deadline,
             "gave up waiting for {what} after {limit:?}"
         );
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(10));
     }
 }
 
@@ -1230,6 +1334,56 @@ fn real_jj() -> &'static Path {
             })
             .expect("jj is on PATH; run the tests with `mise run test`")
     })
+}
+
+/// The library that skips flushes to disk, built once from `no_flush.c`.
+/// That file says why tests load it.
+///
+/// It is `None` off macOS, where the library does not apply. Building
+/// needs `cc`, which Rust itself needs to link programs on macOS.
+fn no_flush() -> Option<&'static Path> {
+    static LIBRARY: OnceLock<Option<PathBuf>> = OnceLock::new();
+    LIBRARY
+        .get_or_init(|| {
+            if !cfg!(target_os = "macos") {
+                return None;
+            }
+            const SOURCE: &str = include_str!("no_flush.c");
+            let parent = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+            // The name changes with the source, so an edit builds anew.
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(SOURCE, &mut hash);
+            let done = parent.join(format!(
+                "kiki-no-flush-{:016x}.dylib",
+                std::hash::Hasher::finish(&hash)
+            ));
+            if done.is_file() {
+                return Some(done);
+            }
+            let building = tempfile::Builder::new()
+                .prefix(".kiki-no-flush-")
+                .tempdir_in(&parent)
+                .expect("create a folder to build the library in");
+            let source = building.path().join("no_flush.c");
+            std::fs::write(&source, SOURCE).unwrap();
+            let built = building.path().join("no_flush.dylib");
+            let output = Command::new("cc")
+                .args(["-dynamiclib", "-O2", "-o"])
+                .arg(&built)
+                .arg(&source)
+                .output()
+                .expect("run cc to build the test library");
+            assert!(
+                output.status.success(),
+                "cc could not build tests/support/no_flush.c: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            // Several test programs may build it at once; renaming is
+            // all or nothing, so each finds a whole library.
+            std::fs::rename(&built, &done).unwrap();
+            Some(done)
+        })
+        .as_deref()
 }
 
 /// The prepared scratch repository, built once and shared by every test.

@@ -37,7 +37,7 @@ use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::failure::Failure;
 
@@ -399,20 +399,32 @@ pub fn run_program(
     let status = match limit {
         None => child.wait(),
         Some(limit) => {
-            let deadline = Instant::now() + limit;
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break Ok(status),
-                    Ok(None) if Instant::now() >= deadline => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(OutsideError::TimedOut {
-                            program: name,
-                            after: limit,
-                        });
+            // A thread waits for the program, and this one waits for that
+            // thread's message or the time limit. Checking again and again
+            // in a loop instead cost much of the test suite's time when
+            // many programs ran at once.
+            let pid = child.id() as libc::pid_t;
+            let (done, ended) = std::sync::mpsc::channel();
+            let waiter = std::thread::spawn(move || {
+                let _ = done.send(child.wait());
+            });
+            match ended.recv_timeout(limit) {
+                Ok(status) => {
+                    let _ = waiter.join();
+                    status
+                }
+                Err(_) => {
+                    // The program has not been waited for, so its number
+                    // still names it and no other program.
+                    // SAFETY: this only sends a signal.
+                    unsafe {
+                        libc::kill(pid, libc::SIGKILL);
                     }
-                    Ok(None) => std::thread::sleep(Duration::from_millis(2)),
-                    Err(error) => break Err(error),
+                    let _ = waiter.join();
+                    return Err(OutsideError::TimedOut {
+                        program: name,
+                        after: limit,
+                    });
                 }
             }
         }

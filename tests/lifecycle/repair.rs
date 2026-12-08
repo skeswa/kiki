@@ -165,20 +165,12 @@ fn a_failed_creation_that_left_edits_can_be_cleaned_up_by_the_owner() {
         }),
     );
     let folder = w.folder("login");
-    let child = w
-        .home
-        .command(super::support::KK_TEST)
-        .args(["new", "login"])
-        .current_dir(&w.repo)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    wait_for("the harness to write", SOON, || {
+    let mut new = w.home.spawn_kk(&w.repo, &["new", "login"]);
+    new.wait_for("the harness to write", || {
         folder.join("src/new.txt").is_file().then_some(())
     });
     w.home.advance_clock(Duration::from_secs(61));
-    super::support::finish(child).expect_code(1);
+    new.finish().expect_code(1);
     assert_eq!(w.thread("login")["lifecycle"], "failed");
     assert!(folder.join("src/new.txt").is_file());
 

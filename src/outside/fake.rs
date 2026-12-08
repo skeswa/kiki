@@ -146,6 +146,14 @@ impl Layout {
         self.root.join("screen")
     }
 
+    /// Names the test library that skips flushes to disk, which the test
+    /// kit builds (`tests/support/no_flush.c` says why). The fake Rex
+    /// server loads it into its terminals' programs too, since kiki starts
+    /// the server with only a few variables.
+    pub fn no_flush(&self) -> PathBuf {
+        self.root.join("no-flush")
+    }
+
     /// The fake clock's time.
     pub fn now_ms(&self) -> i64 {
         std::fs::read_to_string(self.clock())

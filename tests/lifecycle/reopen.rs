@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use super::support::{KK_TEST, finish, wait_for};
-use super::{SOON, read, world};
+use super::support::{KK_TEST, finish};
+use super::{read, world};
 
 #[test]
 fn a_kept_thread_reopens_at_its_tip_with_its_ignored_files_and_conversation() {
@@ -139,20 +139,12 @@ fn an_agent_that_never_reports_in_leaves_the_thread_closed_and_edits_for_repair(
         }),
     );
     let folder = w.folder("login");
-    let child = w
-        .home
-        .command(KK_TEST)
-        .args(["reopen", "login", "--json"])
-        .current_dir(&w.repo)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    wait_for("the harness to write", SOON, || {
+    let mut reopen = w.home.spawn_kk(&w.repo, &["reopen", "login", "--json"]);
+    reopen.wait_for("the harness to write", || {
         folder.join("src/new.txt").is_file().then_some(())
     });
     w.home.advance_clock(Duration::from_secs(61));
-    let run = finish(child);
+    let run = reopen.finish();
     run.expect_code(1);
     assert_eq!(run.json()["error"]["reason"], "reopen_failed");
 

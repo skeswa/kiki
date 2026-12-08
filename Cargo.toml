@@ -53,3 +53,9 @@ uuid = { version = "1.29.3", features = ["v7"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+# The tests start `kk-test` hundreds of times, so its speed is the suite's
+# speed. Optimizing the libraries it uses, such as SQLite, costs build time
+# once and leaves kiki's own code quick to build and debug.
+[profile.dev.package."*"]
+opt-level = 2

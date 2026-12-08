@@ -16,9 +16,12 @@
 //! 5. Look in the folder: report processes whose current folder is inside
 //!    the workspace. Kiki ends nothing it did not list in step 2.
 //!
-//! The waits follow kiki's clock as well as the real one, and end at
-//! whichever passes 5 seconds first. A test then moves its fake clock
-//! instead of sleeping (`docs/reference/book/14-testing.md#speed-rules`).
+//! The waits follow kiki's clock, so a test moves its fake clock instead
+//! of sleeping (`docs/reference/book/14-testing.md#speed-rules`).
+//!
+//! A process whose start time cannot be read ([`Liveness::Unknown`]) is
+//! never counted as gone and never signaled. If it is the harness, ending
+//! fails, so cleanup does not move the folder under it.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -71,8 +74,8 @@ pub struct Ended {
 /// `end_reason`: `ended` for cleanup and restart, or `failed` for a launch
 /// that failed, whose run is then `failed` too. `why` goes in the events.
 ///
-/// Fails if the harness is still alive after `SIGKILL`. The caller then
-/// must not move the folder.
+/// Fails if the harness is still alive after `SIGKILL`, or kiki cannot
+/// tell whether it is. The caller then must not move the folder.
 pub fn end_terminals(
     cx: &Context<'_>,
     thread_id: &str,
@@ -168,8 +171,18 @@ pub fn end_terminals(
         if left.is_empty() {
             break;
         }
+        // A process whose start time cannot be read is reported, never
+        // signaled: its number may belong to another program by now.
+        let running: Vec<ProcessId> = left
+            .iter()
+            .filter(|process| cx.outside.processes.liveness(**process) == Liveness::Running)
+            .copied()
+            .collect();
+        if running.is_empty() {
+            break;
+        }
         forced = Some(name);
-        for process in &left {
+        for process in &running {
             cx.outside.processes.signal(*process, signal);
         }
         left = wait_gone(cx, &left);
@@ -246,7 +259,9 @@ pub fn end_terminals(
     if let Some(pid) = harness_alive {
         return Err(Failure::failed(
             "harness_alive",
-            format!("the harness, process {pid}, is still running after SIGKILL"),
+            format!(
+                "the harness, process {pid}, may still be running after SIGKILL; kiki moved nothing"
+            ),
         ));
     }
     Ok(Ended {
@@ -333,24 +348,44 @@ fn terminal_programs(
 }
 
 /// Waits until every listed process is gone, or [`END_WAIT_MS`] passes on
-/// kiki's clock or the real one. Returns those still running.
+/// kiki's clock. Returns those not known to be gone: still running, or
+/// [`Liveness::Unknown`]. Kiki never reports an unknown process gone
+/// (`docs/reference/book/13-architecture/op-log-watcher.md#what-catch-up-looks-at`).
+///
+/// It tells the clock what it waits for, as `end_wait`, so a test moves
+/// its fake clock only once kiki has started to wait. Moving it earlier
+/// would be lost, like starting a stopwatch before the runner is on the
+/// line.
 fn wait_gone(cx: &Context<'_>, list: &[ProcessId]) -> Vec<ProcessId> {
-    let started_clock = cx.now();
+    let until = cx.now() + END_WAIT_MS;
     let started = Instant::now();
-    let limit = Duration::from_millis(END_WAIT_MS as u64);
-    loop {
+    let mut told = false;
+    let left = loop {
         let left: Vec<ProcessId> = list
             .iter()
-            .filter(|process| cx.outside.processes.liveness(**process) == Liveness::Running)
+            .filter(|process| cx.outside.processes.liveness(**process) != Liveness::Gone)
             .copied()
             .collect();
-        if left.is_empty() || cx.now() - started_clock >= END_WAIT_MS || started.elapsed() >= limit
-        {
-            return left;
+        // The real clock is a safety net for a test that never moves its
+        // fake clock: it then fails slowly instead of hanging. With the
+        // system clock both are the same.
+        if left.is_empty() || cx.now() >= until || started.elapsed() >= SAFETY_NET {
+            break left;
         }
-        std::thread::sleep(POLL);
+        if !told {
+            cx.outside.clock.waiting("end_wait", Some(until));
+            told = true;
+        }
+        std::thread::sleep(cx.outside.clock.recheck_every().unwrap_or(POLL).min(POLL));
+    };
+    if told {
+        cx.outside.clock.waiting("end_wait", None);
     }
+    left
 }
+
+/// How long [`wait_gone`] waits by the real clock at most. See there.
+const SAFETY_NET: Duration = Duration::from_secs(30);
 
 fn db(step: &'static str) -> impl Fn(rusqlite::Error) -> Failure {
     move |error| {

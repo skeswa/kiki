@@ -15,7 +15,7 @@ use std::time::Duration;
 use kiki::operations::{forward_stop_points, undo_stop_points};
 use kiki::thread::create::CREATE;
 use serde_json::{Value, json};
-use support::{Home, KK_TEST, finish, wait_for};
+use support::{Home, wait_for};
 
 const SOON: Duration = Duration::from_secs(10);
 
@@ -303,19 +303,13 @@ fn an_agent_that_never_reports_in_fails_the_thread_and_trashes_the_folder() {
     silent_harness(&home);
     let base = trunk(&home, &repo);
 
-    let mut command = home.command(KK_TEST);
-    command
-        .args(["new", "login", "--json"])
-        .current_dir(&repo)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let child = command.spawn().unwrap();
+    let mut new = home.spawn_kk(&repo, &["new", "login", "--json"]);
     // Once the harness runs, move the fake clock past the 60 seconds.
-    wait_for("the harness to start", SOON, || {
+    new.wait_for("the harness to start", || {
         (!home.harness_starts().is_empty()).then_some(())
     });
     home.advance_clock(Duration::from_secs(61));
-    let run = finish(child);
+    let run = new.finish();
     run.expect_code(1);
     assert_eq!(run.json()["error"]["reason"], "create_failed");
 
@@ -464,19 +458,13 @@ fn crash_after_report(point: &str) {
 fn crash_while_undoing(point: &str) {
     let (home, repo, _) = setup();
     silent_harness(&home);
-    let mut command = home.command(KK_TEST);
-    command
-        .args(["new", "login", "--json"])
-        .current_dir(&repo)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
     home.stop_at(point);
-    let child = command.spawn().unwrap();
-    wait_for("the harness to start", SOON, || {
+    let mut new = home.spawn_kk(&repo, &["new", "login", "--json"]);
+    new.wait_for("the harness to start", || {
         (!home.harness_starts().is_empty()).then_some(())
     });
     home.advance_clock(Duration::from_secs(61));
-    let run = finish(child);
+    let run = new.finish();
     assert_eq!(run.signal, Some(9), "{point}: {}", run.stderr);
     std::fs::remove_file(home.layout().stop_at()).ok();
 
