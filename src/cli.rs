@@ -18,13 +18,13 @@ use crate::outside::Outside;
 use crate::store::Store;
 
 mod account;
-mod confirm;
-mod events;
-mod lifecycle;
+pub(crate) mod confirm;
+pub(crate) mod events;
+pub(crate) mod lifecycle;
 mod repo;
 mod settings;
-mod switch;
-mod threads;
+pub(crate) mod switch;
+pub(crate) mod threads;
 mod watch;
 
 #[derive(Parser)]
@@ -333,9 +333,13 @@ pub fn run(outside: Outside) -> ExitCode {
         }
     }
     let result = match cli.command {
-        // With no command, `kk` will open the TUI (issue #35). Until then it
-        // does what it does with no terminal: it prints `kk ls`.
-        None => threads::ls(&outside, false, false),
+        // With no command, `kk` opens the TUI. With no terminal, with
+        // `--json`, or for an agent, it prints `kk ls` instead
+        // (`docs/reference/book/09-commands.md#kk`).
+        None if cli.json || crate::caller::is_agent() || !outside.screen.usable() => {
+            threads::ls(&outside, false, false)
+        }
+        None => crate::tui::open(&outside),
         Some(Command::Ls { all, all_repos }) => threads::ls(&outside, all, all_repos),
         Some(Command::New {
             name,
@@ -379,6 +383,7 @@ pub fn run(outside: Outside) -> ExitCode {
             with_children,
         }) => lifecycle::close(
             &outside,
+            &mut confirm::AtTerminal,
             &crate::thread::close::Request {
                 thread,
                 fold,
@@ -404,9 +409,13 @@ pub fn run(outside: Outside) -> ExitCode {
             account.as_deref(),
             over_limit,
         ),
-        Some(Command::Repair { thread, choose }) => {
-            lifecycle::repair(&outside, cli.json, thread.as_deref(), choose.as_deref())
-        }
+        Some(Command::Repair { thread, choose }) => lifecycle::repair(
+            &outside,
+            &mut confirm::AtTerminal,
+            cli.json,
+            thread.as_deref(),
+            choose.as_deref(),
+        ),
         Some(Command::Trash { command }) => match command {
             TrashCommand::Ls => lifecycle::trash_ls(&outside),
             TrashCommand::Restore { entry } => lifecycle::trash_restore(&outside, &entry),
@@ -467,14 +476,14 @@ fn is_hook_call() -> bool {
 }
 
 /// What a command produced: a JSON value for scripts and text for people.
-struct Output {
-    json: serde_json::Value,
-    text: String,
+pub(crate) struct Output {
+    pub(crate) json: serde_json::Value,
+    pub(crate) text: String,
 }
 
 impl Output {
     /// For a command that printed as it went, such as `kk events`.
-    fn nothing() -> Output {
+    pub(crate) fn nothing() -> Output {
         Output {
             json: serde_json::Value::Null,
             text: String::new(),
@@ -483,18 +492,18 @@ impl Output {
 }
 
 /// What every command does first: open the state database and catch up.
-struct Started<'a> {
-    cx: Context<'a>,
-    store: Store,
+pub(crate) struct Started<'a> {
+    pub(crate) cx: Context<'a>,
+    pub(crate) store: Store,
     /// The folder the command was run in.
-    cwd: PathBuf,
+    pub(crate) cwd: PathBuf,
 }
 
 /// Opens the state database and catches up, as every command does first,
 /// even one that only reads
 /// (`docs/reference/book/13-architecture/op-log-watcher.md#what-catch-up-does`).
 /// Catch-up's warnings go to standard error.
-fn begin(outside: &Outside) -> Result<Started<'_>, Failure> {
+pub(crate) fn begin(outside: &Outside) -> Result<Started<'_>, Failure> {
     let state_dir = config::state_dir()?;
     let mut store = Store::open(&state_dir, outside.stops.as_ref())?;
     let cx = Context::new(outside, state_dir);
@@ -508,7 +517,7 @@ fn begin(outside: &Outside) -> Result<Started<'_>, Failure> {
 ///
 /// Paths kiki saves have their links resolved, so the home folder is
 /// tried both as written and with its links resolved.
-fn tilde(path: &Path) -> String {
+pub(crate) fn tilde(path: &Path) -> String {
     let Ok(home) = config::home() else {
         return path.display().to_string();
     };
@@ -526,11 +535,49 @@ fn tilde(path: &Path) -> String {
 
 /// Prints catch-up's warnings on standard error, which `--json` leaves
 /// free, so a script still gets one JSON object.
+///
+/// While the TUI is open, text on standard error would land in the middle
+/// of its screen. So the TUI holds warnings instead ([`hold_warnings`]),
+/// and shows them itself.
 fn warn(warnings: &[String]) {
+    let held = HELD.with(|held| {
+        let mut held = held.borrow_mut();
+        match held.as_mut() {
+            Some(list) => {
+                list.extend(warnings.iter().cloned());
+                true
+            }
+            None => false,
+        }
+    });
+    if held {
+        return;
+    }
     let mut stderr = std::io::stderr().lock();
     for warning in warnings {
         let _ = writeln!(stderr, "kk: {warning}");
     }
+}
+
+thread_local! {
+    /// Warnings held for the TUI, or `None` when they go to standard error.
+    static HELD: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Starts holding warnings instead of printing them. Each call to
+/// [`held_warnings`] then takes the ones gathered so far.
+pub(crate) fn hold_warnings() {
+    HELD.with(|held| *held.borrow_mut() = Some(Vec::new()));
+}
+
+/// The warnings held since the last call.
+pub(crate) fn held_warnings() -> Vec<String> {
+    HELD.with(|held| {
+        held.borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    })
 }
 
 /// `kk hook <event>`: what a harness runs at its hooks.

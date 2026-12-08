@@ -90,9 +90,9 @@ pub trait Screen: Send + Sync {
 /// [crossterm](https://docs.rs/crossterm/latest/crossterm/).
 ///
 /// It puts the terminal in "raw mode", where each key arrives at once
-/// instead of after Return, and draws on the "alternate screen", a second
-/// page that is thrown away at the end. So quitting leaves the shell's
-/// text as it was.
+/// instead of after Return. It draws on the "alternate screen", a second
+/// page that is thrown away at the end, so quitting leaves the shell's text
+/// as it was.
 /// raw mode: https://docs.rs/crossterm/latest/crossterm/terminal/index.html#raw-mode
 pub struct TerminalScreen;
 

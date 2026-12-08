@@ -10,6 +10,29 @@ use std::io::{BufRead, IsTerminal, Write};
 
 use crate::failure::Failure;
 
+/// Who answers a command's question. The command asks at the terminal;
+/// the TUI shows the same plan on a card and waits for a key
+/// (`docs/reference/book/10-interface/spec.md#confirming-a-destructive-action`).
+pub(crate) trait Asker {
+    /// Like [`ask`].
+    fn ask(&mut self, plan: &str, question: &str, flag: Option<&str>) -> Result<bool, Failure>;
+    /// Like [`choose`].
+    fn choose(&mut self, plan: &str, choices: &[&str]) -> Result<Option<String>, Failure>;
+}
+
+/// Asks at the terminal, as a command does.
+pub(crate) struct AtTerminal;
+
+impl Asker for AtTerminal {
+    fn ask(&mut self, plan: &str, question: &str, flag: Option<&str>) -> Result<bool, Failure> {
+        ask(plan, question, flag)
+    }
+
+    fn choose(&mut self, plan: &str, choices: &[&str]) -> Result<Option<String>, Failure> {
+        choose(plan, choices)
+    }
+}
+
 /// Shows `plan`, then asks `question` and waits for an answer.
 ///
 /// Returns true only for `y` or `yes`. Anything else, or the end of the

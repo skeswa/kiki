@@ -182,6 +182,23 @@ impl Home {
         Terminal::start(command)
     }
 
+    /// Runs bare `kk` in `dir` on the scripted screen, which types the
+    /// steps in `script` and records what they ask to see. See
+    /// `kiki::outside::fake::screen` for the steps.
+    pub fn kk_on_screen(&self, dir: &Path, script: &str) -> Screens {
+        self.kk_on_screen_env(dir, script, &[])
+    }
+
+    /// [`Home::kk_on_screen`] with extra environment variables, such as
+    /// `NO_COLOR`.
+    pub fn kk_on_screen_env(&self, dir: &Path, script: &str, extra: &[(&str, &str)]) -> Screens {
+        std::fs::create_dir_all(self.layout.screen()).unwrap();
+        std::fs::write(self.layout.screen().join("script"), script).unwrap();
+        let run = self.kk_env(dir, &[], extra);
+        std::fs::remove_file(self.layout.screen().join("script")).unwrap();
+        Screens::from(run)
+    }
+
     /// Runs `kk hook <event>` in `dir` as a harness would: with the event's
     /// details as JSON on standard input, and extra variables such as
     /// `KIKI_THREAD`.
@@ -941,17 +958,36 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    fn start(mut command: Command) -> Terminal {
+    fn start(command: Command) -> Terminal {
+        Terminal::open(command, None)
+    }
+
+    /// Starts `command` with standard output on the terminal too, as a
+    /// person's shell runs it, on a terminal `columns` wide and `rows`
+    /// tall. Bare `kk` opens its TUI only there. Everything it shows,
+    /// including standard output, is in [`Terminal::screen`].
+    pub fn whole(command: Command, columns: u16, rows: u16) -> Terminal {
+        Terminal::open(command, Some((columns, rows)))
+    }
+
+    fn open(mut command: Command, whole: Option<(u16, u16)>) -> Terminal {
         use std::os::fd::{FromRawFd, OwnedFd};
         let (mut main, mut side) = (0, 0);
-        // SAFETY: `openpty` only fills in the two numbers it is given.
+        let mut size = libc::winsize {
+            ws_row: whole.map_or(24, |(_, rows)| rows),
+            ws_col: whole.map_or(80, |(columns, _)| columns),
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: `openpty` only fills in the two numbers it is given, and
+        // reads the size.
         let opened = unsafe {
             libc::openpty(
                 &mut main,
                 &mut side,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                std::ptr::null_mut(),
+                &mut size,
             )
         };
         assert_eq!(opened, 0, "could not open a pseudo-terminal");
@@ -959,8 +995,12 @@ impl Terminal {
         let (main, side) = unsafe { (OwnedFd::from_raw_fd(main), OwnedFd::from_raw_fd(side)) };
         command
             .stdin(Stdio::from(side.try_clone().unwrap()))
-            .stderr(Stdio::from(side.try_clone().unwrap()))
-            .stdout(Stdio::piped());
+            .stderr(Stdio::from(side.try_clone().unwrap()));
+        if whole.is_some() {
+            command.stdout(Stdio::from(side.try_clone().unwrap()));
+        } else {
+            command.stdout(Stdio::piped());
+        }
         let started = Instant::now();
         let child = command.spawn().expect("start kk at a terminal");
         // Close our copies of the program's end, so reading ours ends when
@@ -1017,17 +1057,20 @@ impl Terminal {
             .unwrap();
     }
 
+    /// Types `keys` as they are, with no Return.
+    pub fn type_keys(&mut self, keys: &str) {
+        use std::io::Write;
+        self.keyboard.write_all(keys.as_bytes()).unwrap();
+    }
+
     /// Waits for `kk` to end. The terminal's text is in `stderr`.
     pub fn finish(mut self) -> Run {
         use std::io::Read;
         use std::os::unix::process::ExitStatusExt;
         let mut stdout = String::new();
-        self.child
-            .stdout
-            .take()
-            .unwrap()
-            .read_to_string(&mut stdout)
-            .unwrap();
+        if let Some(mut piped) = self.child.stdout.take() {
+            piped.read_to_string(&mut stdout).unwrap();
+        }
         let status = self.child.wait().unwrap();
         // A program that `kk` left running may hold the terminal open, so
         // wait only a little for the last of its text.
@@ -1039,6 +1082,52 @@ impl Terminal {
             stderr: self.screen(),
             took: self.started.elapsed(),
         }
+    }
+}
+
+/// What a run of `kk` on the scripted screen showed.
+pub struct Screens {
+    pub run: Run,
+    /// The text of each `snap` step, in order.
+    pub screens: Vec<String>,
+    /// The colors of each `colors` step, in order.
+    pub colors: Vec<Vec<String>>,
+}
+
+impl Screens {
+    fn from(run: Run) -> Screens {
+        let mut screens = Vec::new();
+        let mut colors = Vec::new();
+        let mut lines = run.stdout.lines();
+        while let Some(line) = lines.next() {
+            let part: Vec<&str> = lines
+                .by_ref()
+                .take_while(|line| *line != "--- end ---")
+                .collect();
+            match line {
+                "--- screen ---" => screens.push(part.join("\n")),
+                "--- colors ---" => colors.push(part.iter().map(|line| line.to_string()).collect()),
+                _ => panic!(
+                    "unexpected output from the scripted screen: {line:?}\n{}",
+                    run.stdout
+                ),
+            }
+        }
+        Screens {
+            run,
+            screens,
+            colors,
+        }
+    }
+
+    /// The last screen shown.
+    pub fn last(&self) -> &str {
+        self.screens.last().map(String::as_str).unwrap_or_else(|| {
+            panic!(
+                "no screen was shown: {:?} {}",
+                self.run.code, self.run.stderr
+            )
+        })
     }
 }
 

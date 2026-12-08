@@ -20,7 +20,7 @@ use crate::thread::view::{self, View};
 use crate::thread::which::{self, Meant};
 
 /// `kk new`: creates a thread and starts its agent.
-pub(super) fn new(outside: &crate::outside::Outside, request: &Request) -> Result<Output, Failure> {
+pub(crate) fn new(outside: &crate::outside::Outside, request: &Request) -> Result<Output, Failure> {
     let Started { cx, mut store, cwd } = begin(outside)?;
     let created = create::create(&cx, &mut store, &cwd, request)?;
     super::warn(&created.warnings);
@@ -46,7 +46,7 @@ pub(super) fn new(outside: &crate::outside::Outside, request: &Request) -> Resul
 }
 
 /// Every thread of a repo, worked out.
-fn views(
+pub(crate) fn views(
     cx: &Context<'_>,
     conn: &Connection,
     settings: &Settings,
@@ -64,7 +64,7 @@ fn views(
 }
 
 /// `kk ls`: threads as a tree, each child under its parent.
-pub(super) fn ls(
+pub(crate) fn ls(
     outside: &crate::outside::Outside,
     all: bool,
     all_repos: bool,
@@ -218,7 +218,7 @@ fn details(cx: &Context<'_>, view: &View) -> Vec<String> {
 }
 
 /// `kk status`: one thread, or the repo when no thread is meant.
-pub(super) fn status(
+pub(crate) fn status(
     outside: &crate::outside::Outside,
     thread: Option<&str>,
 ) -> Result<Output, Failure> {
@@ -393,8 +393,45 @@ fn repo_status(cx: &Context<'_>, conn: &Connection, repo: &Repo) -> Result<Outpu
     let settings = Config::load()?.settings(Some(&repo.root_path));
     let views = views(cx, conn, &settings, repo, false)?;
     let (repo_json, lines) = repo_listing(cx, conn, &settings, repo, &views, None)?;
+    let attention = attention(conn, repo, &views)?;
+
+    let watcher = crate::watch::status(cx, conn)?;
+    let mut text = vec![
+        lines[0].clone(),
+        format!(
+            "  watcher   {}",
+            crate::watch::status_text(&watcher, cx.now())
+        ),
+    ];
+    if attention.is_empty() {
+        text.push("  attention none".to_string());
+    }
+    for item in &attention {
+        text.push(format!(
+            "  attention {}  {}",
+            item["thread"].as_str().unwrap_or_default(),
+            item["kind"].as_str().unwrap_or_default()
+        ));
+    }
+    Ok(Output {
+        json: json!({
+            "repo": repo_json,
+            "watcher": super::watch::status_json(&watcher),
+            "attention": attention,
+        }),
+        text: text.join("\n"),
+    })
+}
+
+/// What waits for a person in one repo, as `kk status` lists it and the
+/// TUI's attention list shows it.
+pub(crate) fn attention(
+    conn: &Connection,
+    repo: &Repo,
+    views: &[View],
+) -> Result<Vec<Value>, Failure> {
     let mut attention = Vec::new();
-    for view in &views {
+    for view in views {
         let why = if view.row.lifecycle == "failed" {
             Some("failed")
         } else if view.agent.display == "blocked" {
@@ -430,33 +467,7 @@ fn repo_status(cx: &Context<'_>, conn: &Connection, repo: &Repo) -> Result<Outpu
         .collect::<Result<Vec<_>, _>>()
         .map_err(db("read stuck operations"))?;
     attention.extend(stuck);
-
-    let watcher = crate::watch::status(cx, conn)?;
-    let mut text = vec![
-        lines[0].clone(),
-        format!(
-            "  watcher   {}",
-            crate::watch::status_text(&watcher, cx.now())
-        ),
-    ];
-    if attention.is_empty() {
-        text.push("  attention none".to_string());
-    }
-    for item in &attention {
-        text.push(format!(
-            "  attention {}  {}",
-            item["thread"].as_str().unwrap_or_default(),
-            item["kind"].as_str().unwrap_or_default()
-        ));
-    }
-    Ok(Output {
-        json: json!({
-            "repo": repo_json,
-            "watcher": super::watch::status_json(&watcher),
-            "attention": attention,
-        }),
-        text: text.join("\n"),
-    })
+    Ok(attention)
 }
 
 /// One thread's view and its repo.
@@ -478,7 +489,7 @@ fn one_view(cx: &Context<'_>, conn: &Connection, thread_id: &str) -> Result<(Rep
 
 /// `kk log`: a thread's revisions, then trunk. With no current thread,
 /// one line for trunk and one for each thread's finished tip.
-pub(super) fn log(
+pub(crate) fn log(
     outside: &crate::outside::Outside,
     thread: Option<&str>,
 ) -> Result<Output, Failure> {
@@ -631,11 +642,11 @@ fn count(conn: &Connection, sql: &str, thread_id: &str) -> Result<i64, Failure> 
 }
 
 /// A commit id cut to 8 characters, for text.
-pub(super) fn short(commit: &str) -> &str {
+pub(crate) fn short(commit: &str) -> &str {
     &commit[..commit.len().min(8)]
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
     if count == 1 {
         format!("1 {one}")
     } else {
@@ -645,7 +656,7 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 
 /// A span of time in rough words: `40 s`, `2 min`, `3 h`, `5 days`, or
 /// `5 weeks`.
-fn span(ms: i64) -> String {
+pub(crate) fn span(ms: i64) -> String {
     let seconds = (ms / 1000).max(0);
     match seconds {
         0..=59 => format!("{seconds} s"),

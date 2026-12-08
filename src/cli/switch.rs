@@ -29,7 +29,7 @@ const APP_WAIT_MS: i64 = 5_000;
 const POLL: Duration = Duration::from_millis(20);
 
 /// `kk switch [thread]`, also called `kk attach`.
-pub(super) fn switch(
+pub(crate) fn switch(
     outside: &crate::outside::Outside,
     thread: Option<&str>,
 ) -> Result<Output, Failure> {
@@ -39,6 +39,16 @@ pub(super) fn switch(
     let row = view::row(store.reader(), &thread_id)?
         .ok_or_else(|| Failure::new(2, "no_thread", format!("there is no thread {thread_id}")))?;
     let name = row.slug.clone();
+    // A closed thread's terminals ended with it. Reopening brings them
+    // back (`docs/reference/book/10-interface/spec.md#showing-a-thread-in-rexapp`).
+    if row.lifecycle == "closed" {
+        return Err(Failure::new(
+            4,
+            "thread_closed",
+            format!("{name} is closed, so it has no terminals"),
+        )
+        .with_next(format!("kk reopen {name}")));
+    }
     let restart = format!("kk restart {name}");
     let Some(session_id) = row.rex_session.clone() else {
         return Err(

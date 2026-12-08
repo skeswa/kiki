@@ -15,10 +15,16 @@ use crate::outside::clock::utc_text;
 use crate::thread::close::{self, Request};
 
 /// `kk close`.
-pub(super) fn close(outside: &Outside, request: &Request) -> Result<Output, Failure> {
+///
+/// `asker` answers its question: the terminal for the command, or a card
+/// in the TUI.
+pub(crate) fn close(
+    outside: &Outside,
+    asker: &mut dyn confirm::Asker,
+    request: &Request,
+) -> Result<Output, Failure> {
     let Started { cx, mut store, cwd } = begin(outside)?;
-    let mut ask =
-        |plan: &str, question: &str, flag: Option<&str>| confirm::ask(plan, question, flag);
+    let mut ask = |plan: &str, question: &str, flag: Option<&str>| asker.ask(plan, question, flag);
     let closed = close::close(&cx, &mut store, &cwd, request, &mut ask)?;
     super::warn(&closed.warnings);
     let mut lines = vec![match closed.how.as_str() {
@@ -67,7 +73,7 @@ pub(super) fn close(outside: &Outside, request: &Request) -> Result<Output, Fail
 }
 
 /// `kk reopen`.
-pub(super) fn reopen(outside: &Outside, thread: &str, over_limit: bool) -> Result<Output, Failure> {
+pub(crate) fn reopen(outside: &Outside, thread: &str, over_limit: bool) -> Result<Output, Failure> {
     let Started { cx, mut store, cwd } = begin(outside)?;
     let done = crate::thread::reopen::reopen(&cx, &mut store, &cwd, thread, over_limit)?;
     super::warn(&done.warnings);
@@ -105,7 +111,7 @@ pub(super) fn reopen(outside: &Outside, thread: &str, over_limit: bool) -> Resul
 }
 
 /// `kk restart`, for one thread or with `--all`.
-pub(super) fn restart(
+pub(crate) fn restart(
     outside: &Outside,
     thread: Option<&str>,
     all: bool,
@@ -153,8 +159,9 @@ pub(super) fn restart(
 }
 
 /// `kk repair`: lists, asks, or takes the chosen choice.
-pub(super) fn repair(
+pub(crate) fn repair(
     outside: &Outside,
+    asker: &mut dyn confirm::Asker,
     json_out: bool,
     thread: Option<&str>,
     choose: Option<&str>,
@@ -211,7 +218,7 @@ pub(super) fn repair(
                     "pass --choose <choice> with --json",
                 ));
             }
-            match confirm::choose(&listing(&found), &names)? {
+            match asker.choose(&listing(&found), &names)? {
                 Some(choice) => choice,
                 None => return Err(confirm::declined()),
             }
@@ -229,7 +236,7 @@ pub(super) fn repair(
 }
 
 /// `kk trash ls`: every entry, oldest first.
-pub(super) fn trash_ls(outside: &Outside) -> Result<Output, Failure> {
+pub(crate) fn trash_ls(outside: &Outside) -> Result<Output, Failure> {
     caller::require_owner("kk trash")?;
     let Started { store, .. } = begin(outside)?;
     let entries = trash::entries(store.reader(), None)?;
@@ -275,7 +282,7 @@ pub(super) fn trash_ls(outside: &Outside) -> Result<Output, Failure> {
 
 /// `kk trash restore <entry>`: moves a folder back to its old path, as a
 /// plain folder.
-pub(super) fn trash_restore(outside: &Outside, word: &str) -> Result<Output, Failure> {
+pub(crate) fn trash_restore(outside: &Outside, word: &str) -> Result<Output, Failure> {
     caller::require_owner("kk trash restore")?;
     let Started { cx, mut store, .. } = begin(outside)?;
     let entry = trash::find(store.reader(), word)?;
@@ -340,7 +347,7 @@ pub(super) fn trash_restore(outside: &Outside, word: &str) -> Result<Output, Fai
 }
 
 /// `kk trash empty`: deletes every entry now, after it asks.
-pub(super) fn trash_empty(outside: &Outside) -> Result<Output, Failure> {
+pub(crate) fn trash_empty(outside: &Outside) -> Result<Output, Failure> {
     caller::require_owner("kk trash empty")?;
     let Started { cx, mut store, .. } = begin(outside)?;
     let shown = empty_plan(&trash::entries(store.reader(), None)?);

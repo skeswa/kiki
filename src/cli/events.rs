@@ -25,7 +25,7 @@ const FOLLOW_EVERY: Duration = Duration::from_millis(20);
 
 /// `kk events`. It prints as it goes, one line per event, so it returns
 /// an empty [`Output`].
-pub(super) fn events(
+pub(crate) fn events(
     outside: &crate::outside::Outside,
     as_json: bool,
     thread: Option<&str>,
@@ -67,6 +67,24 @@ pub(super) fn events(
         }
         std::thread::sleep(FOLLOW_EVERY);
     }
+}
+
+/// One thread's events as `kk events --thread` prints them, for the TUI's
+/// `e` key.
+pub(crate) fn thread_lines(
+    outside: &crate::outside::Outside,
+    thread: &str,
+) -> Result<Vec<String>, Failure> {
+    let Started { store, cwd, .. } = begin(outside)?;
+    let thread_id = which::one(&store, Some(thread), &cwd, "kk events --thread")?;
+    let filter = Filter {
+        repo_id: None,
+        thread_id: Some(thread_id),
+    };
+    Ok(read(store.reader(), &filter, 0)?
+        .into_iter()
+        .map(|shown| shown.text)
+        .collect())
 }
 
 struct Filter {
