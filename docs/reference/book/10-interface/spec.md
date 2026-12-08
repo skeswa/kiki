@@ -166,7 +166,7 @@ A [glyph](../appendix-a-glossary.md#ext-glyph) is a small symbol that stands for
 
 In the base column, `!` wins over `✗`, and `✗` wins over `↻`. The [lifecycle](../03-threads.md#lifecycle), [conditions](../03-threads.md#conditions), and [agent display](../03-threads.md#agent-display) sections define these states.
 
-[`kk ls`](../09-commands.md#kk-ls) and [`kk log`](../09-commands.md#kk-log) use the same glyphs. Every state must be [readable without color](../02-invariants.md#state-is-readable-without-color), so no two states share a glyph and differ only by color. Wherever `!`, `…`, `↻`, or `⤓` could mean two things, the words on the row say which. Color is a shortcut for your eyes. With [`NO_COLOR`](https://no-color.org/) set, there is none.
+[`kk ls`](../09-commands.md#kk-ls) and [`kk status`](../09-commands.md#kk-status) use the same glyphs. Every state must be [readable without color](../02-invariants.md#state-is-readable-without-color), so no two states share a glyph and differ only by color. Wherever `!`, `…`, `↻`, or `⤓` could mean two things, the words on the row say which. Color is a shortcut for your eyes. With [`NO_COLOR`](https://no-color.org/) set, there is none.
 
 ## Keys
 
@@ -239,7 +239,7 @@ On a short screen, the attention list keeps its space and the tree scrolls. Name
 ## What the TUI does not do
 
 - It draws no [agent terminal](../appendix-a-glossary.md#agent-terminal) and no [scrollback](../appendix-a-glossary.md#ext-scrollback). [Rex.app](../appendix-a-glossary.md#rex-app) does.
-- It shows no file changes. Use `jj diff`, [`kk log`](../09-commands.md#kk-log), or your editor.
+- It shows no file changes. Use `jj diff`, [`kk status`](../09-commands.md#kk-status), or your editor.
 - It shows no conversation, no [CI](../appendix-a-glossary.md#ext-ci) results, and no [pull request](../appendix-a-glossary.md#ext-pull-request) comments.
 - It answers no [harness](../appendix-a-glossary.md#harness) [prompt](../appendix-a-glossary.md#ext-prompt), and it types into no [terminal](../appendix-a-glossary.md#ext-terminal).
 - It edits no settings. Edit the [configuration file](../11-configuration.md#where-settings-live).

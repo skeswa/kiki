@@ -24,7 +24,7 @@ This is the exact name of each program, folder, and file that belongs to kiki. [
 
 Commands used every day have one short word:
 
-- [`new`](09-commands.md#kk-new), [`switch`](09-commands.md#kk-switch), [`ls`](09-commands.md#kk-ls), [`log`](09-commands.md#kk-log), [`status`](09-commands.md#kk-status)
+- [`new`](09-commands.md#kk-new), [`switch`](09-commands.md#kk-switch), [`ls`](09-commands.md#kk-ls), [`status`](09-commands.md#kk-status)
 - [`done`](09-commands.md#kk-done), [`sync`](09-commands.md#kk-sync), [`wait`](09-commands.md#kk-wait), [`prompt`](09-commands.md#kk-prompt)
 - [`close`](09-commands.md#kk-close), [`approve`](09-commands.md#kk-approve), [`landed`](09-commands.md#kk-landed), [`reopen`](09-commands.md#kk-reopen), [`restart`](09-commands.md#kk-restart), [`repair`](09-commands.md#kk-repair)
 

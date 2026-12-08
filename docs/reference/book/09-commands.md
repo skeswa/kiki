@@ -17,6 +17,19 @@ An agent gets [exit code](appendix-a-glossary.md#ext-exit-code) 3 for anything e
 
 Every command starts with [catch-up](appendix-a-glossary.md#catch-up), even one that only reads, and starts the [watcher](appendix-a-glossary.md#watcher) if it is missing. Catch-up may finish or undo interrupted work. A command starts only the work it was asked for; the watcher starts whatever else is due. A [workspace](appendix-a-glossary.md#workspace)'s files change only at a [safe moment](appendix-a-glossary.md#safe-moment). [What catch-up does](13-architecture/op-log-watcher.md#what-catch-up-does) has the steps.
 
+## The commands in groups
+
+`kk --help` lists the commands in four groups. The first follows a [thread](appendix-a-glossary.md#thread)'s story: start it, look at it, steer it, and end it.
+
+| Group         | Commands                                                                                                                                                                                                                                   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Every day     | [`new`](#kk-new), [`ls`](#kk-ls), [`status`](#kk-status), [`prompt`](#kk-prompt), [`switch`](#kk-switch), [`close`](#kk-close), [`approve`](#kk-approve), [`repair`](#kk-repair)                                                           |
+| For agents    | [`done`](#kk-done), [`sync`](#kk-sync), [`wait`](#kk-wait)                                                                                                                                                                                 |
+| Thread upkeep | [`set`](#kk-set), [`detach`](#kk-detach), [`reopen`](#kk-reopen), [`restart`](#kk-restart), [`landed`](#kk-landed), [`events`](#kk-events)                                                                                                 |
+| Setup         | [`init`](#kk-init), [`repo`](#kk-repo), [`config`](#kk-config), [`account`](#kk-account), [`trash`](#kk-trash)                                                                                                                             |
+
+The owner chose this smaller surface in [D-0038](https://github.com/skeswa/kiki/blob/main/journal/decisions/0038-fold-the-command-surface.md). The help leaves out [`kk watch`](#kk-watch) and the [hidden commands](#hidden-commands), because kiki runs those itself.
+
 ## Which thread a command means
 
 Kiki looks in this order and stops at the first answer:
@@ -272,26 +285,6 @@ A hung agent shows `working`, because its [process](appendix-a-glossary.md#ext-p
 
 `threads` is a flat list of the [thread shape](#output-for-scripts); `parent` gives the tree.
 
-## `kk log`
-
-`kk log [<thread>]` shows a [thread](appendix-a-glossary.md#thread)'s [revisions](appendix-a-glossary.md#ext-revision), then those of each [parent thread](appendix-a-glossary.md#parent-thread) down to [trunk](appendix-a-glossary.md#ext-trunk).
-
-**Who:** anyone.
-
-```text
-$ kk log cart-tests
-cart-tests   ✓ finished
-  @  9b1c4d20  (empty)
-  ●  77f0be3a  Test the cart total with coupons   finished tip
-checkout     ● working
-  @  0d4ac1e8  (no description)                   unfinished, 3 files
-  ●  5e77a0c1  Round coupons to cents             finished tip, base of cart-tests
-  ●  c2d81f66  Add a coupon model
-trunk 4f1c2a90  Upgrade the test runner
-```
-
-In a repo with no current thread, it shows one line for trunk and one for each thread's [finished tip](appendix-a-glossary.md#finished-tip). It has no other flags. Use `jj log` to choose revisions in any other way.
-
 ## `kk status`
 
 `kk status [<thread>]` explains one [thread](appendix-a-glossary.md#thread): where it stands, what it waits for, and what you can do.
@@ -308,7 +301,13 @@ cart-tests  active, behind     ✓ finished 4 minutes ago
   agent     claude-code, autonomous, reviewed
   last said "All 12 tests pass. Coupon rounding is covered."
   gates     none
+  revisions
+    @  9b1c4d20  (empty)
+    ●  77f0be3a  Test the cart total with coupons   finished tip
+  trunk     4f1c2a90  Upgrade the test runner
 ```
+
+The `revisions` lines are the thread's own [revisions](appendix-a-glossary.md#ext-revision), newest first. `@` marks the [working revision](appendix-a-glossary.md#working-revision), `●` a [finished revision](appendix-a-glossary.md#finished-revision), and `○` any other. The last line is the newest [trunk](appendix-a-glossary.md#ext-trunk) commit. Use `jj log` to choose revisions in any other way.
 
 With no current thread, it prints the repo's line from [`kk ls`](#kk-ls), the [watcher](appendix-a-glossary.md#watcher)'s state, and the [attention list](appendix-a-glossary.md#attention-list).
 
@@ -327,6 +326,19 @@ The [JSON](appendix-a-glossary.md#ext-json) is the thread shape with these field
   "messages_waiting": 0,
   "last_message": "All 12 tests pass. Coupon rounding is covered.",
   "arrival": null,
+  "revisions": [
+    {
+      "commit": "77f0be3a…",
+      "change": "qzvmwktp…",
+      "description": "Test the cart total with coupons",
+      "working": false,
+      "finished": true,
+      "empty": false,
+      "conflict": false,
+      "finished_tip": true
+    }
+  ],
+  "trunk": { "commit": "4f1c2a90…", "description": "Upgrade the test runner" },
   "problems": [
     {
       "kind": "diverged",
@@ -677,7 +689,7 @@ t-12   cart-tests  212 MB  2026-12-07
 
 ## `kk watch`
 
-`kk watch` is the [watcher](appendix-a-glossary.md#watcher). You rarely run it: any command starts it in the background. See [The watcher](13-architecture/op-log-watcher.md#the-watcher).
+`kk watch` is the [watcher](appendix-a-glossary.md#watcher). You rarely run it: any command starts it in the background. So `kk --help` does not list it. See [The watcher](13-architecture/op-log-watcher.md#the-watcher).
 
 **Who:** anyone for `kk watch` and `--status`; [owner](appendix-a-glossary.md#owner) for `--stop`.
 

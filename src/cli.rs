@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::json;
 
 use crate::catchup::{self, Scope, catch_up};
@@ -89,14 +89,9 @@ enum Command {
         all_repos: bool,
     },
 
-    /// Show one thread in detail, or the repo when no thread is meant.
+    /// Show one thread in detail, with its revisions, or the repo when no
+    /// thread is meant.
     Status {
-        /// A thread's name or id. The default is the current thread.
-        thread: Option<String>,
-    },
-
-    /// Show a thread's revisions, then trunk.
-    Log {
         /// A thread's name or id. The default is the current thread.
         thread: Option<String>,
     },
@@ -256,7 +251,9 @@ enum Command {
     },
 
     /// Run the watcher, which keeps kiki up to date in the background.
-    /// Any command starts it, so you rarely run it yourself.
+    /// Hidden, because any command starts it; see
+    /// `docs/reference/book/09-commands.md#hidden-commands`.
+    #[command(hide = true)]
     Watch {
         /// Say whether it runs, and when it last caught up.
         #[arg(long, conflicts_with = "stop")]
@@ -421,6 +418,71 @@ enum ConfigCommand {
     Path,
 }
 
+/// The groups that `kk --help` lists commands in, in the order of a
+/// thread's story: start it, look, steer, and finish
+/// (`docs/reference/book/09-commands.md#the-commands-in-groups`).
+const HELP_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Every day",
+        &[
+            "new", "ls", "status", "prompt", "switch", "close", "approve", "repair",
+        ],
+    ),
+    ("For agents", &["done", "sync", "wait"]),
+    (
+        "Thread upkeep",
+        &["set", "detach", "reopen", "restart", "landed", "events"],
+    ),
+    ("Setup", &["init", "repo", "config", "account", "trash"]),
+];
+
+/// `kk`'s command line, with the help in groups. Clap lists commands in
+/// one flat block, so this writes the block itself.
+fn command() -> clap::Command {
+    let command = Cli::command();
+    let line = |name: &str| {
+        let found = command.find_subcommand(name)?;
+        if found.is_hide_set() {
+            return None;
+        }
+        let about = found.get_about().map(|about| about.to_string());
+        let aliases: Vec<&str> = found.get_visible_aliases().collect();
+        let alias = match aliases.as_slice() {
+            [] => String::new(),
+            names => format!(" [alias: {}]", names.join(", ")),
+        };
+        Some(format!(
+            "  {name:<8} {}{alias}\n",
+            about.unwrap_or_default()
+        ))
+    };
+    let mut blocks = String::new();
+    for (title, names) in HELP_GROUPS {
+        let lines: String = names.iter().filter_map(|name| line(name)).collect();
+        if !lines.is_empty() {
+            blocks.push_str(&format!("{title}:\n{lines}\n"));
+        }
+    }
+    // A new command that nobody put in a group must still show.
+    let grouped: Vec<&str> = HELP_GROUPS
+        .iter()
+        .flat_map(|(_, names)| names.iter().copied())
+        .collect();
+    let rest: String = command
+        .get_subcommands()
+        .map(clap::Command::get_name)
+        .filter(|name| !grouped.contains(name))
+        .filter_map(line)
+        .collect();
+    if !rest.is_empty() {
+        blocks.push_str(&format!("Other:\n{rest}\n"));
+    }
+    command.help_template(format!(
+        "{{about}}\n\n{{usage-heading}} {{usage}}\n\n{blocks}Options:\n{{options}}\n\n\
+         Run `kk <command> --help` for one command."
+    ))
+}
+
 /// Runs the shipped `kk`, with the real programs outside kiki.
 pub fn main() -> ExitCode {
     run(Outside::real())
@@ -433,7 +495,10 @@ pub fn main() -> ExitCode {
 /// differ only in the `outside` they pass, so the tests run the same code
 /// that ships (`docs/reference/book/14-testing.md#what-a-fast-end-to-end-test-runs`).
 pub fn run(outside: Outside) -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let parsed = command()
+        .try_get_matches()
+        .and_then(|matches| Cli::from_arg_matches(&matches));
+    let cli = match parsed {
         Ok(cli) => cli,
         // A hook must never end with code 2: at some events that stops
         // the agent or drops its prompt. So a hook with arguments that clap
@@ -562,7 +627,6 @@ pub fn run(outside: Outside) -> ExitCode {
             },
         ),
         Some(Command::Status { thread }) => threads::status(&outside, thread.as_deref()),
-        Some(Command::Log { thread }) => threads::log(&outside, thread.as_deref()),
         Some(Command::Events {
             thread,
             since,

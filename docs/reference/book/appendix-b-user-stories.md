@@ -118,7 +118,7 @@ Nothing is built. "I" is the [owner](appendix-a-glossary.md#owner), one develope
 80. I want every TUI action to be a command as well, so that I can work without it and script it. See [Keys](10-interface/spec.md#keys).
 81. I want every state readable without color, so that the screen works for everyone and in plain logs.
 82. I want to look without changing anything, so that a status command cannot disturb an agent. See [Looking changes nothing](02-invariants.md#looking-changes-nothing).
-83. I want [`kk log`](09-commands.md#kk-log) and [`kk status`](09-commands.md#kk-status) to show [revisions](appendix-a-glossary.md#ext-revision), finished work, and files, so that I can judge a thread before I open it. [`kk ls`](09-commands.md#kk-ls) also shows the time since an agent's last [hook](appendix-a-glossary.md#ext-hook), so that I can spot a hung one.
+83. I want [`kk status`](09-commands.md#kk-status) to show [revisions](appendix-a-glossary.md#ext-revision), finished work, and files, so that I can judge a thread before I open it. [`kk ls`](09-commands.md#kk-ls) also shows the time since an agent's last [hook](appendix-a-glossary.md#ext-hook), so that I can spot a hung one.
 84. I want a notification when an agent needs me, with a level I choose for each event, so that I can leave the room. See [Notifications](12-observability.md#notifications).
 
 ## Scripting

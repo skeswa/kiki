@@ -1199,11 +1199,11 @@ fn session_start_text(live: &Live) -> String {
             "\n- This thread is autonomous. You may start helper threads below it with \
              `kk new`, and use `kk prompt`, `kk close`, `kk reopen`, `kk restart`, and \
              `kk repair` on the threads you or your helpers started. You may always read \
-             with `kk ls`, `kk log`, `kk status`, and `kk events`, and wait with `kk wait`.",
+             with `kk ls`, `kk status`, and `kk events`, and wait with `kk wait`.",
         );
     } else {
         text.push_str(
-            "\n- This thread is guarded. You may read with `kk ls`, `kk log`, `kk status`, \
+            "\n- This thread is guarded. You may read with `kk ls`, `kk status`, \
              and `kk events`, wait with `kk wait`, and run `kk done` and `kk sync` here. \
              You may not start or close other threads.",
         );

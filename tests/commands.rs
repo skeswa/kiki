@@ -1,4 +1,4 @@
-//! `kk ls`, `kk status`, `kk log`, and which thread a command means. See
+//! `kk ls`, `kk status`, and which thread a command means. See
 //! `docs/reference/book/09-commands.md` and the "Commands and output"
 //! table in `docs/reference/book/14-testing.md`.
 //!
@@ -304,7 +304,7 @@ fn status_in_a_repo_with_no_thread_shows_the_repo_and_what_needs_attention() {
 }
 
 #[test]
-fn log_shows_the_threads_revisions_then_trunk() {
+fn status_lists_the_threads_revisions_then_trunk() {
     let (home, repo, repo_id) = setup();
     let login = home.add_thread(&repo, &repo_id, "login");
     let first = finish_revision(&home, &login, "a.txt", "Add the login model");
@@ -313,42 +313,59 @@ fn log_shows_the_threads_revisions_then_trunk() {
     home.jj(&login.workspace, &["status"]);
     let base = trunk(&home, &repo);
 
-    let run = home.kk_in(&login.workspace, &["log"]);
+    let run = home.kk_in(&login.workspace, &["status"]);
     run.expect_ok();
     let lines: Vec<&str> = run.stdout.lines().collect();
-    assert_eq!(lines[0], "login   · stopped", "{}", run.stdout);
-    assert!(lines[1].starts_with("  @  "), "{}", run.stdout);
-    assert!(lines[1].contains("(no description)"));
-    assert!(lines[1].ends_with("unfinished, 1 file"), "{}", lines[1]);
-    assert!(lines[2].starts_with(&format!("  ●  {}  Add the login form", &second[..8])));
-    assert!(lines[2].ends_with("finished tip"), "{}", lines[2]);
-    assert!(lines[3].starts_with(&format!("  ●  {}  Add the login model", &first[..8])));
+    let start = lines
+        .iter()
+        .position(|line| *line == "  revisions")
+        .unwrap_or_else(|| panic!("no revisions in:\n{}", run.stdout));
+    let lines = &lines[start + 1..];
+    assert!(lines[0].starts_with("    @  "), "{}", run.stdout);
+    assert!(lines[0].contains("(no description)"));
+    assert!(lines[0].ends_with("unfinished, 1 file"), "{}", lines[0]);
+    assert!(lines[1].starts_with(&format!("    ●  {}  Add the login form", &second[..8])));
+    assert!(lines[1].ends_with("finished tip"), "{}", lines[1]);
+    assert!(lines[2].starts_with(&format!("    ●  {}  Add the login model", &first[..8])));
     assert!(
-        lines[4].starts_with(&format!("trunk {}", &base[..8])),
+        lines[3].starts_with(&format!("  trunk     {}", &base[..8])),
         "{}",
         run.stdout
     );
 
-    let json = home.kk_in(&login.workspace, &["log", "--json"]).json();
-    let revisions = json["threads"][0]["revisions"].as_array().unwrap();
+    let json = home.kk_in(&login.workspace, &["status", "--json"]).json();
+    let revisions = json["revisions"].as_array().unwrap();
     assert_eq!(revisions.len(), 3);
     assert_eq!(revisions[1]["commit"], json!(second));
     assert_eq!(revisions[1]["finished_tip"], true);
     assert_eq!(json["trunk"]["commit"], json!(base));
 
-    // In the repo, with no current thread: trunk, then each finished tip.
-    let repo_log = home.kk_in(&repo, &["log"]);
-    repo_log.expect_ok();
-    let lines: Vec<&str> = repo_log.stdout.lines().collect();
-    assert!(lines[0].starts_with("trunk "), "{}", repo_log.stdout);
-    assert!(
-        lines[1].starts_with(&format!(
-            "login  {}  finished tip, 2 finished revisions",
-            &second[..8]
-        )),
+    // The old command is gone (D-0038).
+    home.kk_in(&login.workspace, &["log"]).expect_code(2);
+}
+
+#[test]
+fn help_lists_every_command_in_a_group_and_leaves_out_the_watcher() {
+    let (home, repo, _) = setup();
+    let run = home.kk_in(&repo, &["--help"]);
+    run.expect_ok();
+    let titles: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|line| line.ends_with(':') && !line.starts_with(' '))
+        .collect();
+    // A command that nobody put in a group would show under "Other:".
+    assert_eq!(
+        titles,
+        ["Every day:", "For agents:", "Thread upkeep:", "Setup:", "Options:"],
         "{}",
-        repo_log.stdout
+        run.stdout
     );
+    assert!(run.stdout.contains("\n  new      "), "{}", run.stdout);
+    assert!(!run.stdout.contains("\n  watch "), "{}", run.stdout);
+    assert!(!run.stdout.contains("\n  hook "), "{}", run.stdout);
+    // Hidden commands still run.
+    home.kk_in(&repo, &["watch", "--status"]).expect_ok();
 }
 
 #[test]
@@ -358,13 +375,7 @@ fn looking_changes_nothing_in_jj() {
     std::fs::write(login.workspace.join("draft.txt"), "not saved yet\n").unwrap();
     let heads = home.op_heads(&repo);
 
-    for args in [
-        vec!["ls"],
-        vec!["status", "login"],
-        vec!["log", "login"],
-        vec!["status"],
-        vec!["log"],
-    ] {
+    for args in [vec!["ls"], vec!["status", "login"], vec!["status"]] {
         home.kk_in(&repo, &args).expect_ok();
     }
     assert_eq!(home.op_heads(&repo), heads);

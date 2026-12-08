@@ -1,4 +1,4 @@
-//! `kk new`, `kk ls`, `kk status`, and `kk log`: making a thread and
+//! `kk new`, `kk ls`, `kk set`, and `kk status`: making a thread and
 //! seeing how threads stand.
 //!
 //! The rules are in `docs/reference/book/09-commands.md`. The glyphs are
@@ -549,6 +549,15 @@ pub(crate) fn status(
         ));
     }
     lines.push(gates_line(&arrival));
+    let (revision_lines, revision_shapes) = revisions(&view);
+    let (trunk_text, trunk_shape) = trunk_line(&cx, &repo, conn)?;
+    shape["revisions"] = json!(revision_shapes);
+    shape["trunk"] = trunk_shape;
+    if !revision_lines.is_empty() {
+        lines.push("  revisions".to_string());
+        lines.extend(revision_lines);
+    }
+    lines.push(format!("  {trunk_text}"));
     for event in &events {
         lines.push(format!(
             "  event     {} at {}",
@@ -682,118 +691,67 @@ pub(crate) fn one_view(
     Ok((repo, view))
 }
 
-/// `kk log`: a thread's revisions, then trunk. With no current thread,
-/// one line for trunk and one for each thread's finished tip.
-pub(crate) fn log(
-    outside: &crate::outside::Outside,
-    thread: Option<&str>,
-) -> Result<Output, Failure> {
-    let Started { cx, store, cwd } = begin(outside)?;
-    let conn = store.reader();
-    let thread_id = match which::resolve(&store, thread, &cwd)? {
-        Meant::Thread(id) => id,
-        Meant::Repo(repo) => return repo_log(&cx, conn, &repo),
-        Meant::Nothing => {
-            return Err(Failure::new(
-                2,
-                "no_thread",
-                "kk log needs a thread or a repo: name a thread, or run it in a repo's folder",
-            )
-            .with_next("kk ls"));
-        }
+/// A thread's revisions, newest first, as `kk status` lists them: a line
+/// of text and a JSON object for each.
+fn revisions(view: &View) -> (Vec<String>, Vec<Value>) {
+    let mut lines = Vec::new();
+    let mut shapes = Vec::new();
+    let Some(chain) = &view.chain else {
+        return (lines, shapes);
     };
-    let (repo, view) = one_view(&cx, conn, &thread_id)?;
-    let mut lines = vec![format!("{}   {}", view.name(), state_words(&view))];
-    let mut revisions = Vec::new();
-    if let Some(chain) = &view.chain {
-        for revision in &chain.revisions {
-            let mark = if revision.working {
-                "@"
-            } else if revision.finished {
-                "●"
-            } else {
-                "○"
-            };
-            let title = if revision.empty && revision.working {
-                "(empty)".to_string()
-            } else if revision.title.is_empty() {
-                "(no description)".to_string()
-            } else {
-                revision.title.clone()
-            };
-            let mut notes = Vec::new();
-            if chain.tip.as_deref() == Some(revision.commit.as_str()) {
-                notes.push("finished tip".to_string());
-            }
-            if revision.conflict {
-                notes.push("conflicted".to_string());
-            }
-            if revision.working && !revision.empty {
-                notes.push(format!(
-                    "unfinished, {}",
-                    plural(view.unfinished_files, "file", "files")
-                ));
-            }
-            lines.push(
-                format!(
-                    "  {mark}  {}  {title:<40} {}",
-                    short(&revision.commit),
-                    notes.join(", ")
-                )
-                .trim_end()
-                .to_string(),
-            );
-            revisions.push(json!({
-                "commit": revision.commit,
-                "change": revision.change,
-                "description": revision.title,
-                "working": revision.working,
-                "finished": revision.finished,
-                "empty": revision.empty,
-                "conflict": revision.conflict,
-                "finished_tip": chain.tip.as_deref() == Some(revision.commit.as_str()),
-            }));
+    for revision in &chain.revisions {
+        let mark = if revision.working {
+            "@"
+        } else if revision.finished {
+            "●"
+        } else {
+            "○"
+        };
+        let title = if revision.empty && revision.working {
+            "(empty)".to_string()
+        } else if revision.title.is_empty() {
+            "(no description)".to_string()
+        } else {
+            revision.title.clone()
+        };
+        let is_tip = chain.tip.as_deref() == Some(revision.commit.as_str());
+        let mut notes = Vec::new();
+        if is_tip {
+            notes.push("finished tip".to_string());
         }
-    }
-    let trunk = trunk_line(&cx, &repo, conn)?;
-    lines.push(trunk.0);
-    Ok(Output {
-        json: json!({
-            "threads": [{ "thread": view.shape(), "revisions": revisions }],
-            "trunk": trunk.1,
-        }),
-        text: lines.join("\n"),
-    })
-}
-
-/// `kk log` in a repo with no current thread.
-fn repo_log(cx: &Context<'_>, conn: &Connection, repo: &Repo) -> Result<Output, Failure> {
-    let settings = Config::load()?.settings(Some(&repo.root_path));
-    let views = views(cx, conn, &settings, repo, false)?;
-    let trunk = trunk_line(cx, repo, conn)?;
-    let mut lines = vec![trunk.0];
-    for view in &views {
-        lines.push(format!(
-            "{}  {}  finished tip, {}",
-            view.name(),
-            short(&view.finished_tip),
-            plural(
-                view.finished_revisions,
-                "finished revision",
-                "finished revisions"
+        if revision.conflict {
+            notes.push("conflicted".to_string());
+        }
+        if revision.working && !revision.empty {
+            notes.push(format!(
+                "unfinished, {}",
+                plural(view.unfinished_files, "file", "files")
+            ));
+        }
+        lines.push(
+            format!(
+                "    {mark}  {}  {title:<40} {}",
+                short(&revision.commit),
+                notes.join(", ")
             )
-        ));
+            .trim_end()
+            .to_string(),
+        );
+        shapes.push(json!({
+            "commit": revision.commit,
+            "change": revision.change,
+            "description": revision.title,
+            "working": revision.working,
+            "finished": revision.finished,
+            "empty": revision.empty,
+            "conflict": revision.conflict,
+            "finished_tip": is_tip,
+        }));
     }
-    Ok(Output {
-        json: json!({
-            "trunk": trunk.1,
-            "threads": views.iter().map(View::shape).collect::<Vec<_>>(),
-        }),
-        text: lines.join("\n"),
-    })
+    (lines, shapes)
 }
 
-/// `trunk 4f1c2a90  Upgrade the test runner`, and its JSON.
+/// `trunk     4f1c2a90  Upgrade the test runner`, and its JSON.
 fn trunk_line(
     cx: &Context<'_>,
     repo: &Repo,
@@ -801,7 +759,7 @@ fn trunk_line(
 ) -> Result<(String, Value), Failure> {
     let seen = catchup::seen_with(conn, &repo.repo_id)?;
     let Some(trunk) = seen.trunk else {
-        return Ok(("trunk unknown".to_string(), Value::Null));
+        return Ok(("trunk     unknown".to_string(), Value::Null));
     };
     let title = match seen.op_heads.first() {
         Some(op) => cx
@@ -824,7 +782,7 @@ fn trunk_line(
         None => String::new(),
     };
     Ok((
-        format!("trunk {}  {title}", short(&trunk))
+        format!("trunk     {}  {title}", short(&trunk))
             .trim_end()
             .to_string(),
         json!({ "commit": trunk, "description": title }),

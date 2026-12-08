@@ -175,7 +175,7 @@ Build, in this order:
 3. Finding [unsaved files](03-threads.md#closing-a-thread), and refusing to close or clean up while there are any.
 4. The [dedicated Rex server](13-architecture/terminal-runtime.md#the-dedicated-server) and the [launcher](13-architecture/terminal-runtime.md#launching-an-agent-once).
 5. The Claude Code [adapter](13-architecture/harness-adapter.md#claude-code), then the [Codex](13-architecture/harness-adapter.md#codex) one, with [hooks](appendix-a-glossary.md#ext-hook) that only record. A thread records its [account](13-architecture/harness-adapter.md#accounts) here, and [`kk account`](09-commands.md#kk-account) is built.
-6. [`kk new`](09-commands.md#kk-new), [`kk ls`](09-commands.md#kk-ls), [`kk status`](09-commands.md#kk-status), [`kk log`](09-commands.md#kk-log), [`kk events`](09-commands.md#kk-events), and [`kk switch`](09-commands.md#kk-switch).
+6. [`kk new`](09-commands.md#kk-new), [`kk ls`](09-commands.md#kk-ls), [`kk status`](09-commands.md#kk-status), [`kk events`](09-commands.md#kk-events), and [`kk switch`](09-commands.md#kk-switch).
 7. [`kk close`](09-commands.md#kk-close) without [gates](appendix-a-glossary.md#gate), the [trash](03-threads.md#cleanup-and-trash), [`kk reopen`](09-commands.md#kk-reopen), [`kk restart`](09-commands.md#kk-restart), and [`kk repair`](09-commands.md#kk-repair) for what exists so far.
 8. [`kk watch`](09-commands.md#kk-watch) and [notifications](12-observability.md#notifications).
 9. The [thread tree](appendix-a-glossary.md#thread-tree) in the [TUI](10-interface/spec.md#layout).
