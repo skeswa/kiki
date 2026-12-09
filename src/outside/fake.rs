@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+pub mod jj;
 pub mod screen;
 
 use super::processes::{Lookup, ProcessId, Signal, Signalled};
@@ -173,7 +174,7 @@ impl Layout {
 /// process facts, and stop points.
 pub fn outside(layout: &Layout) -> Outside {
     Outside {
-        jj: Box::new(JjCli::new(layout.program("jj"))),
+        jj: Box::new(JjCli::new(layout.program("jj")).with_runner(jj::runner(layout.clone()))),
         processes: Box::new(ProcessOverrides {
             layout: layout.clone(),
             real: OsProcesses,

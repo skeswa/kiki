@@ -37,9 +37,15 @@ pub trait Jj: Send + Sync {
     fn read_at(&self, dir: &Path, op: &str, args: &[&str]) -> Result<ProgramOutput, OutsideError>;
 }
 
+/// Starts one jj call and waits for it to end. The shipped `kk` runs the
+/// call as it is. The test program first makes it predictable (see
+/// `outside::fake::jj`, built only for tests).
+pub type Runner = Box<dyn Fn(&ProgramCall) -> Result<ProgramOutput, OutsideError> + Send + Sync>;
+
 /// The `jj` program.
 pub struct JjCli {
     program: PathBuf,
+    runner: Runner,
     /// Each successful [`Jj::read_at`] answer, by folder, operation, and
     /// arguments, for the rest of this run. See [`JjCli::read_at`].
     reads: Mutex<HashMap<ReadKey, ProgramOutput>>,
@@ -56,8 +62,15 @@ impl JjCli {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         JjCli {
             program: program.into(),
+            runner: Box::new(|call| run_program(call, None, None)),
             reads: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Starts each call with `runner` instead.
+    pub fn with_runner(mut self, runner: Runner) -> Self {
+        self.runner = runner;
+        self
     }
 
     fn call(
@@ -73,7 +86,7 @@ impl JjCli {
             .args(args.iter().copied())
             .cwd(dir)
             .keep_open(locks);
-        run_program(&call, None, None)?.check("jj")
+        (self.runner)(&call)?.check("jj")
     }
 }
 

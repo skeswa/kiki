@@ -305,11 +305,49 @@ impl Home {
     /// Runs jj in `dir` through the shim and returns its output. Fails the
     /// test if jj fails.
     pub fn jj(&self, dir: &Path, args: &[&str]) -> String {
-        let mut command = self.command(self.layout.program("jj"));
-        command.args(args).current_dir(dir);
-        let run = Run::of(command);
+        let run = self.jj_run(dir, args);
         assert_eq!(run.code, Some(0), "jj {args:?} failed: {}", run.stderr);
         run.stdout
+    }
+
+    /// Runs jj in `dir` through the shim, with the shim's code running in
+    /// this process, so the call starts one program, not two. A call that a
+    /// waiting fault matches goes through the `jj` link instead, as
+    /// `kiki::outside::fake::jj` explains.
+    fn jj_run(&self, dir: &Path, args: &[&str]) -> Run {
+        use kiki::outside::fake::jj::{Plan, begin, end, has_fault};
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        if has_fault(&self.layout, &args) {
+            let mut command = self.command(self.layout.program("jj"));
+            command.args(&args).current_dir(dir);
+            return Run::of(command);
+        }
+        let cwd = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        match begin(&self.layout, &args, &cwd) {
+            Plan::Answer { code, stderr } => Run {
+                code: Some(code),
+                signal: None,
+                stdout: String::new(),
+                stderr,
+                took: Duration::ZERO,
+            },
+            Plan::Run {
+                program,
+                set,
+                remove,
+                fault,
+            } => {
+                let mut command = self.command(&program);
+                command.args(&args).current_dir(dir);
+                for key in &remove {
+                    command.env_remove(key);
+                }
+                command.envs(set);
+                let run = Run::of(command);
+                end(&self.layout, &args, &cwd, run.code.unwrap_or(1), fault.as_ref());
+                run
+            }
+        }
     }
 
     /// The commit id of `rev`, as jj in `dir` sees it.
