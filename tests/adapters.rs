@@ -18,10 +18,7 @@ use support::{Home, Thread, wait_for};
 const SOON: Duration = Duration::from_secs(10);
 
 fn setup(harness: &str) -> (Home, Thread) {
-    let home = Home::new();
-    let repo = home.repo("app");
-    let repo_id = home.register(&repo);
-    let thread = home.add_thread(&repo, &repo_id, "login");
+    let (home, _, _, thread) = Home::app_with_thread("login");
     set_harness(&home, &thread, harness);
     (home, thread)
 }

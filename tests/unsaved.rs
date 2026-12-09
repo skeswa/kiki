@@ -30,10 +30,7 @@ struct Thread {
 }
 
 fn thread() -> Thread {
-    let home = Home::new();
-    let repo = home.repo("app");
-    let repo_id = home.register(&repo);
-    let made = home.add_thread(&repo, &repo_id, "tests");
+    let (home, repo, _, made) = Home::app_with_thread("tests");
     Thread {
         home,
         repo,

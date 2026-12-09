@@ -35,14 +35,16 @@ struct World {
 }
 
 fn world() -> World {
-    let home = Home::new();
-    home.write_config("[update]\nquiet_period = \"0s\"\n");
-    let repo = std::fs::canonicalize(home.repo("app")).unwrap();
-    let repo_id = home.register(&repo);
-    let auth = home.add_thread(&repo, &repo_id, "auth");
-    let a1 = home.finish(&auth, "a.txt", "A1");
-    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
-    let b1 = home.finish(&tests, "b.txt", "B1");
+    let (home, (repo, repo_id, auth, tests, a1, b1)) = Home::prepared("onto_trunk", |home| {
+        home.write_config("[update]\nquiet_period = \"0s\"\n");
+        let repo = std::fs::canonicalize(home.repo("app")).unwrap();
+        let repo_id = home.register(&repo);
+        let auth = home.add_thread(&repo, &repo_id, "auth");
+        let a1 = home.finish(&auth, "a.txt", "A1");
+        let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
+        let b1 = home.finish(&tests, "b.txt", "B1");
+        (repo, repo_id, auth, tests, a1, b1)
+    });
     let w = World {
         home,
         repo,

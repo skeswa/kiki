@@ -56,7 +56,8 @@ To stay inside them:
 - **Run in parallel.** Each test has its own home folder, database, and repository. No test depends on another or on the order they run in.
 - **Never sleep to wait.** Wait for the event or the saved state, with a [timeout](appendix-a-glossary.md#ext-timeout) that fails the test.
 - **Control time.** Use the fake [clock](appendix-a-glossary.md#ext-system-clock). A rule such as "after 7 days" is tested by moving that clock.
-- **Copy, do not rebuild.** Start from a prepared repository and a prepared database where the test is not about making them.
+- **Copy, do not rebuild.** Start from a prepared repository and a prepared database where the test is not about making them. The test kit builds each common setup once per run, such as a repository with one thread, and gives each test its own copy.
+- **Write less while tests run.** On the owner's Mac, file writes from many tests at once wait in line, so they set the suite's pace. Each test's home folder is deleted after the whole run ends, not while other tests are writing.
 - **Group checks on one path.** One test may follow a full story, such as create, edit, finish, and close, and check each step.
 - **Keep it repeatable.** A test that sometimes fails is a broken test. Fix it, and never hide it with a retry.
 

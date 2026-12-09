@@ -185,6 +185,71 @@ file changes. The likely places are:
 - `jj workspace add` and the working-copy snapshots, which write the most
   files.
 
+## Follow-up: fewer file writes, measured on 2026-12-09
+
+The budget is now 2 minutes
+([D-0039](../../decisions/0039-give-the-fast-suite-a-two-minute-budget.md)).
+These runs used the same Mac and `--test-threads=16`. Each comparison ran
+the old and new builds one after the other, two times each, because the
+same build ran in 104 seconds one day and 112 the next.
+
+### What limits the suite
+
+- A new 6-second profile had about 7,200 samples per second, so only about
+  7 of the 32 cores were busy. Of those samples, 23% were the program
+  loader starting [processes](../../../docs/reference/book/appendix-a-glossary.md#ext-process),
+  13% were the `open` system call, and 12% were fseventsd.
+- [jj](../../../docs/reference/book/appendix-a-glossary.md#ext-jj) alone,
+  in separate scratch repositories, shows the limit. A read-only `jj log`
+  went from 63 runs per second, one at a time, to 683 with 16 at once. A
+  `jj new`, which writes, went from 53 to 315 with 8 at once, then fell to
+  291 with 16 and 188 with 32. A repository colocated with Git gave the same
+  numbers as one that is not.
+- Turning off a volume's change log (`.fseventsd/no_log`) on a disk image
+  changed nothing: 213 against 214 `jj new` runs per second.
+- Loading the test library that skips flushes cost jj 2 to 4% of its reads
+  per second.
+
+So file writes from many programs at once wait in line, and adding threads
+past about 8 adds waiting, not speed. Removing processes alone helps little.
+Removing writes helps more.
+
+### What each change saved
+
+| Change                                                         | Suite time                   |
+| -------------------------------------------------------------- | ---------------------------- |
+| Before, measured the same day                                  | 112 s                        |
+| The jj shim's work done inside `kk-test` and the test kit      | about 110 s                  |
+| Reads at the newest operation, remembered per run              | 107 s                        |
+| Common setups built once per run and copied; no `set-url` runs | about 88 s                   |
+| Test homes deleted after the run ends                          | 79 s; 88 s right after a run |
+
+The jj shim is the small wrapper that makes each jj run predictable, with
+fixed times and ids. Its work used to cost one more process for each jj
+run. Run alone, a heavy test went from 3.41 to 2.81 seconds without it. In the full suite it saved only 2 to 3%. With homes kept until the
+end, a run that starts right after another one still waits for that
+cleanup.
+
+### What is left
+
+In the last counted run, the tests made 20,343 jj runs. About 5,500 were the
+test kit's own setup. The largest groups in `kk` were the graph read (2,631),
+the stale-folder check (1,000), and the update steps: `jj status` (995),
+file lists (860), `@` reads (716), and diffs (574).
+
+Ideas not tried:
+
+- Turn on the Developer Tools setting for the terminal in macOS's Privacy &
+  Security settings. It stops macOS scanning each program the terminal
+  starts, and it made one Rust test suite 2.7 times faster
+  ([Nethercote](https://nnethercote.github.io/2025/09/04/faster-rust-builds-on-mac.html)).
+  It needs the owner's password.
+- Spread test homes over several volumes of APFS, Apple's disk format. When jj's developers asked
+  why their tests were slow on macOS, an Apple support engineer asked if
+  they had tried this
+  ([Apple forum](https://developer.apple.com/forums/thread/800906)). One
+  disk image tried here was slower than the main disk.
+
 ## Evidence and reproduction
 
 - `mise run test`, timed with the shell's clock, three times.
@@ -210,3 +275,13 @@ For the follow-up:
   named with `atos`.
 - The thread counts: the merged test program with `--test-threads=N`,
   timed with `/usr/bin/time`.
+
+For the second follow-up:
+
+- Old against new: each build's test program run in turn with
+  `--test-threads=16`, waiting between runs until the cleanup helper ended.
+- jj alone: 1, 4, 8, 16, and 32 shell loops at once, each running one jj
+  command for 8 seconds in its own copy of the test repository, counting
+  runs.
+- Call sites: a temporary backtrace in the shim's log, kept out of the
+  history.

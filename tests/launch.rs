@@ -20,10 +20,7 @@ use support::{Home, KK_TEST, Run, Thread, finish, process_exists, read_lines, wa
 const SOON: Duration = Duration::from_secs(10);
 
 fn setup() -> (Home, Thread) {
-    let home = Home::new();
-    let repo = home.repo("app");
-    let repo_id = home.register(&repo);
-    let thread = home.add_thread(&repo, &repo_id, "login");
+    let (home, _, _, thread) = Home::app_with_thread("login");
     (home, thread)
 }
 

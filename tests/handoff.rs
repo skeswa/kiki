@@ -27,15 +27,12 @@ struct World {
 /// A thread `login` on the account `second`, whose first turn ends at a
 /// usage limit. Both listed accounts are signed in.
 fn world(handoff: &str) -> World {
-    let home = Home::new();
+    let (home, repo, _, thread) = Home::app_with_thread("login");
     home.write_config(&format!(
         "[harness.claude-code]\naccounts = [\"default\", \"second\"]\n\n\
          [accounts]\nhandoff = \"{handoff}\"\n\n[update]\nquiet_period = \"0s\"\n"
     ));
-    let repo = std::fs::canonicalize(home.repo("app")).unwrap();
-    let repo_id = home.register(&repo);
     std::fs::create_dir_all(home.state_dir().join("accounts/claude-code/second")).unwrap();
-    let thread = home.add_thread(&repo, &repo_id, "login");
     World { home, repo, thread }
 }
 

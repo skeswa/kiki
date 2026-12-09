@@ -31,10 +31,7 @@ struct World {
 }
 
 fn world() -> World {
-    let home = Home::new();
-    let repo = std::fs::canonicalize(home.repo("app")).unwrap();
-    let repo_id = home.register(&repo);
-    let auth = home.add_thread(&repo, &repo_id, "auth");
+    let (home, repo, repo_id, auth) = Home::app_with_thread("auth");
     World {
         home,
         repo,

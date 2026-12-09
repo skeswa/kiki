@@ -42,7 +42,11 @@ struct World {
 const BIG: usize = 2 * 1024 * 1024;
 
 fn base_world() -> (Home, PathBuf, Thread, Thread) {
-    let home = Home::new();
+    let (home, (repo, auth, tests)) = Home::prepared("update-base", build_base_world);
+    (home, repo, auth, tests)
+}
+
+fn build_base_world(home: &Home) -> (PathBuf, Thread, Thread) {
     let repo = home.repo("app");
     let repo_id = home.register(&repo);
     let repo = std::fs::canonicalize(repo).unwrap();
@@ -55,7 +59,7 @@ fn base_world() -> (Home, PathBuf, Thread, Thread) {
     );
     write(&auth.workspace, "gone.txt", b"gone\n");
     home.jj(&auth.workspace, &["commit", "-m", "A1"]);
-    let (a1, a1_change) = ids(&home, &repo, "description(substring:A1)");
+    let (a1, a1_change) = ids(home, &repo, "description(substring:A1)");
 
     let tests = home.add_thread(&repo, &repo_id, "tests");
     home.jj(&tests.workspace, &["new", &a1]);
@@ -73,7 +77,7 @@ fn base_world() -> (Home, PathBuf, Thread, Thread) {
         b"l1\nl2\nl3\nl4\nl5\nl6\nl7\nB8\n",
     );
     home.jj(&tests.workspace, &["commit", "-m", "B1"]);
-    (home, repo, auth, tests)
+    (repo, auth, tests)
 }
 
 /// Edits of every kind in `tests`, left unsaved on disk: edited, new,

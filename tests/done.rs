@@ -17,11 +17,13 @@ use support::{Home, Thread};
 /// A registered repo `app` with thread `auth` on trunk, which has its
 /// bookmark.
 fn setup() -> (Home, PathBuf, String, Thread) {
-    let home = Home::new();
-    let repo = std::fs::canonicalize(home.repo("app")).unwrap();
-    let repo_id = home.register(&repo);
-    let auth = home.add_thread(&repo, &repo_id, "auth");
-    home.add_bookmark(&repo, &auth);
+    let (home, (repo, repo_id, auth)) = Home::prepared("done", |home| {
+        let repo = std::fs::canonicalize(home.repo("app")).unwrap();
+        let repo_id = home.register(&repo);
+        let auth = home.add_thread(&repo, &repo_id, "auth");
+        home.add_bookmark(&repo, &auth);
+        (repo, repo_id, auth)
+    });
     (home, repo, repo_id, auth)
 }
 

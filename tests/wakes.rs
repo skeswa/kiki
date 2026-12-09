@@ -30,10 +30,7 @@ struct World {
 /// A repo `app` with the thread `login` for `harness`, whose folder
 /// counts as quiet at once. No agent runs yet.
 fn world(harness: &str) -> World {
-    let home = Home::new();
-    let repo = std::fs::canonicalize(home.repo("app")).unwrap();
-    let repo_id = home.register(&repo);
-    let thread = home.add_thread(&repo, &repo_id, "login");
+    let (home, repo, _, thread) = Home::app_with_thread("login");
     home.write_db(|tx| {
         tx.execute(
             "UPDATE threads SET harness = ?1 WHERE thread_id = ?2",
@@ -428,12 +425,14 @@ fn a_restart_that_fails_gives_up_loudly_and_kk_status_shows_it() {
 /// finishes A2, which changes the same line of `a1.txt` as `tests`, so
 /// the next update of `tests` leaves a conflict.
 fn conflicted(mode: &str) -> (Home, Thread) {
-    let home = Home::new();
-    let repo = std::fs::canonicalize(home.repo("app")).unwrap();
-    let repo_id = home.register(&repo);
-    let auth = home.add_thread(&repo, &repo_id, "auth");
-    let a1 = home.finish(&auth, "a1.txt", "A1");
-    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
+    let (home, (auth, tests)) = Home::prepared("wakes-conflicted", |home| {
+        let repo = std::fs::canonicalize(home.repo("app")).unwrap();
+        let repo_id = home.register(&repo);
+        let auth = home.add_thread(&repo, &repo_id, "auth");
+        let a1 = home.finish(&auth, "a1.txt", "A1");
+        let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
+        (auth, tests)
+    });
     home.write_db(|tx| {
         tx.execute(
             "UPDATE threads SET mode = ?1 WHERE thread_id = ?2",
@@ -539,15 +538,17 @@ struct Family {
 }
 
 fn family(more: &str) -> Family {
-    let home = Home::new();
-    let repo = std::fs::canonicalize(home.repo("app")).unwrap();
-    let repo_id = home.register(&repo);
+    let (home, (repo, auth, h1, h2, tests)) = Home::prepared("wakes-family", |home| {
+        let repo = std::fs::canonicalize(home.repo("app")).unwrap();
+        let repo_id = home.register(&repo);
+        let trunk = home.commit(&repo, "main");
+        let auth = home.add_thread(&repo, &repo_id, "auth");
+        let h1 = home.add_child(&repo, &repo_id, "h1", &auth, &trunk);
+        let h2 = home.add_child(&repo, &repo_id, "h2", &auth, &trunk);
+        let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
+        (repo, auth, h1, h2, tests)
+    });
     home.write_config(&format!("[update]\nquiet_period = \"0s\"\n{more}"));
-    let trunk = home.commit(&repo, "main");
-    let auth = home.add_thread(&repo, &repo_id, "auth");
-    let h1 = home.add_child(&repo, &repo_id, "h1", &auth, &trunk);
-    let h2 = home.add_child(&repo, &repo_id, "h2", &auth, &trunk);
-    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &trunk);
     home.write_db(|tx| {
         tx.execute(
             "UPDATE threads SET created_by = ?1 WHERE thread_id IN (?2, ?3)",

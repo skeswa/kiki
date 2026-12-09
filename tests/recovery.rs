@@ -53,14 +53,16 @@ fn stale() -> World {
 }
 
 fn start() -> World {
-    let home = Home::new();
+    let (home, (repo, auth, tests)) = Home::prepared("recovery", |home| {
+        let repo = std::fs::canonicalize(home.repo("app")).unwrap();
+        let repo_id = home.register(&repo);
+        let auth = home.add_thread(&repo, &repo_id, "auth");
+        let a1 = home.finish(&auth, "a1.txt", "A1");
+        let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
+        home.finish(&tests, "b1.txt", "B1");
+        (repo, auth, tests)
+    });
     home.write_config("[update]\nquiet_period = \"0s\"\n");
-    let repo = std::fs::canonicalize(home.repo("app")).unwrap();
-    let repo_id = home.register(&repo);
-    let auth = home.add_thread(&repo, &repo_id, "auth");
-    let a1 = home.finish(&auth, "a1.txt", "A1");
-    let tests = home.add_child(&repo, &repo_id, "tests", &auth, &a1);
-    home.finish(&tests, "b1.txt", "B1");
     // `auth`'s agent made `tests`, so it may repair it.
     home.write_db(|tx| {
         tx.execute(

@@ -344,7 +344,13 @@ impl Home {
                 }
                 command.envs(set);
                 let run = Run::of(command);
-                end(&self.layout, &args, &cwd, run.code.unwrap_or(1), fault.as_ref());
+                end(
+                    &self.layout,
+                    &args,
+                    &cwd,
+                    run.code.unwrap_or(1),
+                    fault.as_ref(),
+                );
                 run
             }
         }
@@ -471,16 +477,25 @@ impl Home {
         let origin = self.path().join(format!("{name}-origin.git"));
         copy_tree(&template.join("repo"), &repo);
         copy_tree(&template.join("origin.git"), &origin);
-        self.jj(
-            &repo,
-            &[
-                "git",
-                "remote",
-                "set-url",
-                "origin",
-                &origin.display().to_string(),
-            ],
-        );
+        // Point `origin` at this home's copy. jj reads its remotes from
+        // Git's settings file, so changing the one `url` line there does
+        // what `jj git remote set-url` does, without starting jj.
+        let config = repo.join(".git/config");
+        let text = std::fs::read_to_string(&config).unwrap();
+        let mut urls = 0;
+        let text: String = text
+            .lines()
+            .map(|line| {
+                if line.trim_start().starts_with("url = ") {
+                    urls += 1;
+                    format!("\turl = {}\n", origin.display())
+                } else {
+                    format!("{line}\n")
+                }
+            })
+            .collect();
+        assert_eq!(urls, 1, "the template should have one remote, origin");
+        std::fs::write(&config, text).unwrap();
         repo
     }
 
@@ -758,6 +773,7 @@ impl Home {
 pub type Landed<'a> = (&'a str, &'a [(&'a str, Option<&'a str>)]);
 
 /// A thread made for a test: its row and its jj workspace.
+#[derive(Clone)]
 pub struct Thread {
     pub id: String,
     pub slug: String,
@@ -1537,6 +1553,12 @@ impl Drop for Home {
                 kill(pid);
             }
         }
+        // Deleting the home here slowed other tests, so it goes to the
+        // trash, which a helper empties after the tests end. If the rename
+        // fails, the folder is deleted here as before.
+        if let Some(name) = self.dir.path().file_name() {
+            let _ = std::fs::rename(self.dir.path(), run_folder().join("trash").join(name));
+        }
     }
 }
 
@@ -2165,4 +2187,293 @@ fn copy_tree(from: &Path, to: &Path) {
             std::fs::copy(&source, &target).unwrap();
         }
     }
+}
+
+/// A value that names places in a test home, such as a repo's folder. When
+/// [`Home::prepared`] copies a home, it moves each such value to name the
+/// same place in the copy.
+pub trait InHome: Clone + Send + Sync + 'static {
+    /// This value, with each path under `from` moved under `to`.
+    fn moved(&self, from: &Path, to: &Path) -> Self;
+}
+
+impl InHome for PathBuf {
+    fn moved(&self, from: &Path, to: &Path) -> Self {
+        match self.strip_prefix(from) {
+            Ok(rest) => to.join(rest),
+            Err(_) => self.clone(),
+        }
+    }
+}
+
+/// Ids, commits, and other words stay as they are.
+impl InHome for String {
+    fn moved(&self, _from: &Path, _to: &Path) -> Self {
+        self.clone()
+    }
+}
+
+impl InHome for Thread {
+    fn moved(&self, from: &Path, to: &Path) -> Self {
+        Thread {
+            id: self.id.clone(),
+            slug: self.slug.clone(),
+            workspace: self.workspace.moved(from, to),
+        }
+    }
+}
+
+macro_rules! in_home_tuple {
+    ($($name:ident),+) => {
+        impl<$($name: InHome),+> InHome for ($($name,)+) {
+            #[allow(non_snake_case)]
+            fn moved(&self, from: &Path, to: &Path) -> Self {
+                let ($($name,)+) = self;
+                ($($name.moved(from, to),)+)
+            }
+        }
+    };
+}
+in_home_tuple!(A);
+in_home_tuple!(A, B);
+in_home_tuple!(A, B, C);
+in_home_tuple!(A, B, C, D);
+in_home_tuple!(A, B, C, D, E);
+in_home_tuple!(A, B, C, D, E, F);
+
+/// A home that [`Home::prepared`] built, kept as a pattern to copy, and
+/// what its recipe returned.
+struct Prepared {
+    home: PathBuf,
+    /// Where `build` ran. The files and the result name this folder.
+    built_at: PathBuf,
+    value: Box<dyn std::any::Any + Send + Sync>,
+}
+
+impl Home {
+    /// A home that `build` prepared, such as a repo with two threads, and
+    /// what `build` returned. `name` names the recipe.
+    ///
+    /// The first test to ask runs `build` and keeps that home as a
+    /// pattern. Every test gets its own copy, made with clones on APFS
+    /// (Apple's disk format), which share the pattern's disk blocks until one is written. That is
+    /// much cheaper than running jj again: jj writes many small files, and
+    /// with many tests at once those writes queue up on this Mac. The idea
+    /// is like gitoxide's test fixtures, which run a setup script once and
+    /// reuse its result.
+    /// gix-testtools: https://docs.rs/gix-testtools
+    ///
+    /// A copy holds the same files, ids, and fake clock as the pattern, so
+    /// a test sees what a fresh `build` would give. Only the home folder's
+    /// name differs. The copy rewrites it where kiki and Git keep paths:
+    /// kiki's database, each repo's `.git/config`, and the fakes' logs.
+    /// jj's operation log still names the pattern's folders, in the command
+    /// line it records for `jj workspace add`, because jj names each
+    /// operation by a hash of its contents. Nothing reads those.
+    ///
+    /// `build` must start no program that outlives it, such as an agent or
+    /// the fake Rex server: a copy cannot take one over. So it fails if
+    /// the fakes logged any start.
+    pub fn prepared<T: InHome>(name: &str, build: impl FnOnce(&Home) -> T) -> (Home, T) {
+        type Patterns =
+            std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<OnceLock<Prepared>>>>;
+        static PATTERNS: OnceLock<Patterns> = OnceLock::new();
+        let slot = PATTERNS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .entry(name.to_string())
+            .or_default()
+            .clone();
+        let pattern = slot.get_or_init(|| {
+            let home = Home::new();
+            let value = build(&home);
+            for log in [
+                home.layout.rex().join("starts.jsonl"),
+                home.layout.rex().join("blocks.jsonl"),
+                home.layout.watch().join("starts.jsonl"),
+                home.layout.harness().join("log.jsonl"),
+            ] {
+                assert!(
+                    !log.exists(),
+                    "the recipe {name} started a program ({}), so its home cannot be copied",
+                    log.display()
+                );
+            }
+            // Move the folder to a place of its own, so it outlives the
+            // `Home`, which would delete it.
+            let kept = run_folder().join("prepared").join(name);
+            let built_at = home.path().to_path_buf();
+            std::fs::rename(&built_at, &kept).expect("keep the prepared home");
+            Prepared {
+                home: kept,
+                built_at,
+                value: Box::new(value),
+            }
+        });
+        let value = pattern
+            .value
+            .downcast_ref::<T>()
+            .expect("one recipe name with one result type");
+
+        let dir = tempfile::Builder::new()
+            .prefix("k")
+            .rand_bytes(4)
+            .tempdir_in(short_base())
+            .expect("create a temporary home folder");
+        std::fs::remove_dir(dir.path()).unwrap();
+        copy_tree(&pattern.home, dir.path());
+        let home = Home {
+            layout: Layout::for_home(dir.path()),
+            dir,
+        };
+        // A path may be stored as given or with links resolved, such as
+        // `/tmp` against `/private/tmp`. Both spellings move. Homes sit
+        // side by side, so the folder above resolves the same for both.
+        let resolved = |path: &Path| -> PathBuf {
+            let parent = std::fs::canonicalize(path.parent().unwrap()).unwrap();
+            parent.join(path.file_name().unwrap())
+        };
+        let mut moves = vec![(pattern.built_at.clone(), home.path().to_path_buf())];
+        let (from, to) = (resolved(&pattern.built_at), resolved(home.path()));
+        if from != pattern.built_at {
+            moves.push((from, to));
+        }
+        home.rewrite_paths(&moves);
+        let value = moves
+            .iter()
+            .fold(value.clone(), |value, (from, to)| value.moved(from, to));
+        (home, value)
+    }
+
+    /// A home with the repo `app` registered and one thread, `slug`, as
+    /// [`Home::add_thread`] leaves it. It is [prepared](Home::prepared) once
+    /// for each `slug`. Returns the home, the repo's folder with links
+    /// resolved, the repo's id, and the thread.
+    pub fn app_with_thread(slug: &str) -> (Home, PathBuf, String, Thread) {
+        let (home, (repo, repo_id, thread)) = Home::prepared(&format!("app-with-{slug}"), |home| {
+            let repo = std::fs::canonicalize(home.repo("app")).unwrap();
+            let repo_id = home.register(&repo);
+            let thread = home.add_thread(&repo, &repo_id, slug);
+            (repo, repo_id, thread)
+        });
+        (home, repo, repo_id, thread)
+    }
+
+    /// Rewrites each `(from, to)` folder in the places a copied home keeps
+    /// paths. See [`Home::prepared`].
+    fn rewrite_paths(&self, moves: &[(PathBuf, PathBuf)]) {
+        let swap = |text: &str| -> String {
+            moves.iter().fold(text.to_string(), |text, (from, to)| {
+                text.replace(from.to_str().unwrap(), to.to_str().unwrap())
+            })
+        };
+        if self.database().exists() {
+            self.write_db(|tx| {
+                let tables: Vec<String> = tx
+                    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+                    .unwrap()
+                    .query_map([], |row| row.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                for table in tables {
+                    let columns: Vec<String> = tx
+                        .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                        .unwrap()
+                        .query_map([], |row| row.get(0))
+                        .unwrap()
+                        .collect::<Result<_, _>>()
+                        .unwrap();
+                    for column in columns {
+                        for (from, to) in moves {
+                            tx.execute(
+                                &format!(
+                                    "UPDATE \"{table}\" SET \"{column}\" = replace(\"{column}\", ?1, ?2)
+                                     WHERE typeof(\"{column}\") = 'text' AND instr(\"{column}\", ?1) > 0"
+                                ),
+                                rusqlite::params![from.to_str().unwrap(), to.to_str().unwrap()],
+                            )
+                            .unwrap();
+                        }
+                    }
+                }
+            });
+        }
+        let mut texts: Vec<PathBuf> = Vec::new();
+        for entry in std::fs::read_dir(self.path()).unwrap() {
+            let config = entry.unwrap().path().join(".git/config");
+            if config.is_file() {
+                texts.push(config);
+            }
+        }
+        let fakes = self.layout.root.clone();
+        let mut folders = vec![fakes];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten() {
+                let path = entry.unwrap().path();
+                if path.is_dir() && !path.is_symlink() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+                    texts.push(path);
+                }
+            }
+        }
+        for path in texts {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let moved = swap(&text);
+            if moved != text {
+                std::fs::write(&path, moved).unwrap();
+            }
+        }
+    }
+}
+
+/// This test program's own folder, `kiki-run-<process id>`, next to the
+/// test homes. It holds the homes that [`Home::prepared`] built, in
+/// `prepared/`, and the homes of finished tests, in `trash/`.
+///
+/// A home has a few hundred files. Deleting them while other tests write
+/// their own slowed the whole suite, so a finished test moves its home to
+/// `trash/` with one rename instead. The first call starts a helper that
+/// waits for this program to end. Then it deletes the folder, and any that
+/// earlier runs left when they were stopped before their helper ran.
+/// The helper has a process group of its own, so pressing Ctrl-C to stop
+/// the tests does not stop it. It runs at macOS's background priority, so
+/// if you start the tests again at once, their writes come first.
+/// taskpolicy: https://keith.github.io/xcode-man-pages/taskpolicy.8.html
+fn run_folder() -> &'static Path {
+    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let base = short_base();
+        let mine = base.join(format!("kiki-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&mine);
+        std::fs::create_dir_all(mine.join("prepared")).unwrap();
+        std::fs::create_dir_all(mine.join("trash")).unwrap();
+        const CLEAN_UP: &str = r#"
+            while kill -0 "$1" 2>/dev/null; do sleep 1; done
+            for dir in "$2"/kiki-run-*; do
+                pid=${dir##*-}
+                kill -0 "$pid" 2>/dev/null || rm -rf "$dir"
+            done
+        "#;
+        use std::os::unix::process::CommandExt;
+        // Without `taskpolicy`, the helper runs at normal priority.
+        for launcher in [&["/usr/sbin/taskpolicy", "-b", "/bin/sh"][..], &["/bin/sh"]] {
+            let started = Command::new(launcher[0])
+                .args(&launcher[1..])
+                .args(["-c", CLEAN_UP, "kiki-clean-up"])
+                .arg(std::process::id().to_string())
+                .arg(&base)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn();
+            if started.is_ok() {
+                break;
+            }
+        }
+        mine
+    })
 }
