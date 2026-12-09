@@ -794,6 +794,14 @@ impl Plan {
 /// Runs a jj command that only reads, from the repo's main folder, and
 /// without saving any folder's files. Its output, as text.
 pub(crate) fn read(cx: &Context<'_>, root: &Path, args: &[&str]) -> Result<String, Failure> {
+    // With one newest operation, reading at it gives the same answer, and
+    // the jj adapter remembers each answer at an operation for the rest of
+    // this run. So a step that asks again before jj writes anything gets
+    // the answer without running jj, the way an update reads `@` several
+    // times. With several heads, a plain read is left to join them.
+    if let crate::catchup::NewestOperation::One(op) = crate::catchup::newest_operation(root) {
+        return read_op(cx, root, Some(&op), args);
+    }
     let mut all = vec!["--ignore-working-copy"];
     all.extend_from_slice(args);
     cx.outside
